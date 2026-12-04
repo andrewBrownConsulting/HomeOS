@@ -11,6 +11,7 @@ Everything that runs the house. Plan for merging with PhoneOS: [ROADMAP.md](ROAD
 | `~/LocalStorage/mediaOS` | mediaOS daily YouTube mix at media.andrewb.site (Next.js, Docker, port 3400; deploy with its `deploy.sh`) | ubuntu-server (192.168.1.158) |
 | `alfred-brain/` | llama.cpp server with Qwen3-4B for PhoneOS's Alfred, port 8092 | ubuntu-server (192.168.1.158) |
 | `landing/` | HomeOS landing page: phone app ↔ server pairs with live status, port 3500 (`landing/deploy.sh`) | ubuntu-server (192.168.1.158) |
+| `infra/storage/` | Auto-remount of the 1 TB USB drive at /mnt/storage + restart of containers using it | ubuntu-server (192.168.1.158) |
 | `blinds/` | `tuya/` local Tuya scan, `motor-pcb/` KiCad board for the blinds motor | — |
 | `backups/` | HA backups and HAOS image (not in git) | — |
 

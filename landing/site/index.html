@@ -53,6 +53,9 @@
   <h2><span>Apps · phone → server</span><span id="summary"></span></h2>
   <div class="pairs" id="apps"></div>
 
+  <h2><span>Storage</span></h2>
+  <div class="pairs"><div class="row" id="storage"><span class="app">1 TB drive</span><span class="arrow"></span><span class="server">/mnt/storage<small>Immich library and bulk data</small></span><span class="state"><span class="dot"></span>…</span></div></div>
+
   <h2><span>Also on the server</span></h2>
   <div class="grid" id="server"></div>
 
@@ -94,6 +97,11 @@ function render(data, status) {
     const st = el("span", "state " + cls); st.append(el("span", "dot"));
     t.append(el("span", "", s.name), st);
     server.append(t);
+  }
+  const st = status.storage, row = document.getElementById("storage"), cell = row.querySelector(".state");
+  if (st) {
+    cell.className = "state " + (st.ok ? "up" : "down");
+    cell.lastChild.textContent = st.ok ? `${Math.round(st.freeKB / 1048576)} GB free of ${Math.round(st.sizeKB / 1048576)} GB` : "not mounted";
   }
   document.getElementById("checked").textContent = status.at
     ? `Checked ${new Date(status.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ubuntu-server`

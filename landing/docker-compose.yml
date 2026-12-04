@@ -18,5 +18,6 @@ services:
       - ./check.sh:/check.sh:ro
       - ./site:/site:ro
       - status:/status
+      - /mnt:/host-mnt:ro,rslave
 volumes:
   status:
