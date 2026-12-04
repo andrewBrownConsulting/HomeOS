@@ -55,7 +55,8 @@ Each needs a server half picked (prefer an off-the-shelf package):
 
 ## Constraints to keep in mind
 
-- ubuntu-server's disk is 93% full (17 GB free). Phase 4 and any new models need space first.
+- Storage: 1 TB Seagate USB drive at `/mnt/storage` (805 GB free) for bulk data (Immich library already there); the 238 GB NVMe (74 GB free) for system, databases and models. Put new media and app data on `/mnt/storage`.
+- The USB drive can drop off (it did on 4 Dec 22:21 and the mount was lost until remounted by hand). Make the mount survive that and show it on the landing page before moving more onto it.
 - PhoneOS stays a general OS: device specifics live in `os/devices/`, never in apps.
 - Home Music stays installable on its own (no HA ties).
 - The phone does no heavy processing; it hands off to the server.
