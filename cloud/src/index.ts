@@ -1,6 +1,4 @@
-import { isLoggedIn } from "../shared/auth";
 export interface Env {
-  SESSION_SECRET?: string;
   ASSETS: Fetcher; DB: D1Database; IMAGES: R2Bucket;
   ANTHROPIC_API_KEY?: string; ANTHROPIC_MODEL: string; MODEL_MODE?: string;
 }
@@ -31,8 +29,6 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
-    // Everything is behind login (cookie issued by the failover Worker, same SESSION_SECRET).
-    if (!(await isLoggedIn(req, env.SESSION_SECRET))) return json({ error: "login required" }, 401);
 
     if (path === "/api/history") {
       const { results } = await env.DB.prepare("SELECT role, content FROM messages ORDER BY id").all();
