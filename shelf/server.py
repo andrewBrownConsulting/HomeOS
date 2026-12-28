@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import struct
 import threading
@@ -773,7 +774,15 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def stop(*_):
+    """Told to stop, as for an update: look at every show on the next start, as those still waiting for episodes are forgotten."""
+    S["look"] = 0
+    save()
+    os._exit(0)
+
+
 connect()
+signal.signal(signal.SIGTERM, stop)
 SCAN.set()   # catches a book filed just before a restart
 threading.Thread(target=tend, daemon=True).start()
 print("HomeOS Shelf:", f"https://{PUBLIC}" if PUBLIC else "http://localhost:3700", flush=True)
