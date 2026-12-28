@@ -1,0 +1,20 @@
+# Shows the Storage Box's "originals" folder as /srv/photos/upload, where Immich keeps the photos themselves.
+# Previews and the database stay on the server's own disk. BOX=user@host comes from server.env.
+[Unit]
+Description=HomeOS photo originals on the Storage Box
+Wants=network-online.target
+After=network-online.target
+Before=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=/root/photos/server/server.env
+Environment=AT=/srv/photos/upload
+ExecStartPre=-/usr/bin/fusermount3 -uzq ${AT}
+ExecStart=/usr/bin/sshfs -f ${BOX}:originals ${AT} -F /dev/null -p 23 -o IdentityFile=/root/backup-ssh/key,UserKnownHostsFile=/root/backup-ssh/known_hosts,IdentitiesOnly=yes,StrictHostKeyChecking=yes,BatchMode=yes,ConnectTimeout=10,ServerAliveInterval=10,ServerAliveCountMax=2,reconnect,allow_other,default_permissions,uid=0,gid=0,max_conns=4
+ExecStop=/usr/bin/fusermount3 -uz ${AT}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

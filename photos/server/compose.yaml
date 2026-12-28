@@ -1,0 +1,42 @@
+# The server version, used with ../compose.yaml. No port is open to the internet: the only way in is Cloudflare's tunnel,
+# and the tunnel itself checks every request for a valid Cloudflare login before passing it on.
+services:
+  app:
+    ports: !reset []
+    environment: { PUBLIC_HOST: "${PUBLIC_HOST:?}" }
+    volumes:
+      - status:/status:ro
+      - { type: bind, source: "${PHOTOS_DIR:-/srv/photos}", target: /library, read_only: true, bind: { propagation: rslave } }
+
+  # The library is a plain folder. Inside it, "upload" (the originals) is the Storage Box: see originals.service.
+  # "rslave" lets the app see the box come back after a dropped connection.
+  immich:
+    volumes:
+      - { type: bind, source: "${PHOTOS_DIR:-/srv/photos}", target: /data, bind: { propagation: rslave } }
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.2
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --config /etc/cloudflared/config.yml run
+    depends_on: [app]
+    volumes: ["${TUNNEL_DIR:-./server/tunnel}:/etc/cloudflared:ro"]
+
+  backup:
+    build: ./server/backup
+    image: homeos-photos-backup
+    restart: unless-stopped
+    mem_limit: 512m
+    healthcheck: { disable: true }   # it comes from the database image; the page itself warns about old backups
+    depends_on:
+      db: { condition: service_healthy }
+    env_file: [{ path: "${BACKUP_ENV:-./server/backup.env}", required: false }]
+    volumes:
+      - { type: bind, source: "${PHOTOS_DIR:-/srv/photos}", target: /data/library, bind: { propagation: rslave } }
+      - state:/data/state
+      - status:/status
+      - restic-cache:/root/.cache/restic
+      - /root/backup-ssh:/root/.ssh:ro
+
+volumes:
+  status:
+  restic-cache:

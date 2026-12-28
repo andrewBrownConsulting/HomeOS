@@ -1,0 +1,247 @@
+"""HomeOS Photos: a small upload-and-look app. Immich does the storing, thumbnails and video behind it."""
+import http.client
+import json
+import os
+import re
+import secrets
+import shutil
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+ENGINE, STATE = os.environ.get("ENGINE", "immich:2283"), "/state/engine.json"
+PUBLIC = os.environ.get("PUBLIC_HOST")  # set only on the server, where the tunnel refuses anyone without a Cloudflare login
+HOSTS = (PUBLIC,) if PUBLIC else ("localhost", "127.0.0.1")
+BACKUP = "/status/last-backup"
+SPARE = 3 * 2**30  # a full disk would stop the database, so refuse uploads before that
+PARTS = "/state/parts"   # Cloudflare refuses requests over 100 MB, so the page sends big files in pieces
+UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+VIEWS = {"thumb": "thumbnail?size=thumbnail", "view": "thumbnail?size=preview", "video": "video/playback", "original": "original"}
+CAN = ["asset.read", "asset.view", "asset.download", "asset.upload", "asset.delete"]
+KEY = ""
+
+
+def engine(method, path, body=None, headers=None):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(f"http://{ENGINE}/api{path}", data, {"Content-Type": "application/json", **(headers or {"x-api-key": KEY})}, method=method)
+    with urllib.request.urlopen(request, timeout=120) as r:
+        return json.loads(r.read() or b"null")
+
+
+def connect():
+    """First run: makes the engine's only account and a limited key, both kept in /state."""
+    for _ in range(150):
+        try:
+            engine("GET", "/server/ping", headers={"Accept": "*/*"})
+            break
+        except (OSError, ValueError):
+            time.sleep(2)
+    os.umask(0o077)
+    saved = json.load(open(STATE)) if os.path.exists(STATE) else {"email": "photos@homeos.example", "password": secrets.token_urlsafe(24)}
+
+    def save():
+        with open(STATE + ".part", "w") as f:
+            json.dump(saved, f)
+        os.replace(STATE + ".part", STATE)
+
+    save()
+    if "key" not in saved:
+        login = {k: saved[k] for k in ("email", "password")}
+        if not engine("GET", "/server/config", headers={"Accept": "*/*"})["isInitialized"]:
+            engine("POST", "/auth/admin-sign-up", {**login, "name": "HomeOS"}, {"Accept": "*/*"})
+        token = engine("POST", "/auth/login", login, {"Accept": "*/*"})["accessToken"]
+        saved["key"] = engine("POST", "/api-keys", {"name": "HomeOS Photos", "permissions": CAN}, {"Authorization": "Bearer " + token})["secret"]
+        save()
+    return saved["key"]
+
+
+def backup_age():
+    """Hours since the last good backup; None where no backups are set up, -1 when none has finished yet."""
+    if not PUBLIC:
+        return None
+    return round((time.time() - os.stat(BACKUP).st_mtime) / 3600) if os.path.exists(BACKUP) else -1
+
+
+def piece(q):
+    if not re.fullmatch(UUID, q["parts"][0]):
+        raise ValueError("bad upload id")
+    return f"{PARTS}/{q['parts'][0]}"
+
+
+def photos(page):
+    found = engine("POST", "/search/metadata", {"page": page, "size": 200, "order": "desc"})["assets"]
+    items = [{"id": a["id"], "name": a["originalFileName"], "at": a["localDateTime"], "video": a["type"] == "VIDEO"} for a in found["items"]]
+    return {"items": items, "next": int(found["nextPage"]) if found.get("nextPage") else None, "backup": backup_age()}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def reply(self, code, body, kind="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def allowed(self):
+        ok = self.headers.get("Host", "").rsplit(":", 1)[0] in HOSTS and (self.command == "GET" or self.headers.get("X-HomeOS") == "1")
+        if not ok:
+            self.close_connection = True
+            self.reply(403, {"error": "Not available at this address"})
+        return ok
+
+    def relay(self, kind, asset):
+        headers = {"x-api-key": KEY} | ({"Range": self.headers["Range"]} if self.headers.get("Range") else {})
+        try:
+            r = urllib.request.urlopen(urllib.request.Request(f"http://{ENGINE}/api/assets/{asset}/{VIEWS[kind]}", headers=headers), timeout=120)
+        except urllib.error.HTTPError as e:
+            return self.reply(e.code, {"error": "Not ready"})
+        with r:
+            self.send_response(r.status)
+            for k in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition"):
+                if r.headers.get(k):
+                    self.send_header(k, r.headers[k])
+            if not r.headers.get("Content-Length"):
+                self.close_connection = True
+                self.send_header("Connection", "close")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "private, max-age=86400" if kind != "original" else "no-store")
+            self.end_headers()
+            try:
+                shutil.copyfileobj(r, self.wfile, 2**18)
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+
+    def part(self, q):
+        """Adds one piece of a big file. A piece sent again replaces the first try."""
+        size, at, whole = int(self.headers.get("Content-Length") or 0), int(q["from"][0]), piece(q)
+        if shutil.disk_usage("/state").free - size < SPARE:
+            self.close_connection = True
+            return self.reply(507, {"error": "Not enough space left"})
+        os.makedirs(PARTS, exist_ok=True)
+        for old in os.scandir(PARTS):   # abandoned uploads
+            if old.stat().st_mtime < time.time() - 86400:
+                os.remove(old.path)
+        if at > (os.path.getsize(whole) if os.path.exists(whole) else 0):
+            self.close_connection = True
+            return self.reply(409, {"error": "Upload lost its place"})
+        with open(whole, "r+b" if at else "wb") as f:
+            f.truncate(at)
+            f.seek(at)
+            while size:
+                block = self.rfile.read(min(size, 2**18))
+                if not block:
+                    raise OSError("upload cut short")
+                f.write(block)
+                size -= len(block)
+        self.reply(200, {"ok": True})
+
+    def upload(self, q):
+        """Streams one file straight through, so a big video never sits in memory."""
+        if "parts" not in q:
+            return self.forward(q, self.rfile, int(self.headers.get("Content-Length") or 0))
+        whole = piece(q)
+        with open(whole, "rb") as f:
+            self.forward(q, f, os.path.getsize(whole))
+        os.remove(whole)
+
+    def forward(self, q, source, size):
+        name = re.sub(r'[\r\n"\\/]', "_", q.get("name", [""])[0])[:200]
+        if not size or not name:
+            self.close_connection = True
+            return self.reply(400, {"error": "Empty file"})
+        if min(shutil.disk_usage(d).free for d in ("/state", "/library", "/library/upload") if os.path.isdir(d)) - size < SPARE:
+            self.close_connection = True
+            return self.reply(507, {"error": "Not enough space left"})
+        when = datetime.fromtimestamp(float(q.get("at", ["0"])[0]) / 1000 or time.time(), timezone.utc).isoformat()
+        edge = "homeos" + secrets.token_hex(12)
+        fields = {"deviceAssetId": f"{name}-{size}-{when}", "deviceId": "homeos-photos", "fileCreatedAt": when, "fileModifiedAt": when}
+        head = "".join(f'--{edge}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in fields.items())
+        head = (head + f'--{edge}\r\nContent-Disposition: form-data; name="assetData"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode()
+        tail = f"\r\n--{edge}--\r\n".encode()
+        out = http.client.HTTPConnection(ENGINE, timeout=600)
+        try:
+            out.putrequest("POST", "/api/assets")
+            for k, v in {"x-api-key": KEY, "Content-Type": "multipart/form-data; boundary=" + edge, "Content-Length": str(len(head) + size + len(tail))}.items():
+                out.putheader(k, v)
+            out.endheaders()
+            out.send(head)
+            while size:
+                block = source.read(min(size, 2**18))
+                if not block:
+                    raise OSError("upload cut short")
+                out.send(block)
+                size -= len(block)
+            out.send(tail)
+            r = out.getresponse()
+            body = json.loads(r.read() or b"{}")
+        finally:
+            out.close()
+        if r.status not in (200, 201):
+            why = body.get("message", "The photo engine refused it")
+            return self.reply(415 if "nsupported" in str(why) else 502, {"error": why if isinstance(why, str) else "; ".join(map(str, why))})
+        self.reply(200, {"id": body["id"], "duplicate": body.get("status") == "duplicate"})
+
+    def handled(self, work):
+        try:
+            work()
+        except urllib.error.HTTPError as e:
+            print("engine:", e.url, e.code, e.read()[:300], flush=True)
+            self.reply(502, {"error": "The photo engine refused that"})
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        except (OSError, http.client.HTTPException) as e:
+            print("engine:", e, flush=True)
+            self.close_connection = True
+            self.reply(502, {"error": "The photo engine isn't answering"})
+        except (ValueError, KeyError, TypeError):
+            self.close_connection = True
+            self.reply(400, {"error": "Bad request"})
+
+    def do_GET(self):
+        if not self.allowed():
+            return
+        url = urlparse(self.path)
+        m = re.fullmatch(rf"/(thumb|view|video|original)/({UUID})", url.path)
+        if url.path == "/":
+            self.reply(200, open("/index.html", "rb").read(), "text/html; charset=utf-8")
+        elif url.path == "/icloud.js":
+            self.reply(200, open("/icloud.js", "rb").read(), "text/javascript; charset=utf-8")
+        elif url.path == "/api/photos":
+            self.handled(lambda: self.reply(200, photos(int(parse_qs(url.query).get("page", ["1"])[0]))))
+        elif m:
+            self.handled(lambda: self.relay(m[1], m[2]))
+        else:
+            self.reply(404, {"error": "Not found"})
+
+    def do_POST(self):
+        if not self.allowed():
+            return
+        url = urlparse(self.path)
+        m = re.fullmatch(rf"/api/(delete|restore)/({UUID})", url.path)
+        if url.path == "/api/part":
+            return self.handled(lambda: self.part(parse_qs(url.query)))
+        if url.path == "/api/upload":
+            return self.handled(lambda: self.upload(parse_qs(url.query)))
+        self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 2**16))
+        if not m:
+            return self.reply(404, {"error": "Not found"})
+
+        def change():
+            engine(*(("DELETE", "/assets", {"ids": [m[2]], "force": False}) if m[1] == "delete" else ("POST", "/trash/restore/assets", {"ids": [m[2]]})))
+            self.reply(200, {"ok": True})
+        self.handled(change)
+
+    def log_message(self, *args):
+        pass
+
+
+KEY = connect()
+print("HomeOS Photos:", f"https://{PUBLIC}" if PUBLIC else "http://localhost:3600", flush=True)
+ThreadingHTTPServer(("0.0.0.0", 3600), Handler).serve_forever()

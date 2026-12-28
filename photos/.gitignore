@@ -1,0 +1,4 @@
+server/backup.env
+server/server.env
+server/tunnel/
+__pycache__

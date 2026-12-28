@@ -1,0 +1,49 @@
+#!/bin/sh
+# backup nightly | now | restore: the database first, then the photos, encrypted, with 7 daily, 5 weekly and 12 monthly copies.
+set -eu
+export PGPASSWORD=internal
+DUMP=/data/state/immich.sql.gz
+
+now() {
+	# Without this, a missing Storage Box would be saved as "no photos".
+	[ -e /data/library/upload/.immich ] || { echo "The originals folder isn't there, so there is nothing to back up"; exit 1; }
+	restic cat config >/dev/null 2>&1 || restic init
+	pg_dump -h db -U postgres --clean --if-exists immich > /tmp/immich.sql
+	gzip -c /tmp/immich.sql > "$DUMP.part" && mv "$DUMP.part" "$DUMP" && rm /tmp/immich.sql
+	restic backup --host photos --ignore-inode --ignore-ctime --exclude /data/library/thumbs --exclude /data/library/encoded-video --exclude /data/library/backups /data
+	restic forget --host photos --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --prune
+	restic check --read-data-subset=2%
+	date > /status/last-backup
+	echo "backup finished"
+}
+
+restore() {
+	[ -z "$(ls -A /data/state)" ] || { echo "Not restoring: this library isn't empty"; exit 1; }
+	# A Storage Box doesn't let files change owner, which is harmless here. Any other error stops the restore.
+	restic restore latest --host photos --target / >/tmp/restore.log 2>&1 || {
+		all=$(sed -n 's/^Fatal: There were \([0-9]*\) errors.*/\1/p' /tmp/restore.log)
+		owner=$(grep -c '^ignoring error for .*: lchown .*: permission denied$' /tmp/restore.log || true)
+		[ -n "$all" ] && [ "$all" = "$owner" ] || { tail -20 /tmp/restore.log; echo "RESTORE FAILED"; exit 1; }
+	}
+	grep '^Summary' /tmp/restore.log
+	# The library expects its folders and marker files to exist; thumbnails are remade afterwards.
+	for d in thumbs encoded-video backups; do mkdir -p "/data/library/$d"; touch "/data/library/$d/.immich"; done
+	gunzip -c "$DUMP" | sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" |
+		psql -q -h db -U postgres -d immich --single-transaction --set ON_ERROR_STOP=on >/dev/null
+	echo "restore finished"
+}
+
+case "$1" in
+now) now ;;
+restore) restore ;;
+nightly)
+	while :; do
+		# A fresh server backs up at once; after that, at 03:30 UTC.
+		if [ -e /status/last-backup ]; then
+			wait=$((($(date -u -d "$(date -u +%Y-%m-%d) 03:30" +%s) - $(date +%s) + 86400) % 86400))
+			sleep $((wait + 1))
+		fi
+		# Its own process, because "set -e" does nothing inside "now || ...".
+		"$0" now || { echo "BACKUP FAILED, trying again in an hour"; sleep 3600; "$0" now || { echo "BACKUP FAILED AGAIN"; sleep 3600; }; }
+	done ;;
+esac

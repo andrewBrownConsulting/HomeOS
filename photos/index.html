@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0f14">
+<title>Photos</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0f0f14; color: #fff; font: 16px/1.4 system-ui, -apple-system, Roboto, sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 16px; padding: 12px max(16px, env(safe-area-inset-left)); background: #0f0f14ee; }
+  h1 { font-size: 22px; margin: 0; flex: 1; }
+  h2 { font-size: 16px; font-weight: 600; margin: 24px 0 10px; }
+  button, .button { font: inherit; font-weight: 600; min-height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
+  .main { background: #3b82f6; color: #0b0b10; }
+  :focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+  main { padding: 0 16px 120px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(150px, 30vw), 1fr)); gap: 4px; }
+  .tile { position: relative; aspect-ratio: 1; min-height: 0; padding: 0; border-radius: 6px; overflow: hidden; background: #1c1c26; display: block; width: 100%; }
+  .tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .tile i { position: absolute; right: 6px; bottom: 6px; padding: 1px 7px; border-radius: 6px; background: #000a; font: 600 12px/1.6 system-ui; }
+  #stale { margin: 8px 0; padding: 12px 16px; border-radius: 12px; background: #7f1d1d; }
+  #empty { display: grid; place-items: center; gap: 16px; min-height: 60vh; text-align: center; color: #b4b4c0; }
+  #empty b { font-size: 22px; color: #fff; }
+  #note { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 6; width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 14px; background: #2a2a36; box-shadow: 0 8px 30px #0009; display: flex; align-items: center; gap: 14px; }
+  #note progress { width: 120px; }
+  dialog { border: 0; padding: 0; margin: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; background: #000; color: #fff; }
+  dialog[open] { display: grid; grid-template-rows: auto 1fr; }
+  dialog nav { display: flex; gap: 8px; padding: 10px; align-items: center; }
+  dialog nav span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b4b4c0; font-size: 14px; }
+  #stage { min-height: 0; display: grid; place-items: center; }
+  #stage img, #stage video { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; }
+  #drop { position: fixed; inset: 12px; z-index: 5; border: 3px dashed #3b82f6; border-radius: 20px; background: #0f0f14e6; display: grid; place-items: center; font-size: 24px; font-weight: 600; pointer-events: none; }
+  @media (max-width: 520px) { dialog nav { gap: 6px; padding: 8px; } dialog nav button, dialog nav .button { padding: 0 12px; font-size: 15px; } dialog nav span { font-size: 0; } }
+  #apple { inset: 0; margin: auto; width: min(460px, calc(100vw - 32px)); height: max-content; max-height: calc(100dvh - 32px); overflow: auto; padding: 20px; border-radius: 20px; background: #1c1c26; }
+  #apple[open] { display: block; }
+  #apple::backdrop { background: #000b; }
+  #apple h2 { margin: 0 0 12px; font-size: 20px; }
+  #apple ol { margin: 0 0 16px; padding-left: 22px; }
+  #apple li { margin: 0 0 12px; }
+  #apple a:not(.button) { color: #93c5fd; }
+  #apple footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  @media (max-width: 420px) { header { gap: 8px; } header button { padding: 0 12px; font-size: 15px; } }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header><h1>Photos</h1><button id="cloud">Import iCloud</button><button class="main" id="add">Upload</button></header>
+<input type="file" id="pick" multiple accept="image/*,video/*,.heic,.heif,.dng" hidden>
+<main>
+  <p id="stale" role="alert" hidden></p>
+  <div id="empty" hidden><div><b>No photos yet</b><p>Drop photos here, or choose some.</p><button class="main" id="first">Choose photos</button></div></div>
+  <div id="months"></div><div id="more"></div>
+</main>
+<div id="drop" hidden>Drop to upload</div>
+<div id="note" role="status" hidden></div>
+<dialog id="box" aria-label="Photo">
+  <nav><button id="close">Close</button><span id="name"></span><button id="prev" aria-label="Previous photo">‹</button><button id="next" aria-label="Next photo">›</button><a class="button" id="save" download>Download</a><button id="bin">Delete</button></nav>
+  <div id="stage"></div>
+</dialog>
+<input type="file" id="zips" multiple accept=".zip" hidden>
+<input type="file" id="folder" webkitdirectory hidden>
+<dialog id="apple" aria-labelledby="applehead">
+  <h2 id="applehead">Import from iCloud</h2>
+  <ol>
+    <li>Sign in at <a href="https://privacy.apple.com/account" target="_blank" rel="noopener">Apple's privacy page</a> and choose <b>Request a copy of your data</b>.</li>
+    <li>Pick only <b>iCloud Photos</b>. Apple tells you when it's ready, often a few days later.</li>
+    <li>Download it on a computer within 14 days, then choose the zip files here. If your browser unzipped them, choose the folder.</li>
+  </ol>
+  <footer><button id="appleclose">Close</button><button id="pickfolder">Choose folder</button><button class="main" id="pickzips">Choose zip files</button></footer>
+</dialog>
+<script src="/icloud.js"></script>
+<script>
+const $ = id => document.getElementById(id), el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
+let items = [], nextPage = 1, loading = false, at = -1, noteTimer;
+
+async function api(path, options = {}) {
+  const r = await fetch(path, { ...options, headers: { "X-HomeOS": "1" } });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || "Something went wrong");
+  return body;
+}
+function note(text, { action, run, stay } = {}) {
+  clearTimeout(noteTimer);
+  $("note").replaceChildren(el("span", { textContent: text }));
+  if (action) $("note").append(el("button", { textContent: action, onclick: run }));
+  $("note").hidden = false;
+  if (!stay) noteTimer = setTimeout(() => $("note").hidden = true, 7000);
+}
+function picture(item, size, tries = 40) {   // a new photo's thumbnail takes a moment
+  const img = el("img", { alt: item.name, loading: size === "thumb" ? "lazy" : "eager", src: `/${size}/${item.id}` });
+  img.onerror = () => { if (tries-- > 0) setTimeout(() => img.src = `/${size}/${item.id}?${tries}`, 1500); };
+  return img;
+}
+function draw() {
+  $("empty").hidden = items.length > 0 || nextPage !== null;
+  const months = new Map();
+  items.forEach((item, i) => {
+    const d = new Date(item.at.slice(0, 19) + "Z"), name = d.toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+    if (!months.has(name)) months.set(name, el("div", { className: "grid" }));
+    const tile = el("button", { className: "tile", onclick: () => show(i) });
+    tile.append(picture(item, "thumb"));
+    if (item.video) tile.append(el("i", { textContent: "▶ Video" }));
+    months.get(name).append(tile);
+  });
+  $("months").replaceChildren(...[...months].flatMap(([name, grid]) => [el("h2", { textContent: name }), grid]));
+}
+async function load(fresh) {
+  if (loading || (!fresh && nextPage === null)) return;
+  loading = true;
+  try {
+    const got = await api("/api/photos?page=" + (fresh ? 1 : nextPage));
+    const seen = new Set(fresh ? [] : items.map(i => i.id));
+    items = (fresh ? [] : items).concat(got.items.filter(i => !seen.has(i.id)));
+    nextPage = got.next;
+    const old = got.backup;
+    $("stale").hidden = old === null || (old >= 0 && old < 48);
+    $("stale").textContent = old < 0 ? "Not backed up yet. Keep your originals." : `The last backup was ${Math.floor(old / 24)} days ago. Keep your originals.`;
+    draw();
+  } catch (e) { note(e.message, { action: "Try again", run: () => { $("note").hidden = true; load(fresh); }, stay: true }); }
+  loading = false;
+}
+const PIECE = 48e6;   // Cloudflare refuses anything over 100 MB in one go
+async function send(file, progress) {
+  const at = file.lastModified, name = encodeURIComponent(file.name);
+  if (file.open) file = await file.open();   // a photo still inside a zip
+  if (file.size <= PIECE) return post(`/api/upload?name=${name}&at=${at}`, file, progress);
+  const id = "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+  for (let from = 0; from < file.size; from += PIECE) await post(`/api/part?parts=${id}&from=${from}`, file.slice(from, from + PIECE), n => progress(from + n));
+  return post(`/api/upload?name=${name}&at=${at}&parts=${id}`, null, () => {});
+}
+function post(path, body, progress) {
+  return new Promise((done, fail) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", path);
+    x.setRequestHeader("X-HomeOS", "1");
+    x.upload.onprogress = e => progress(e.loaded);
+    x.onload = () => { let b = {}; try { b = JSON.parse(x.responseText); } catch {} x.status === 200 ? done(b) : fail(new Error(b.error || "Upload failed")); };
+    x.onerror = () => fail(new Error("Connection lost"));
+    x.send(body);
+  });
+}
+let busy = false;
+async function upload(files) {
+  files = [...files];
+  if (!files.length) return;
+  if (busy) return note("Still uploading. Add these when it's finished.", { stay: true });
+  busy = true;
+  clearTimeout(noteTimer);
+  const total = files.reduce((n, f) => n + f.size, 0) || 1, loaded = files.map(() => 0), text = el("span"), bar = el("progress", { max: total, value: 0 });
+  bar.setAttribute("aria-label", "Upload progress");
+  $("note").replaceChildren(text, bar); $("note").hidden = false;
+  let i = 0, done = 0, same = 0; const failed = [];
+  const tick = () => { text.textContent = `Uploading ${done} of ${files.length}`; bar.value = loaded.reduce((a, b) => a + b, 0); };
+  tick();
+  await Promise.all([0, 1, 2].map(async () => {
+    while (i < files.length) {
+      const n = i++;
+      try { const r = await send(files[n], v => { loaded[n] = v; tick(); }); if (r.duplicate) same++; }
+      catch (e) { failed.push([files[n], e.message]); }
+      done++; loaded[n] = files[n].size; tick();
+    }
+  }));
+  busy = false;
+  await load(true);
+  const ok = files.length - failed.length - same, parts = [`${ok} uploaded`];
+  if (same) parts.push(`${same} already here`);
+  if (failed.length) note(`${parts.join(", ")}, ${failed.length} failed: ${failed[0][0].name} (${failed[0][1]})`, { action: "Try again", run: () => upload(failed.map(f => f[0])), stay: true });
+  else note(parts.join(", "));
+}
+function show(i) {
+  at = i; const item = items[i];
+  $("stage").replaceChildren(item.video ? el("video", { src: "/video/" + item.id, controls: true, autoplay: true, playsInline: true }) : picture(item, "view"));
+  $("name").textContent = item.name; $("save").href = "/original/" + item.id;
+  $("prev").disabled = i === 0; $("next").disabled = i === items.length - 1;
+  if (!$("box").open) $("box").showModal();
+  if (i > items.length - 10) load();
+}
+const step = by => { if (items[at + by]) show(at + by); };
+$("bin").onclick = async () => {
+  const item = items[at];
+  try { await api("/api/delete/" + item.id, { method: "POST" }); } catch (e) { $("box").close(); return note(e.message); }
+  items.splice(at, 1); draw(); $("box").close();
+  note("Photo moved to the bin", { action: "Undo", run: async () => {
+    try { await api("/api/restore/" + item.id, { method: "POST" }); await load(true); note("Photo restored"); } catch (e) { note(e.message); }
+  } });
+};
+$("close").onclick = () => $("box").close();
+$("box").onclose = () => $("stage").replaceChildren();
+$("prev").onclick = () => step(-1); $("next").onclick = () => step(1);
+$("box").addEventListener("keydown", e => { if (e.key === "ArrowLeft") step(-1); if (e.key === "ArrowRight") step(1); });
+$("add").onclick = $("first").onclick = () => $("pick").click();
+$("pick").onchange = e => { upload(e.target.files); e.target.value = ""; };
+$("cloud").onclick = () => $("apple").showModal();
+$("appleclose").onclick = () => $("apple").close();
+$("pickzips").onclick = () => $("zips").click(); $("pickfolder").onclick = () => $("folder").click();
+$("zips").onchange = $("folder").onchange = async e => {
+  const files = [...e.target.files]; e.target.value = ""; $("apple").close();
+  if (!files.length) return;
+  note("Looking through your photos…", { stay: true });
+  try {
+    const found = await fromApple(files);
+    if (found.length) await upload(found); else note("No photos found in there", { stay: true });
+  } catch (err) { note(err.message, { stay: true }); }
+};
+let depth = 0;
+addEventListener("dragenter", e => { e.preventDefault(); depth++; $("drop").hidden = false; });
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("drop").hidden = true; } });
+addEventListener("drop", e => { e.preventDefault(); depth = 0; $("drop").hidden = true; upload(e.dataTransfer.files); });
+new IntersectionObserver(e => e[0].isIntersecting && load(), { rootMargin: "800px" }).observe($("more"));
+</script>
+</body>
+</html>

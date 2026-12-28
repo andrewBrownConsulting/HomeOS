@@ -1,0 +1,49 @@
+# HomeOS Photos: one small app, with Immich as its engine. Start: docker compose up -d   Open: http://localhost:3600
+name: homeos-photos
+services:
+  app:
+    build: .
+    image: homeos-photos
+    restart: unless-stopped
+    ports: ["127.0.0.1:${PORT:-3600}:3600"]
+    depends_on: [immich]
+    volumes: ["state:/state", "library:/library:ro"]   # the library only to see how much space is left
+
+  # Pinned to 3.4, the version PhoneOS's Gallery is written against. Immich upgrades but never downgrades.
+  immich:
+    image: ghcr.io/immich-app/immich-server:v3.4.3
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    environment:
+      DB_HOSTNAME: db
+      DB_USERNAME: postgres
+      DB_DATABASE_NAME: immich
+      DB_PASSWORD: internal   # the database has no published port
+      REDIS_HOSTNAME: redis
+      IMMICH_CONFIG_FILE: /engine.json   # one job at a time, and nothing our viewer does not use
+      TZ: Europe/London
+    volumes:
+      - library:/data
+      - ./engine.json:/engine.json:ro
+      # An empty list of place names: loading the real one on first start needs over 1 GB. GPS positions are still kept.
+      - ./no-places.txt:/build/geodata/cities500.txt:ro
+    mem_limit: 2200m   # a 4K video needs about 1 GB for a moment; the rest of the time this sits well under half
+    cpus: 1.5
+
+  db:
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23
+    restart: unless-stopped
+    environment: { POSTGRES_USER: postgres, POSTGRES_DB: immich, POSTGRES_PASSWORD: internal, POSTGRES_INITDB_ARGS: --data-checksums }
+    volumes: ["db:/var/lib/postgresql/data"]
+    shm_size: 128mb
+    # A small cache and at most about 1 GB of log files, to suit a small server.
+    command: postgres -c config_file=/etc/postgresql/postgresql.conf -c shared_buffers=128MB -c max_wal_size=1GB -c max_connections=50
+
+  redis:
+    image: docker.io/valkey/valkey:9@sha256:418652cfb58ef879d4978c33553735d7147016032d5aefaa14c828e611eb9dfd
+    restart: unless-stopped
+    healthcheck: { test: "redis-cli ping | grep -q PONG", interval: 5s }
+
+volumes: { state: , library: , db: }

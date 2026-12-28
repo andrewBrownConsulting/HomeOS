@@ -1,0 +1,13 @@
+# Copy to server/tunnel/config.yml. "access.required" makes the tunnel refuse any request without a valid login for this
+# exact Access application, even if the login page is misconfigured or removed.
+tunnel: TUNNEL_ID
+credentials-file: /etc/cloudflared/credentials.json
+ingress:
+  - hostname: PUBLIC_HOST
+    service: http://app:3600
+    originRequest:
+      access:
+        required: true
+        teamName: TEAM_NAME
+        audTag: ["ACCESS_APP_AUD"]
+  - service: http_status:404
