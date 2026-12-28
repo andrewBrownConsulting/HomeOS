@@ -88,7 +88,7 @@ ok "the first backup runs by itself" "$(on 'ls /var/lib/homeos/status/*/last-bac
 ids() { on "docker ps --no-trunc -q --filter label=com.docker.compose.project=homeos-$1 | sort | xargs docker inspect -f '{{.Id}} {{.State.StartedAt}}'"; }
 web() { on "docker exec homeos-$1-web-1 python -c '
 import sys, urllib.request, urllib.error
-try: print(urllib.request.urlopen(urllib.request.Request(\"http://$2:8000/\", headers={\"Host\": \"$3\"}), timeout=3).status)
+try: print(urllib.request.urlopen(urllib.request.Request(\"http://$2:${4:-8000}/\", headers={\"Host\": \"$3\"}), timeout=3).status)
 except urllib.error.HTTPError as e: print(e.code)
 except OSError: print(\"no way there\")'"; }
 if [ "$PART" = running ]; then
@@ -99,12 +99,20 @@ ok "an app knows its own hostname" "$(web alpha homeos-alpha alpha.example.com) 
 ok "one app can't reach another" "$(web alpha homeos-beta beta.example.com)" "no way there"
 ok "the tunnel can only be read by the tunnel" "$(on "stat -c '%u %a' /root/homeos/server/private/made/tunnel/credentials.json")" "65532 400"
 ok "memory limit set for the whole app" "$(on 'systemctl show -P MemoryMax homeos-alpha.slice; cat /proc/$(docker inspect -f "{{.State.Pid}}" homeos-alpha-web-1)/cgroup | grep -c homeos-alpha.slice' | xargs)" "209715200 1"
+ok "and it can't fill the swap" "$(on 'systemctl show -P MemorySwapMax homeos-alpha.slice')" 536870912
+ok "an app can't look into the tunnel" "$(web alpha tunnel x 20241)" "no way there"
 ok "backups are planned for tonight" "$(on 'systemctl is-active homeos-backup.timer')" active
 sed 's/^\(.*\)if self.headers.get("Host").*else 403)/\1)/' test/beta/app.py > "$T/server/test/beta/app.py"
 sed 's/"beta-state:\/state"/"beta-state:\/state", ".\/homeos.json:\/changed:ro"/' test/beta/compose.yaml > "$T/server/test/beta/compose.yaml"
 R=$(setup); has "an app that answers to any hostname is stopped" "$R" "beta: stopped, because it answers to any hostname"
 ok "while the other keeps running" "$(ids alpha)" "$A"
-cp test/beta/app.py test/beta/compose.yaml "$T/server/test/beta/"; R=$(setup); ok "and starts once it is mended" "$?" 0
+cp test/beta/app.py "$T/server/test/beta/"; B=$(ids beta)
+sed 's/^  web:/  web:\n    network_mode: host/' test/beta/compose.yaml > "$T/server/test/beta/compose.yaml"
+on "docker rm -f homeos-server-tunnel-1" >/dev/null; R=$(setup); has "an app with a dangerous compose file is refused" "$R" "beta: web in compose.yaml can't have network_mode"
+ok "the others and the tunnel still start" "$(ids alpha) $(on "docker ps -q --filter name=homeos-server-tunnel-1 | wc -l")" "$A 1"
+cp test/beta/compose.yaml "$T/server/test/beta/"; R=$(setup); ok "and starts once it is mended" "$?" 0
+mkdir -p "$T/photos/server" "$T/bin" && cp ../photos/server/setup.sh "$T/photos/server/" && printf '#!/bin/sh\nexec %s -F "%s" "$@"\n' "$(command -v ssh)" "$T/ssh" > "$T/bin/ssh" && chmod +x "$T/bin/ssh"
+has "the photo app's old setup refuses to run here" "$(PATH="$T/bin:$PATH" "$T/photos/server/setup.sh" test-server 2>&1)" "now runs on the shared server"
 exit $bad
 fi
 
@@ -116,6 +124,16 @@ ok "a dropped connection comes back by itself" "$(on 'docker exec homeos-alpha-w
 on "pkill -9 sshfs"; sleep 6
 for _ in $(seq 40); do [ "$(on 'docker exec homeos-alpha-web-1 ls /files/books')" = a.epub ] && [ "$(on 'systemctl is-active homeos-box')" = active ] && break; sleep 1; done
 ok "so does a crashed one" "$(on 'docker exec homeos-alpha-web-1 ls /files/books')" a.epub
+# Two more containers of alpha's use the box. It stays away while one ends, so Docker can't start it again. The other was stopped on purpose.
+state() { on "docker inspect -f '{{.State.Status}}' $1"; }
+for c in ended stopped; do on "docker run -d --name $c --restart unless-stopped --label com.docker.compose.project=homeos-alpha --mount type=bind,source=/srv/alpha/books,target=/books python:3.13-alpine sleep 9999" >/dev/null; done
+on "docker stop -t 0 stopped; iptables -I OUTPUT -d $IP -j REJECT; pkill -9 sshfs; sleep 1; kill -9 \$(docker inspect -f '{{.State.Pid}}' ended)" >/dev/null
+for _ in $(seq 20); do [ "$(state ended)" = exited ] && break; sleep 1; done
+ok "an app that ended without its files can't start" "$(state ended)" exited
+on "iptables -D OUTPUT -d $IP -j REJECT"
+for _ in $(seq 60); do [ "$(state ended)" = running ] && break; sleep 1; done
+ok "until the box is back, but one stopped on purpose is left alone" "$(on 'docker exec ended ls /books') $(state stopped)" "a.epub exited"
+on "docker rm -f ended stopped" >/dev/null
 docker restart $N >/dev/null
 for _ in $(seq 60); do [ "$(web alpha homeos-alpha alpha.example.com) $(web beta homeos-beta beta.example.com)" = "200 200" ] && break; sleep 1; done
 ok "everything returns after a server restart" "$(web alpha homeos-alpha alpha.example.com) $(web beta homeos-beta beta.example.com) $(on 'docker exec homeos-alpha-web-1 ls /files/books')" "200 200 a.epub"
@@ -126,19 +144,23 @@ fi
 on 'cd /srv/alpha && mkdir -p books "odd name [1]" cache && head -c 3000000 /dev/urandom > books/a.epub && echo hi > "odd name [1]/é *.txt" && echo x > cache/big && echo x > cache/.keep
 	V=$(docker volume inspect -f "{{.Mountpoint}}" homeos-alpha_state) && cd $V && mkdir sub && head -c 200000 /dev/urandom > sub/blob && chown -R 1234:1234 sub && chmod 640 sub/blob
 	head -c 500000 /dev/urandom > /srv/beta/b.bin; cd $(docker volume inspect -f "{{.Mountpoint}}" homeos-beta_beta-state) && echo beta > note
+	docker exec homeos-beta-web-1 python -c "import sqlite3; d = sqlite3.connect(\"/state/notes.db\"); d.execute(\"INSERT INTO notes (body) VALUES (?)\", [\"keep me\"]); d.commit()"
 	docker exec homeos-beta-db-1 psql -qU postgres beta -c "CREATE TABLE t AS SELECT g AS id, md5(g::text) AS body FROM generate_series(1, 5000) g"'
 # Every file with its owner, permissions and checksum. On the box, owners always read as root.
 files() { on "cd /srv/$1 && find . -type f ! -path './cache/big' -exec stat -c '%n %u %g %a %s %Y' {} + -exec sha256sum {} + | sort
-	cd \$(docker volume inspect -f '{{.Mountpoint}}' homeos-$1_$2) && find . -type f ! -name 'notes.db*' -exec stat -c '%n %u %g %a %s %Y' {} + -exec sha256sum {} + | sort"; }
+	cd \$(docker volume inspect -f '{{.Mountpoint}}' homeos-$1_$2) && find . -type d -exec stat -c '%n %u %g %a' {} + | sort && find . -type f ! -name 'notes.db*' -exec stat -c '%n %u %g %a %s %Y' {} + -exec sha256sum {} + | sort"; }
 rows() { on "docker exec homeos-alpha-web-1 python -c '
 import hashlib, sqlite3
 db = sqlite3.connect(\"/state/notes.db\")
 print(db.execute(\"PRAGMA integrity_check\").fetchone()[0], hashlib.sha256(repr(db.execute(\"SELECT * FROM notes WHERE id <= $1\").fetchall()).encode()).hexdigest())'"; }
+note() { on "docker exec homeos-beta-web-1 python -c '
+import sqlite3
+print(sqlite3.connect(\"/state/notes.db\").execute(\"SELECT count(*) FROM notes WHERE body = ?\", [\"keep me\"]).fetchone()[0])'"; }
 table() { on 'docker exec homeos-beta-db-1 psql -qAtU postgres beta -c "SELECT count(*), md5(string_agg(id || body, chr(10) ORDER BY id)) FROM t"'; }
 snapshots() { homeos restic snapshots --json --host "$1" 2>/dev/null | python3 -c 'import json,sys; print(*[s["id"][:8] + s["tags"][0] for s in json.loads([l for l in sys.stdin if l.startswith("[")][0] )])'; }
 MAX=$(on "docker exec homeos-alpha-web-1 python -c 'import sqlite3; print(sqlite3.connect(\"/state/notes.db\").execute(\"SELECT max(id) FROM notes\").fetchone()[0])'")
 FA=$(files alpha state) FB=$(files beta beta-state) RA=$(rows "$MAX") TB=$(table)
-has "alpha's database has something in it" "$RA" "ok "; has "and so has beta's" "$TB" "5000|"
+has "alpha's database has something in it" "$RA" "ok "; has "and so has beta's" "$TB" "5000|"; ok "and its SQLite one" "$(note)" 1
 # What the live photo app leaves behind in the same backup storage must survive.
 homeos restic backup --host photos /etc/hostname >/dev/null
 R=$(homeos backup); ok "backup" "$?" 0; [ $bad = 0 ] || echo "$R" | tail -40
@@ -150,10 +172,17 @@ ok "without the box, nothing can land in the folder" "$(on 'touch /srv/alpha/x' 
 R=$(homeos backup); ok "a missing files folder stops the backup" "$?" 1; has "and says so" "$R" "alpha: the files folder isn't there"
 ok "alpha has no new copy, and doesn't claim one" "$(snapshots homeos-alpha) $(saved alpha)" "$SA $WA"
 [ "$(snapshots homeos-beta)" != "$SB" ]; ok "beta was still saved" "$?" 0
-R=$(homeos mounts); has "the files come back, and alpha with them" "$R" "alpha: restarted"
+# Docker started alpha on the empty folder, and only then the box came.
+on "docker restart homeos-alpha-web-1 && mount --bind /mnt/homeos-box/alpha /srv/alpha" >/dev/null
+R=$(homeos reattach); has "an app that started before its files is restarted" "$R" "alpha: restarted"
+ok "but only once" "$(homeos reattach)" ""
 ok "alpha sees them" "$(on "docker exec homeos-alpha-web-1 ls /files/books")" a.epub
 on "mv /srv/alpha/.homeos /srv/alpha/.gone"
 R=$(homeos backup); ok "an emptied files folder stops the backup too" "$?" 1; on "mv /srv/alpha/.gone /srv/alpha/.homeos"
+homeos compose alpha down -v >/dev/null
+R=$(homeos up); has "an app is not started blank when only its volumes are lost" "$R" "alpha: NOT started"
+ok "and no empty volume is left behind" "$(on 'docker volume ls -q | grep -c homeos-alpha_')" 0
+R=$(homeos blank alpha); has "except when asked to" "$R" "alpha: running"
 exit $bad
 fi
 
@@ -172,8 +201,16 @@ ok "and so is its database, copied while in use" "$(rows "$MAX")" "$RA"
 ok "beta never noticed" "$(files beta beta-state) $(table) $(ids beta)" "$FB $TB $B"
 A=$(ids alpha)
 homeos compose beta down -v >/dev/null; on 'find /srv/beta -mindepth 1 -delete'
+# A restore that is cut short, just after it began.
+SB=$(snapshots homeos-beta)
+on '/root/homeos/server/homeos restore beta >/dev/null 2>&1 & P=$!; until [ -e /var/lib/homeos/status/beta/restoring ] || [ ! -e /proc/$P ]; do sleep 0.1; done; sleep 2; kill -9 $P'
+R=$(homeos backup); has "a half-finished restore is not backed up" "$R" "beta: its last restore didn't finish"
+ok "so the newest backup is still the good one" "$(snapshots homeos-beta)" "$SB"
+R=$(homeos up); has "and it is not started" "$R" "beta: its last restore didn't finish"
+homeos compose beta down -v >/dev/null
 R=$(homeos restore beta); ok "restore of the one with Postgres" "$?" 0; [ $bad = 0 ] || echo "$R" | tail -30
 ok "beta is back, byte for byte" "$(files beta beta-state) $(table)" "$FB $TB"
+ok "and so is its SQLite database, though it doesn't run as root" "$(note) $(web beta homeos-beta beta.example.com)" "1 200"
 ok "alpha never noticed" "$(ids alpha)" "$A"
 ok "older photo backups are still there" "$(homeos restic snapshots --host photos | grep -c hostname)" 1
 

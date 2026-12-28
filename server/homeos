@@ -6,6 +6,7 @@
   up                       start or update every app in settings.json, and the tunnel
   backup                   save every app now
   restore APP [SNAPSHOT]   bring one destroyed app back, leaving the others alone
+  blank APP                start an app whose data was lost with new, empty volumes instead of restoring it
   compose APP ...          docker compose for one app: "compose shelf logs", "compose shelf down"
   restic ...               look into the backups: "restic snapshots"
   mounts, reattach         used by box.service: show the apps their files, and restart those that can't see them
@@ -246,8 +247,25 @@ def volumes(app):
     return {v: named.get(v, v) for v in app["volumes"]}
 
 
+def missing(app):
+    """The volumes Docker doesn't have (any more), the database's own one included."""
+    c, there = load(f"{MADE}/{app['name']}.json"), out("docker", "volume", "ls", "-q").split()
+    db = c["services"][app["database"]["service"]].get("volumes", []) if app["database"] else []
+    wanted = [*volumes(app).values(), *(c["volumes"][v["source"]]["name"] for v in db if v["type"] == "volume" and v.get("source"))]
+    return [v for v in wanted if v not in there]
+
+
 def status(app):
     return f"{STATE}/status/{app['name']}/last-backup"
+
+
+def unfinished(app):
+    """This file is there from a restore's first change until all the data is back."""
+    return f"{STATE}/status/{app['name']}/restoring"
+
+
+def finished(app):
+    need(not os.path.exists(unfinished(app)), f"{app['name']}: its last restore didn't finish. Clear what it left: server/homeos compose {app['name']} down -v, then restore it again")
 
 
 # --- Big files ------------------------------------------------------------------------------------------------------------
@@ -348,10 +366,8 @@ def files_ready(app, on_box):
     if not on_box:
         os.makedirs(app["kept"], exist_ok=True)
     need(files_there(app, on_box), f"{app['name']}: its files folder isn't there")
-    if not os.path.exists(f"{app['kept']}/{MARK}"):
-        need(not os.path.exists(status(app)), f"{app['name']}: its files have gone from {app['kept']}: restore them (see server/README.md)")
-        with open(f"{app['kept']}/{MARK}", "w") as f:
-            f.write("HomeOS checks for this file before a backup. Please leave it here.\n")
+    need(os.path.exists(f"{app['kept']}/{MARK}") or not os.path.exists(status(app)),
+         f"{app['name']}: its files have gone from {app['kept']}: restore them (see server/README.md)")
 
 
 # --- Starting -------------------------------------------------------------------------------------------------------------
@@ -388,8 +404,17 @@ def ask(app, host, path):
 
 
 def start(app, on_box):
+    finished(app)
     files_ready(app, on_box)
+    mark, lost = f"{app['kept']}/{MARK}", missing(app)
+    # Started now, it would be empty, and the next backup would save that as the newest good one.
+    need(not lost or not os.path.exists(status(app)) and not (app["files"] and os.path.exists(mark)),
+         f"{app['name']}: NOT started, because it ran before and its data is gone ({', '.join(lost)}): restore it (see server/README.md)."
+         f" Only if that is new, or you want to start over without the old data: server/homeos blank {app['name']}")
     run(*compose(app, "up", "-d", "--build", "--remove-orphans"))
+    if app["files"] and not os.path.exists(mark):   # only now: a first start that failed must not look like lost data
+        with open(mark, "w") as f:
+            f.write("HomeOS checks for this file before a backup. Please leave it here.\n")
     for _ in range(150):
         if ask(app, app["host"], app["health"]) == 200:
             break
@@ -402,8 +427,22 @@ def start(app, on_box):
     print(f"{app['name']}: running", flush=True)
 
 
-def prepare():
-    s = check()
+def blank(name):
+    app, on_box = chosen(name), settings()["box"]
+    build(app)
+    with one_at_a_time():
+        need(not app["files"] or files_there(app, on_box), f"{name}: its files folder isn't there")
+        if out("docker", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project=" + app["project"]):
+            finished(app)
+        for path in (unfinished(app), status(app), f"{app['kept']}/{MARK}"):   # what shows that it ran before
+            if os.path.exists(path):
+                os.remove(path)
+        start(app, on_box)
+
+
+def get_ready():
+    """Everything up to starting the apps. Returns the settings, and the names of the apps that can't be started."""
+    s, failed = check(), []
     old = "/root/photos/server/tunnel/config.yml"   # two different tunnels with one ID would each get half of the visits
     if os.path.exists(old) and out("docker", "ps", "-q", "--filter", "name=^homeos-photos-tunnel-1$"):
         with open(old) as f:
@@ -429,15 +468,24 @@ def prepare():
         "volumes": [folder + ":/etc/cloudflared:ro"], "networks": list(networks)}}, "networks": networks}, indent=1))
     install(s)
     for app in s["apps"]:
-        build(app)
         if run("docker", "network", "inspect", app["project"] + "-web", check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
             run("docker", "network", "create", app["project"] + "-web", stdout=subprocess.DEVNULL)
-    return s
+        try:
+            build(app)
+        except (Refused, OSError, subprocess.CalledProcessError) as e:
+            print(why(e), flush=True)
+            failed.append(app["name"])
+    return s, failed
+
+
+def prepare():
+    failed = get_ready()[1]
+    need(not failed, "NOT READY: " + ", ".join(failed))
 
 
 def up():
-    s, failed = prepare(), []
-    for app in s["apps"]:   # one broken app doesn't keep the others from starting
+    s, failed = get_ready()
+    for app in [a for a in s["apps"] if a["name"] not in failed]:   # one broken app doesn't keep the others from starting
         try:
             start(app, s["box"])
         except (Refused, OSError, subprocess.CalledProcessError) as e:
@@ -446,7 +494,7 @@ def up():
     run("docker", "compose", "-p", "homeos-server", "-f", MADE + "/tunnel.json", "up", "-d", "--remove-orphans")
     if backup_folder() and not all(os.path.exists(status(a)) for a in s["apps"]):
         run("systemctl", "start", "--no-block", "homeos-backup")   # don't wait until tonight for the first one
-    need(not failed, "NOT RUNNING: " + ", ".join(failed))
+    need(not failed, "NOT STARTED OR UPDATED: " + ", ".join(failed))
 
 
 # --- Backups --------------------------------------------------------------------------------------------------------------
@@ -511,6 +559,7 @@ def copy_sqlite(app):
 
 
 def save(app, on_box):
+    finished(app)
     # Without this, a missing Storage Box would be saved as "no files".
     need(not app["files"] or files_there(app, on_box) and os.path.exists(f"{app['kept']}/{MARK}"), f"{app['name']}: the files folder isn't there, so there is nothing to back up")
     fresh_dump()
@@ -572,13 +621,16 @@ def restore(name, snapshot="latest"):
 
     with one_at_a_time():
         need(not app["files"] or files_there(app, on_box), f"{name}: its files folder isn't there")
+        gone = missing(app)
         for v, real in volumes(app).items():
-            if run("docker", "volume", "inspect", real, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-                run("docker", "volume", "create", "--label", "com.docker.compose.project=" + app["project"], "--label", "com.docker.compose.volume=" + v, real, stdout=subprocess.DEVNULL)
-            need(not os.listdir(inside(real)), f"Not restoring: {name} isn't empty (volume {v})")
-        if app["files"] and not app["volumes"] and not db:
+            need(real in gone or not os.listdir(inside(real)), f"Not restoring: {name} isn't empty (volume {v})")
+        if app["files"] and not app["volumes"] and not db and not os.path.exists(unfinished(app)):
             need(not set(os.listdir(app["kept"])) - {MARK}, f"Not restoring: {name} isn't empty ({app['kept']})")
+        found = json.loads(restic("snapshots", "--json", "--host", app["project"], "--tag", "ok", snapshot, check=False, stdout=subprocess.PIPE, text=True).stdout or "[]")
+        need(isinstance(found, list) and found and all(x["hostname"] == app["project"] for x in found), f"{name} has no such backup: server/homeos restic snapshots")
         if db:
+            if set(gone) - set(volumes(app).values()):   # starting the database makes its volume, and an empty one must never pass for data
+                write(unfinished(app), "")
             run(*compose(app, "up", "-d", "--no-deps", db["service"]))
             for _ in range(60):   # over TCP, because the first start briefly runs a database that only listens on a socket
                 if not run(*compose(app, "exec", "-T", db["service"], "pg_isready", "-q", "-h", "127.0.0.1"), check=False).returncode:
@@ -587,8 +639,10 @@ def restore(name, snapshot="latest"):
             tables = sql("-c", "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = relnamespace WHERE relkind = 'r' AND nspname NOT IN ('pg_catalog', 'information_schema')"
                          " AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.objid = c.oid AND deptype = 'e')", stdout=subprocess.PIPE, text=True).stdout.strip()
             need(tables == "0", f"Not restoring: {name} isn't empty (its database has {tables} tables)")
-        found = json.loads(restic("snapshots", "--json", "--host", app["project"], "--tag", "ok", snapshot, check=False, stdout=subprocess.PIPE, text=True).stdout or "[]")
-        need(isinstance(found, list) and found and all(x["hostname"] == app["project"] for x in found), f"{name} has no such backup: server/homeos restic snapshots")
+        write(unfinished(app), "")
+        for v, real in volumes(app).items():
+            if real in gone:
+                run("docker", "volume", "create", "--label", "com.docker.compose.project=" + app["project"], "--label", "com.docker.compose.volume=" + v, real, stdout=subprocess.DEVNULL)
         fresh_dump()
         # Files that are already there and unchanged stay; newer ones that no backup knows are left alone.
         done = restic("restore", snapshot, "--host", app["project"], "--tag", "ok", "--target", "/", "--overwrite", "if-changed",
@@ -600,11 +654,14 @@ def restore(name, snapshot="latest"):
         if done.returncode:
             print("The Storage Box kept its own owner on the files, as it always does", flush=True)
         for v, real in volumes(app).items():
-            if os.path.isdir(f"{STATE}/dump/sqlite/{v}"):
-                run("cp", "-a", f"{STATE}/dump/sqlite/{v}/.", inside(real) + "/")
+            top = f"{STATE}/dump/sqlite/{v}"
+            for folder, _, names in os.walk(top):   # one file at a time: the folders already have their own owners back, which these don't have
+                for path in (os.path.join(folder, n) for n in names):
+                    run("cp", "-a", path, os.path.join(inside(real), os.path.relpath(path, top)))
         if db:
             load_database(sql)
         fresh_dump()
+        os.remove(unfinished(app))
         start(app, on_box)
     print(f"{name}: restore finished")
 
@@ -630,6 +687,8 @@ def main(what="", *args):
         simple[what]()
     elif what == "restore" and len(args) in (1, 2):
         restore(*args)
+    elif what == "blank" and len(args) == 1:
+        blank(*args)
     elif what == "folders":
         for app in settings()["apps"]:
             print(app["name"], app["folder"], sep="\t")

@@ -1,8 +1,8 @@
-# Stand-in app: a Postgres database, a volume and files. It has the same service name and port as alpha, on purpose.
+# Stand-in app that doesn't run as root: a Postgres database, a volume with a SQLite database, and files. It has the same service name and port as alpha, on purpose.
 services:
   web:
     stop_grace_period: 1s
-    image: python:3.13-alpine
+    build: .
     command: python -u /app.py
     ports: ["8000:8000"]
     environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}" }
