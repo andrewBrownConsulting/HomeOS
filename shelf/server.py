@@ -648,9 +648,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def place(self, item, episode):
         """Remembers where he stopped: seconds into an episode, or chapter and letter in a book. A place sent late, with the
-        time it was reached, never replaces a newer one: the newer one goes back instead."""
+        time it was reached, never replaces a newer one: the newer one goes back instead. "now" is the device's own clock, which
+        may be wrong, so what counts is how long before that the place was reached."""
         b, now = json.loads(self.small()), time.time() * 1000
-        when = float(b.get("time", now))
+        when = float(b.get("time", now)) + now - float(b.get("now", now))
         if not (math.isfinite(when) and when > 0):
             raise ValueError("bad time")
         when = int(min(when, now))

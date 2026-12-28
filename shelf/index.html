@@ -136,7 +136,7 @@ async function flush() {
   for (const key of unsent()) {
     const body = localStorage[key];
     let over;
-    try { over = (await api("/api/place/" + key.slice(6), body, { keepalive: true })).ok; } catch (e) { over = e.code === 400 || e.code === 404; }
+    try { over = (await api("/api/place/" + key.slice(6), { ...JSON.parse(body), now: Date.now() }, { keepalive: true })).ok; } catch (e) { over = e.code === 400 || e.code === 404; }
     if (!over) { clearTimeout(sending); sending = setTimeout(flush, 10000); }
     else if (localStorage[key] === body) delete localStorage[key];
   }
@@ -330,7 +330,7 @@ function keepPlace() {
   if (e) { e.at = audio.currentTime; e.done = audio.duration - audio.currentTime < 10; }
 }
 function stop() { keepPlace(); flush(); playing = null; audio.pause(); audio.removeAttribute("src"); audio.load(); $("player").hidden = true; document.body.classList.remove("playing"); draw(); }
-const jump = to => { if (!playing || !playing.ready) return; moved = true; audio.currentTime = Math.max(0, Math.min(audio.duration, to)); };
+const jump = to => { if (!playing || !playing.ready) return; moved = true; audio.currentTime = Math.max(0, Math.min(audio.duration, to)); if (audio.paused) keepPlace(); };
 const skip = by => jump(audio.currentTime + by);
 audio.onloadedmetadata = () => { if (Math.abs(audio.currentTime - playing.start) > 1) audio.currentTime = playing.start; playing.ready = true; $("seek").max = audio.duration; };
 audio.ontimeupdate = () => {

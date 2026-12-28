@@ -52,6 +52,7 @@ Everything the page does is plain HTTP, so an app can do the same, behind the sa
   far through the whole book, 0 to 1. `at` and `long` are seconds. An episode with under 10 seconds left counts as played.
 - **Always send `time`**: when he was at that place, in milliseconds since 1970, not when it is sent. A place older than the
   one we have is not saved, so places kept while offline can be sent late in any order. Without `time` it counts as now.
+- Send `now` too: the device's own clock as it sends, in the same form. It puts `time` right if that clock is wrong.
 - The reply is `{"ok": true, "saved": true}`, or `"saved": false` with the newer place and its `time`, to move to.
 - Keep a place until the reply says `ok`, or is a 400 or 404. Anything else, such as a login page, means try again later.
 - An episode that had to be downloaded again has a new ID. Its place moves with it.
