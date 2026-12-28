@@ -62,11 +62,34 @@ refused("no memory limit", "memory", lambda s: s["apps"]["alpha"].pop("memory"))
 refused("a misspelt setting", "unknown", alpha(acces_tag="a" * 64))
 refused("no team", "team", lambda s: s.update(team=""))
 refused("an app folder without homeos.json", "Missing", alpha(folder="server"))
+refused("an app called server", "can't have this name", lambda s: s["apps"].update(server=s["apps"].pop("alpha")))
 refused("files outside /srv", "plain names", alpha(box={"at": "../x"}))
 refused("another tunnel's credentials", "different tunnel", lambda s: s.update(tunnel=ID.replace("1", "2")))
 refused("a short backup password", "20+", backup="RESTIC_REPOSITORY=x\nRESTIC_PASSWORD=short")
 refused("a quoted backup password", "without quotes", backup="RESTIC_REPOSITORY=x\nRESTIC_PASSWORD='" + "x" * 24 + "'")
 refused("backups inside an app's files", "share the Storage Box", backup="RESTIC_REPOSITORY=sftp:b@b:alpha\nRESTIC_PASSWORD=" + "x" * 24)
+
+
+def guarded(service={}, **more):
+    try:
+        return homeos.guard(s["apps"][0], {"services": {"web": service}, **more})
+    except homeos.Refused as e:
+        return str(e)
+
+
+def bind(source):
+    return {"volumes": [{"type": "bind", "source": source, "target": "/x"}]}
+
+
+own = {"name": "homeos-alpha_state"}
+ok("an ordinary compose file is accepted", guarded({"security_opt": ["no-new-privileges:true"], **bind("/srv/alpha/books")}, volumes={"state": own}, networks={"default": {"name": "homeos-alpha_default"}}), None)
+ok("and so are files from its own folder", guarded(bind(s["apps"][0]["folder"] + "/app.py")), None)
+for what, r in [(k, guarded({k: v})) for k, v in (("privileged", True), ("cap_add", ["SYS_ADMIN"]), ("devices", ["/dev/sda"]), ("volumes_from", ["container:x"]), ("security_opt", ["seccomp:unconfined"]),
+                                                  ("network_mode", "host"), ("network_mode", "container:x"), ("pid", "host"), ("ipc", "host"), ("userns_mode", "host"), ("cgroup", "host"))] \
+        + [(f"a mount of {p}", guarded(bind(p))) for p in ("/", "/var/run/docker.sock", "/srv/alphabet", "/srv")] \
+        + [("another app's network", guarded(networks={"x": {"name": "homeos-beta_default"}})), ("an external volume", guarded(volumes={"state": {**own, "external": True}})),
+           ("a volume that is really a folder", guarded(volumes={"state": {**own, "driver_opts": {"device": "/"}}}))]:
+    ok("refused in a compose file: " + what, isinstance(r, str), True)
 if len(sys.argv) > 1:   # for test.sh, which has the real cloudflared read it
     with open(sys.argv[1], "w") as f:
         f.write(homeos.tunnel_config(s))

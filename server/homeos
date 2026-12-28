@@ -31,6 +31,7 @@ PRIVATE, MADE = HERE + "/private", HERE + "/private/made"   # MADE is written by
 SRV, BOX, STATE = "/srv", "/mnt/homeos-box", "/var/lib/homeos"
 UNITS = "/etc/systemd/system"
 CLOUDFLARED, RESTIC = "cloudflare/cloudflared:2026.12.2", "restic/restic:0.20.0"
+SWAP = "512M"   # what one app may use of the server's 2 GB of swap, on top of its own memory limit
 MARK = ".homeos"   # a file in every files folder: if it isn't there, neither are the files
 NAME = r"[a-z][a-z0-9-]*"
 FOLDER = r"[A-Za-z0-9][A-Za-z0-9._-]*"
@@ -91,6 +92,7 @@ def app_folder(name, private):
 
 def read_app(name, private):
     need(matches(NAME, name), f"{name}: an app's name is small letters, digits and dashes")
+    need(name != "server", "server: an app can't have this name, because the tunnel uses it")
     need(isinstance(private, dict), f"{name}: its settings must be an object")
     extra = set(private) - {"host", "access_tag", "memory", "folder", "box"}
     need(not extra, f"{name}: unknown settings: {', '.join(sorted(extra))}")
@@ -183,6 +185,22 @@ def slice_name(app):
     return app["project"].replace("-", "_").replace("_", "-", 1) + ".slice"   # systemd reads a dash as "inside of"
 
 
+def guard(app, c):
+    """Refuses what would let an app reach the server itself or another app. Mostly for compose files that came from elsewhere."""
+    name, own = app["name"], [app["folder"] + "/"] + ([app["root"] + "/"] if app["files"] else [])
+    for key, service in c["services"].items():
+        asks = [k for k in ("privileged", "cap_add", "devices", "volumes_from", "use_api_socket") if service.get(k)]
+        asks += [k for k in ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup") if str(service.get(k, "")).startswith(("host", "container:"))]
+        asks += [x for x in service.get("security_opt") or [] if not x.startswith("no-new-privileges")]
+        need(not asks, f"{name}: {key} in compose.yaml can't have {', '.join(asks)}: it would reach the server itself or another app")
+        for v in service.get("volumes", []):
+            need(v["type"] != "bind" or (v["source"] + "/").startswith(tuple(own)), f"{name}: {key} in compose.yaml can't use {v.get('source')}, only its own folders")
+    for kind in ("volumes", "networks"):
+        for key, v in (c.get(kind) or {}).items():
+            need(not v.get("external") and v["name"].startswith(app["project"] + "_") and not (kind == "volumes" and v.get("driver_opts")),
+                 f"{name}: {key} in compose.yaml must be an ordinary one of its own, not one from elsewhere")
+
+
 def build(app):
     """The app's own compose file as it runs here: no ports, its hostname, its files, its memory limit, and the tunnel's network."""
     name = app["name"]
@@ -191,8 +209,8 @@ def build(app):
                        stdout=subprocess.PIPE, env=env).stdout)
     need(app["service"] in c["services"], f"{name}: compose.yaml has no service {app['service']}")
     need(not app["database"] or app["database"]["service"] in c["services"], f"{name}: compose.yaml has no database service")
-    for key, service in c["services"].items():
-        need(not str(service.get("network_mode", "")).startswith("host"), f"{name}: {key} uses the server's own network, which would open its ports")
+    guard(app, c)
+    for service in c["services"].values():
         service.pop("ports", None)
         service["cgroup_parent"] = slice_name(app)
         for v in service.get("volumes", []):
@@ -341,7 +359,7 @@ def files_ready(app, on_box):
 def install(s):
     """The systemd side: memory limits, the Storage Box and the nightly backup."""
     for app in s["apps"]:
-        write(f"{UNITS}/{slice_name(app)}", f"[Unit]\nDescription=HomeOS {app['name']}, all of it together\n[Slice]\nMemoryMax={app['memory']}\n", 0o644)
+        write(f"{UNITS}/{slice_name(app)}", f"[Unit]\nDescription=HomeOS {app['name']}, all of it together\n[Slice]\nMemoryMax={app['memory']}\nMemorySwapMax={SWAP}\n", 0o644)
     for unit in ("box.service", "backup.service", "backup.timer"):
         with open(f"{HERE}/{unit}") as f:
             write(f"{UNITS}/homeos-{unit}", f.read(), 0o644)
@@ -406,7 +424,7 @@ def prepare():
     # The apps cannot reach each other: the tunnel joins a separate network for each. A new label makes it start again.
     write(MADE + "/tunnel.json", json.dumps({"services": {"tunnel": {
         "image": CLOUDFLARED, "restart": "unless-stopped", "mem_limit": "256m",
-        "command": ["tunnel", "--no-autoupdate", "--config", "/etc/cloudflared/config.yml", "run"],
+        "command": ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "--config", "/etc/cloudflared/config.yml", "run"],
         "labels": {"homeos.config": hashlib.sha256((config + credentials).encode()).hexdigest()},
         "volumes": [folder + ":/etc/cloudflared:ro"], "networks": list(networks)}}, "networks": networks}, indent=1))
     install(s)
