@@ -77,6 +77,14 @@ def photos(page):
     return {"items": items, "next": int(found["nextPage"]) if found.get("nextPage") else None, "backup": backup_age()}
 
 
+def have(sums):
+    """Which of these files (by SHA-1) are stored, trash included. The phone asks before sending, and again after, to be sure."""
+    if not isinstance(sums, list) or len(sums) > 500 or not all(isinstance(s, str) and re.fullmatch(r"[0-9a-f]{40}", s) for s in sums):
+        raise ValueError("bad checksums")
+    found = engine("POST", "/assets/bulk-upload-check", {"assets": [{"id": s, "checksum": s} for s in sums]})["results"] if sums else []
+    return {"have": {r["id"]: r["assetId"] for r in found if r["action"] == "reject" and r.get("assetId")}}
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -229,7 +237,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.handled(lambda: self.part(parse_qs(url.query)))
         if url.path == "/api/upload":
             return self.handled(lambda: self.upload(parse_qs(url.query)))
-        self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 2**16))
+        body = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 2**16))
+        if url.path == "/api/have":
+            return self.handled(lambda: self.reply(200, have(json.loads(body))))
         if not m:
             return self.reply(404, {"error": "Not found"})
 

@@ -24,9 +24,9 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 **Then: support PhoneOS better** (why, app by app: [docs/phoneos-support.md](docs/phoneos-support.md))
 
 1. Way in
-   - [ ] **The phone's own key**: a Cloudflare Access service token, checked by every app. Everything below needs it
+   - [ ] **The phone's own key**: a Cloudflare Access service token, checked by every app. Everything below needs it. Waits for Andy: it changes the login rules
 2. Photos
-   - [ ] **Camera**: every photo and video is sent by itself, and the phone says when it is safely stored
+   - [ ] **Camera**: every photo and video is sent by itself, and the phone says when it is safely stored. Built and tested (PhoneOS branch `photo-sender`); waits for the key, then a test on the phone
    - [ ] **Gallery**: shows the new photo library
 3. Nothing lost with the phone
    - [ ] **Notes**: sync both ways, with old versions kept

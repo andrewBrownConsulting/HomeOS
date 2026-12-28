@@ -46,3 +46,14 @@ half-saved, and it reconnects by itself (`journalctl -u homeos-originals`). Back
 
 **The backups are on the same Storage Box as the originals.** They cover deleted or damaged photos and a lost server, but not
 the loss of the box or the Hetzner account. A copy somewhere else is needed for that.
+
+## Letting the phone in
+
+The phone sends its photos by itself (`apps/sender.py` in PhoneOS). It can't use the login page, so it has its own key:
+
+1. Cloudflare Zero Trust → Access → Service credentials → Service Tokens: create one called `phone`.
+2. In this app's Access application, add a second policy: action **Service Auth**, include **Service Token** `phone`. Keep the email policy.
+3. On the phone, put the address and the key in `~/.config/phoneos/photos-server.json`, readable only by its user (`chmod 600`):
+   `{"url": "https://<address>", "id": "<client id>", "secret": "<client secret>"}`
+
+The key opens the whole photo app, not just uploads. If the phone is lost, delete the token and it stops working at once.

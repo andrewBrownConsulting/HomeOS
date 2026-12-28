@@ -27,6 +27,10 @@ A=$(put "$T/1.png" "Holiday%20caf%C3%A9.png" 1796119200000 | field id); put "$T/
 ok "two photos uploaded" "$(count)" 2
 ok "newest first, name kept" "$(curl -s -m 20 $U/api/photos | python3 -c 'import json,sys;print(json.load(sys.stdin)["items"][0]["name"])')" "Holiday café.png"
 ok "same photo again is a duplicate" "$(put "$T/1.png" x.png 1 | field duplicate)" True
+S1=$(shasum < "$T/1.png" | cut -d' ' -f1) NEW=$(printf 'not here' | shasum | cut -d' ' -f1)
+have() { curl -s -m 20 -X POST -H 'X-HomeOS: 1' -H 'Content-Type: application/json' -d "$1" $U/api/have; }
+ok "the phone can ask what is stored" "$(have "[\"$S1\",\"$NEW\"]")" "{\"have\": {\"$S1\": \"$A\"}}"
+ok "a bad question is refused" "$(code -X POST -H 'X-HomeOS: 1' -d '["../x"]' $U/api/have) $(code -X POST -H 'X-HomeOS: 1' -d '{"a":1}' $U/api/have)" "400 400"
 ok "original is byte for byte the same" "$(curl -s -m 20 $U/original/$A | shasum | cut -d' ' -f1)" "$(shasum < "$T/1.png" | cut -d' ' -f1)"
 for _ in $(seq 40); do [ "$(code $U/view/$A)" = 200 ] && break; sleep 1; done
 ok "thumbnail" "$(code $U/thumb/$A)" 200; ok "full view" "$(code $U/view/$A)" 200
@@ -34,6 +38,7 @@ docker compose exec -T immich ffmpeg -loglevel error -f lavfi -i testsrc=duratio
 V=$(put "$T/v.mp4" clip.mp4 1796119300000 | field id)
 ok "video plays from any point" "$(code -H 'Range: bytes=0-99' $U/video/$V)" 206
 curl -s -m 20 -X POST -H 'X-HomeOS: 1' $U/api/delete/$A >/dev/null; ok "delete" "$(count)" 2
+ok "a deleted photo still counts, so the phone won't send it again" "$(have "[\"$S1\"]" | grep -c "$A")" 1
 curl -s -m 20 -X POST -H 'X-HomeOS: 1' $U/api/restore/$A >/dev/null; ok "undo" "$(count)" 3
 ok "a file that isn't a photo is refused" "$(code -X POST -H 'X-HomeOS: 1' --data-binary @"$T/bad.xyz" "$U/api/upload?name=bad.xyz&at=1")" 415
 ok "an empty file is refused" "$(code -X POST -H 'X-HomeOS: 1' --data-binary @"$T/empty.png" "$U/api/upload?name=e.png&at=1")" 400
