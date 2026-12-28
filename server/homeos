@@ -190,12 +190,15 @@ def guard(app, c):
     """Refuses what would let an app reach the server itself or another app. Mostly for compose files that came from elsewhere."""
     name, own = app["name"], [app["folder"] + "/"] + ([app["root"] + "/"] if app["files"] else [])
     for key, service in c["services"].items():
-        asks = [k for k in ("privileged", "cap_add", "devices", "volumes_from", "use_api_socket") if service.get(k)]
+        asks = [k for k in ("privileged", "cap_add", "devices", "device_cgroup_rules", "gpus", "volumes_from", "use_api_socket") if service.get(k)]
         asks += [k for k in ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup") if str(service.get(k, "")).startswith(("host", "container:"))]
         asks += [x for x in service.get("security_opt") or [] if not x.startswith("no-new-privileges")]
         need(not asks, f"{name}: {key} in compose.yaml can't have {', '.join(asks)}: it would reach the server itself or another app")
         for v in service.get("volumes", []):
-            need(v["type"] != "bind" or (v["source"] + "/").startswith(tuple(own)), f"{name}: {key} in compose.yaml can't use {v.get('source')}, only its own folders")
+            need(v["type"] != "bind" or (os.path.normpath(v["source"]) + "/").startswith(tuple(own)), f"{name}: {key} in compose.yaml can't use {v.get('source')}, only its own folders")
+    for kind in ("secrets", "configs"):
+        for key, v in (c.get(kind) or {}).items():
+            need(not v.get("file") or os.path.normpath(v["file"]).startswith(tuple(own)), f"{name}: {key} in compose.yaml can't use {v.get('file')}, only its own folders")
     for kind in ("volumes", "networks"):
         for key, v in (c.get(kind) or {}).items():
             need(not v.get("external") and v["name"].startswith(app["project"] + "_") and not (kind == "volumes" and v.get("driver_opts")),

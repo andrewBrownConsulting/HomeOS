@@ -84,9 +84,11 @@ def bind(source):
 own = {"name": "homeos-alpha_state"}
 ok("an ordinary compose file is accepted", guarded({"security_opt": ["no-new-privileges:true"], **bind("/srv/alpha/books")}, volumes={"state": own}, networks={"default": {"name": "homeos-alpha_default"}}), None)
 ok("and so are files from its own folder", guarded(bind(s["apps"][0]["folder"] + "/app.py")), None)
-for what, r in [(k, guarded({k: v})) for k, v in (("privileged", True), ("cap_add", ["SYS_ADMIN"]), ("devices", ["/dev/sda"]), ("volumes_from", ["container:x"]), ("security_opt", ["seccomp:unconfined"]),
+ok("and a secret from there", guarded(secrets={"k": {"file": s["apps"][0]["folder"] + "/key"}}), None)
+for what, r in [(k, guarded({k: v})) for k, v in (("privileged", True), ("cap_add", ["SYS_ADMIN"]), ("devices", ["/dev/sda"]), ("device_cgroup_rules", ["b *:* rwm"]), ("gpus", [{"count": -1}]), ("volumes_from", ["container:x"]), ("security_opt", ["seccomp:unconfined"]),
                                                   ("network_mode", "host"), ("network_mode", "container:x"), ("pid", "host"), ("ipc", "host"), ("userns_mode", "host"), ("cgroup", "host"))] \
-        + [(f"a mount of {p}", guarded(bind(p))) for p in ("/", "/var/run/docker.sock", "/srv/alphabet", "/srv")] \
+        + [(f"a mount of {p}", guarded(bind(p))) for p in ("/", "/var/run/docker.sock", "/srv/alphabet", "/srv", "/srv/alpha/../beta")] \
+        + [(f"{kind} from {p}", guarded(**{kind: {"k": {"file": p}}})) for kind in ("secrets", "configs") for p in ("/root/backup-ssh/key", "/srv/alpha/../beta/x")] \
         + [("another app's network", guarded(networks={"x": {"name": "homeos-beta_default"}})), ("an external volume", guarded(volumes={"state": {**own, "external": True}})),
            ("a volume that is really a folder", guarded(volumes={"state": {**own, "driver_opts": {"device": "/"}}}))]:
     ok("refused in a compose file: " + what, isinstance(r, str), True)

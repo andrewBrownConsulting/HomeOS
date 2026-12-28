@@ -27,7 +27,8 @@ What an app gets, and has to live with:
 - `PUBLIC_HOST` in its web service. It must answer only to that Host: setup asks for `/` with another one, and stops an app that answers.
 - `FILES_DIR` for its compose file, for example `volumes: ["${FILES_DIR:-./files}:/files"]`.
 - Its published ports are removed, and apps can't reach each other. A compose file that asks for more than an ordinary app needs is
-  refused: `privileged`, `cap_add`, `devices`, the server's own network, folders outside its own, or volumes and networks from elsewhere.
+  refused: `privileged`, `cap_add`, `devices`, the server's own network, folders, secrets or configs outside its own, or volumes and
+  networks from elsewhere.
 - `/status/last-backup` in its web service: a file whose date is the app's last good backup. It isn't there before the first one.
 - Files on the Storage Box always belong to root and can't change owner, so whatever writes them must run as root. Databases,
   SQLite included, belong in a volume and never in `files`.
