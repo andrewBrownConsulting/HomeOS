@@ -272,10 +272,20 @@ def names(episode):
     return {x for x in (episode.get("guid"), (episode.get("enclosure") or {}).get("url"), (episode.get("title"), episode.get("publishedAt"))) if x}
 
 
+def taken(show, e):
+    """True if this episode's file is now a newer one's. The engine names files by title, so once a file is lost, the next
+    episode with the same title gets its name."""
+    path = lambda x: x["audioFile"]["metadata"]["path"]
+    return any(path(x) == path(e) and x["addedAt"] > e["addedAt"] for x in show["media"]["episodes"])
+
+
 def lost(show):
     """Episodes the engine lists but whose file has gone, as after a restore: backups leave episodes out."""
     gone = []
     for e in show["media"]["episodes"]:
+        if taken(show, e):
+            gone.append(e)
+            continue
         try:
             os.stat(e["audioFile"]["metadata"]["path"])
         except FileNotFoundError:
@@ -287,9 +297,8 @@ def lost(show):
 def mend(show):
     """A lost episode that has been downloaded again is a new one to the engine, often under the same file name. Give it the
     old one's place, and drop the old one."""
-    gone, path = lost(show), lambda e: e["audioFile"]["metadata"]["path"]
-    for old in list(show["media"]["episodes"]):
-        new = next((e for e in show["media"]["episodes"] if e["addedAt"] > old["addedAt"] and names(e) & names(old) and (old in gone or path(e) == path(old))), None)
+    for old in lost(show):
+        new = next((e for e in show["media"]["episodes"] if e["addedAt"] > old["addedAt"] and names(e) & names(old)), None)
         if not new:
             continue
         with LOCK:
@@ -338,7 +347,7 @@ def clear(show, latest):
     for e in sorted(show["media"]["episodes"], key=lambda e: (bool(names(e) & current), e.get("publishedAt") or 0), reverse=True)[S["keep"]:]:
         with LOCK:
             if not part_played(progress().get((show["id"], e["id"]), {})):
-                engine("DELETE", f"/api/podcasts/{show['id']}/episode/{e['id']}?hard=1")
+                engine("DELETE", f"/api/podcasts/{show['id']}/episode/{e['id']}" + ("" if taken(show, e) else "?hard=1"))   # "hard" deletes the file too
     known = {os.path.basename(e["audioFile"]["metadata"]["path"]) for e in show["media"]["episodes"]}
     for f in os.scandir(show["path"]) if os.path.isdir(show["path"]) else ():
         if f.is_file() and f.name not in known and os.path.splitext(f.name)[1].lower() in SOUND and f.stat().st_mtime < time.time() - 3600:
@@ -586,7 +595,11 @@ class Handler(BaseHTTPRequestHandler):
         self.file(engine("GET", f"/api/items/{item}?expanded=1")["media"]["ebookFile"]["metadata"]["path"], "application/epub+zip")
 
     def audio(self, item, episode):
-        path = engine("GET", f"/api/podcasts/{item}/episode/{episode}")["audioFile"]["metadata"]["path"]
+        show = engine("GET", f"/api/items/{item}?expanded=1")
+        e = next((e for e in show["media"]["episodes"] if e["id"] == episode), None)
+        if not e or taken(show, e):
+            raise Sorry(404, "That file is missing")
+        path = e["audioFile"]["metadata"]["path"]
         self.file(path, SOUND.get(os.path.splitext(path)[1].lower(), "application/octet-stream"))
 
     def receive(self, whole, at):
