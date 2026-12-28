@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HomeOS demo (simulation)</title>
+<meta name="description" content="A simulated HomeOS dashboard with sample data: service status, phone-to-server pairing and a daily video mix.">
+<meta name="theme-color" content="#0e2f52">
+<link rel="stylesheet" href="../style.css">
+<style>
+.sim{border:1.5px dashed var(--acc);color:var(--acc);padding:10px 14px;margin:20px var(--pad) 0;font-weight:600}
+.demo{padding:28px var(--pad) 40px;display:flex;flex-direction:column;gap:36px}
+.demo h2{font-size:clamp(22px,3vw,28px)}
+.demo section{max-width:none}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.t{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.t b{font:700 17px var(--sg);color:#fff}
+.t small{color:var(--lbl);font-size:13px}
+.st{display:flex;align-items:center;gap:8px;font-weight:600}
+.dot{width:12px;height:12px;border-radius:50%;background:#6fd39a;flex:none}
+.down .dot{background:transparent;border:2px solid #ff8c7a}
+.down .st{color:#ffb4a8}
+.sb{font:inherit;color:var(--ink);background:none;border:1.5px solid var(--hi);border-radius:6px;min-height:44px;padding:6px 14px;cursor:pointer}
+.sb:hover{background:rgba(207,230,255,.12)}
+.sb[aria-pressed=true]{border-color:var(--acc)}
+.sum{color:var(--ink);font-weight:600}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:700px){.pair{grid-template-columns:1fr}}
+.pane{border:1px solid var(--line);border-radius:8px;padding:14px;background:var(--panel);display:flex;flex-direction:column;gap:10px}
+.pane label{color:var(--lbl);font-size:14px}
+select{font:inherit;background:var(--bg);color:var(--ink);border:1.5px solid var(--hi);border-radius:6px;min-height:44px;padding:6px 10px}
+.log{display:flex;flex-direction:column;gap:6px;min-height:120px}
+.log li{border-left:3px solid var(--acc);padding-left:10px;color:var(--ink)}
+.log li.bad{border-color:#ff8c7a}
+.vid{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid var(--line);padding:10px 0}
+.vid span{color:var(--ink)}
+.vid small{display:block;color:var(--lbl)}
+.ans{color:var(--acc);font-weight:600}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="page"><div class="sheet">
+<header class="bar"><span>HOMEOS / DEMO</span><nav aria-label="Site"><a href="../index.html">About</a> · <a href="https://andrewbrownconsulting.github.io/PhoneOS/">PhoneOS</a> · <a href="https://andrewb.site">andrewb.site</a></nav></header>
+<p class="sim" role="note">Simulation. Everything here is sample data running in your browser. It is not connected to my home server, and nothing you press leaves this page.</p>
+<main id="main" class="demo">
+
+<section aria-labelledby="h1">
+<h2 id="h1">1. Services</h2>
+<p>Press a button to take a sample service down or bring it back.</p>
+<p class="sum" id="sum" aria-live="polite"></p>
+<div class="tiles" id="tiles"></div>
+</section>
+
+<section aria-labelledby="h2">
+<h2 id="h2">2. Phone to server pairing</h2>
+<p>Pick a phone app, then press Pair. If its server half is down in the list above, see what happens.</p>
+<div class="pair">
+<div class="pane">
+<label for="app">Phone app</label>
+<select id="app"></select>
+<button class="sb" id="pairbtn" type="button">Pair</button>
+<p id="peer" class="sum"></p>
+</div>
+<div class="pane"><p class="lbl">Sample log</p><ol class="log" id="log" aria-live="polite"></ol></div>
+</div>
+</section>
+
+<section aria-labelledby="h3">
+<h2 id="h3">3. mediaOS daily mix</h2>
+<p>Sample videos, not real ones. Answer "Worth it?" and see what the mix would learn from.</p>
+<div class="pane" id="mix"></div>
+</section>
+
+<p><a class="btn" href="../index.html">Back to the explainer</a></p>
+</main>
+<footer class="foot">Simulated demo, sample data only. Fonts: IBM Plex Mono and Space Grotesk, SIL Open Font License.</footer>
+</div></div>
+<script>
+(function(){
+var services=[
+ {id:'ha',name:'Home Assistant',note:'the house',up:true},
+ {id:'immich',name:'Immich',note:'photo library',up:true},
+ {id:'music',name:'Home Music',note:'streaming and downloads',up:true},
+ {id:'media',name:'mediaOS',note:'daily video mix',up:true},
+ {id:'brain',name:'alfred-brain',note:'local AI model',up:true},
+ {id:'enh',name:'photo-enhancer',note:'burst merging',up:false}
+];
+var apps=[
+ {app:'Gallery',srv:'immich'},{app:'Music',srv:'music'},{app:'Videos',srv:'media'},
+ {app:'Alfred',srv:'brain',fallback:'Alfred answers with the small model on the phone.'},
+ {app:'Camera',srv:'enh'},{app:'Home',srv:'ha'}
+];
+function $(i){return document.getElementById(i)}
+function svc(id){return services.filter(function(s){return s.id===id})[0]}
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x)e.textContent=x;return e}
+function renderTiles(){
+ var box=$('tiles');box.replaceChildren();var up=0;
+ services.forEach(function(s){
+  if(s.up)up++;
+  var t=el('div','t'+(s.up?'':' down'));
+  t.append(el('b','',s.name),el('small','',s.note));
+  var st=el('div','st');st.append(el('span','dot'),el('span','',s.up?'up':'down'));
+  var b=el('button','sb',s.up?'Take down':'Bring up');b.type='button';
+  b.setAttribute('aria-label',(s.up?'Take down ':'Bring up ')+s.name+' (sample)');
+  b.addEventListener('click',function(){s.up=!s.up;renderTiles();peer()});
+  t.append(st,b);box.append(t);
+ });
+ $('sum').textContent=up+' of '+services.length+' sample services up';
+}
+function peer(){var a=apps[$('app').selectedIndex],s=svc(a.srv);$('peer').textContent='Server half: '+s.name+' ('+(s.up?'up':'down')+')'}
+function say(txt,bad){var li=el('li',bad?'bad':'',txt);$('log').append(li)}
+var sel=$('app');apps.forEach(function(a){var o=document.createElement('option');o.textContent=a.app;sel.append(o)});
+sel.addEventListener('change',peer);
+$('pairbtn').addEventListener('click',function(){
+ var a=apps[sel.selectedIndex],s=svc(a.srv);$('log').replaceChildren();
+ say('Phone: the '+a.app+' app asks for its server half.');
+ if(s.up){say('Server: '+s.name+' answers.');say('Paired. The '+a.app+' app now hands heavy work to the server.')}
+ else{say('No answer from '+s.name+'.',true);say(a.fallback||'The '+a.app+' app shows that its server is away.',true)}
+});
+var vids=[
+ {t:'Sample video 1',c:'Sample Channel A',n:false},
+ {t:'Sample video 2',c:'Sample Channel B',n:false},
+ {t:'Sample video 3',c:'Sample Channel C',n:true}
+];
+function renderMix(){
+ var m=$('mix');m.replaceChildren();
+ m.append(el('p','lbl','Today: '+vids.length+' sample videos, a finite set'));
+ vids.forEach(function(v){
+  var r=el('div','vid');var d=el('span');d.append(document.createTextNode(v.t));
+  d.append(el('small','',v.c+(v.n?' · something new today':'')));r.append(d);
+  if(v.a){
+   r.append(el('span','ans',v.a==='yes'?'Worth it':'Not worth it'));
+   if(v.n&&v.a==='yes'){var k=el('button','sb','Keep this channel');k.type='button';k.addEventListener('click',function(){k.textContent='Kept (sample)';k.disabled=true});r.append(k)}
+  }else{
+   var g=el('div');g.style.cssText='display:flex;gap:8px;flex-wrap:wrap';
+   var b1=el('button','sb','Worth it?');b1.type='button';b1.setAttribute('aria-label','Worth it? yes, '+v.t);
+   var b2=el('button','sb','Not worth it');b2.type='button';b2.setAttribute('aria-label','Not worth it: '+v.t);
+   b1.addEventListener('click',function(){v.a='yes';renderMix()});b2.addEventListener('click',function(){v.a='no';renderMix()});
+   g.append(b1,b2);r.append(g);
+  }
+  m.append(r);
+ });
+ m.append(el('p','','The real mix learns only from these answers and skips, never from watch time.'));
+}
+renderTiles();peer();renderMix();
+})();
+</script>
+</body>
+</html>

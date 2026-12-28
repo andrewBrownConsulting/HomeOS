@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HomeOS: one home server that runs the house and backs the phone</title>
+<meta name="description" content="HomeOS is everything that runs Andy's house and home server: Home Assistant, photos, music, a daily video mix and a local AI for the PhoneOS assistant, with no vendor cloud.">
+<meta name="theme-color" content="#0e2f52">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="page"><div class="sheet">
+<header class="bar"><span>HOMEOS / ABOUT</span><nav aria-label="Site"><a href="try/">Demo</a> · <a href="https://andrewbrownconsulting.github.io/PhoneOS/">PhoneOS</a> · <a href="https://andrewb.site">andrewb.site</a></nav></header>
+<main id="main">
+<div class="hero">
+<div class="intro">
+<p class="lbl">A home server, built at home</p>
+<h1>HomeOS</h1>
+<p class="pitch">The home server behind the house and the phone: one box that runs the lights, photos, music and a local AI, with no vendor cloud.</p>
+<ol class="points">
+<li><b>01</b><div><strong>One box runs the house</strong><span>Home Assistant, photos, music and a daily video mix, each as its own service.</span></div></li>
+<li><b>02</b><div><strong>The phone is the screen</strong><span>Each PhoneOS app can have a server half here that does the heavy work.</span></div></li>
+<li><b>03</b><div><strong>The AI stays at home</strong><span>The assistant asks a model on the home server first, and falls back to one on the phone.</span></div></li>
+</ol>
+<div class="actions"><a class="btn main" href="try/index.html">Try the demo</a><a class="btn" href="#services">See the services</a></div>
+</div>
+<figure class="fig">
+<svg viewBox="0 0 330 520" role="img" aria-labelledby="figt figd">
+<title id="figt">Phone, home server and house</title>
+<desc id="figd">Three boxes stacked top to bottom: the phone, the home server and the house, joined by dashed lines. The phone does the screen and voice, the home server does the heavy work, and the house is the lights, TV and sensors reached through Home Assistant.</desc>
+<rect class="box" x="40" y="12" width="250" height="120" rx="10"/>
+<text x="165" y="42" text-anchor="middle" class="a">THE PHONE</text>
+<text x="165" y="72" text-anchor="middle" class="t">PhoneOS</text>
+<text x="165" y="96" text-anchor="middle">screen, gestures, voice</text>
+<text x="165" y="116" text-anchor="middle">small AI on board</text>
+<path class="link" d="M165 132V190"/>
+<text x="175" y="166">asks, hands off</text>
+<rect class="box" x="40" y="190" width="250" height="150" rx="10"/>
+<text x="165" y="220" text-anchor="middle" class="a">THE HOME SERVER</text>
+<text x="165" y="250" text-anchor="middle" class="t">HomeOS</text>
+<text x="165" y="274" text-anchor="middle">photos, music, video mix</text>
+<text x="165" y="294" text-anchor="middle">bigger local AI</text>
+<text x="165" y="314" text-anchor="middle">status page</text>
+<path class="link" d="M165 340V398"/>
+<text x="175" y="374">Home Assistant</text>
+<rect class="box" x="40" y="398" width="250" height="110" rx="10"/>
+<text x="165" y="428" text-anchor="middle" class="a">THE HOUSE</text>
+<text x="165" y="458" text-anchor="middle" class="t">TV, lights, sensors</text>
+<text x="165" y="482" text-anchor="middle">in a Home Assistant VM</text>
+</svg>
+<figcaption>Phone, home server, house. No vendor cloud in the loop.</figcaption>
+</figure>
+</div>
+
+<div class="depth">
+<p class="lbl">For more depth</p>
+
+<section id="services">
+<h2><small>A</small>What runs on it</h2>
+<p>From the repo's README and the status page's service list. Each is its own service.</p>
+<ul class="svc">
+<li><strong>Home Assistant</strong><span>The house itself: config and local add-ons, run in a Home Assistant VM. Changes merged to the main branch deploy to the live house automatically after a config check.</span></li>
+<li><strong>Home Music</strong><span>Streams a library, searches the Deezer catalogue and downloads missing songs, with Navidrome and slskd built in. One Docker package that also installs on its own.</span></li>
+<li><strong>mediaOS</strong><span>A finite daily mix of YouTube videos built to make your time worth it, not to maximise it. Being merged into HomeOS. More below.</span></li>
+<li><strong>Immich</strong><span>The photo library behind the phone's Gallery. It is an existing open-source project, so HomeOS holds only its setup.</span></li>
+<li><strong>photo-enhancer</strong><span>Finds camera bursts in Immich, merges the frames into one low-noise raw and uploads developed JPEGs. Slow and CPU-heavy, so it runs in the background.</span></li>
+<li><strong>alfred-brain</strong><span>A llama.cpp server running Qwen3-4B for the phone's assistant, Alfred.</span></li>
+<li><strong>voice-tune</strong><span>A nightly job that learns Andy's voice from the clips Alfred heard, and ships a new speech model only if it beats the installed one on a test.</span></li>
+<li><strong>TV Ready</strong><span>A Home Assistant add-on that converts the video library overnight so every file plays on the TV without stretching.</span></li>
+<li><strong>Landing page</strong><span>A status page listing each phone app, its server half and whether it is up. A small script writes the status every 60 seconds.</span></li>
+<li><strong>Storage remount</strong><span>The 1 TB USB drive once dropped off. A small script now remounts it and restarts what uses it.</span></li>
+</ul>
+</section>
+
+<section id="mediaos">
+<h2><small>B</small>mediaOS, the daily mix</h2>
+<p>A Next.js app with a small, finite set of videos each day, not an endless feed.</p>
+<ul class="list">
+<li><strong>Candidates</strong> come from your channels' free feeds plus one search per intention per day.</li>
+<li><strong>Filters</strong> drop Shorts, anything over an hour and anything already watched or skipped.</li>
+<li><strong>It picks a set, not a ranking:</strong> up to 12 videos, at most two per channel, balanced across categories.</li>
+<li><strong>It learns only from "Worth it?" answers</strong> and skips, never from watch time.</li>
+<li><strong>One slot a day is for discovery</strong>: a new channel on trial, muted after two "Not worth it" answers.</li>
+</ul>
+</section>
+
+<section id="pairing">
+<h2><small>C</small>How the phone and server pair</h2>
+<p>Each phone app can have a server half: Gallery with Immich, Music with Home Music, Alfred with alfred-brain. The status page shows every pair, whether it is linked and whether it is up.</p>
+<ul class="list">
+<li>Today the phone apps reach their servers over the home network.</li>
+<li>Planned: one secure way in, at home and away.</li>
+<li>Planned: a short contract file per app naming its endpoint, sign-in and offline behaviour.</li>
+</ul>
+</section>
+
+<section id="ai">
+<h2><small>D</small>Local AI</h2>
+<ul class="list">
+<li>The phone asks the home server's Qwen3-4B first, and falls back to Qwen 3 1.7B on the phone if the server cannot be reached.</li>
+<li>Voice learning also runs on the server, with whisper large-v3 as the labeller, and sends a new model back only when it scores better.</li>
+<li>Nothing here calls a vendor's AI cloud. I have not benchmarked these models, so I make no speed claims.</li>
+</ul>
+</section>
+
+<section id="principles">
+<h2><small>E</small>Design principles</h2>
+<ol class="list">
+<li><strong>Home first.</strong> The house and the data live on hardware I own.</li>
+<li><strong>Use known-good software.</strong> Immich, Navidrome, Home Assistant and llama.cpp do the heavy lifting. My code is the glue and the new services.</li>
+<li><strong>The phone stays light.</strong> It hands heavy work to the server.</li>
+<li><strong>Each service stands alone.</strong> Home Music installs without Home Assistant.</li>
+</ol>
+</section>
+
+<section id="status">
+<h2><small>F</small>Status and roadmap</h2>
+<p>Working today: the services above and the status page. The roadmap merges HomeOS and PhoneOS into one repo organised by app, called lifeOS.</p>
+<ul class="list">
+<li><strong>Next:</strong> publish the status page, add the single way in, and write the first contract.</li>
+<li><strong>Pilot:</strong> link the phone's Videos app to mediaOS, so both share one daily mix.</li>
+<li><strong>Then:</strong> move the already-paired apps, link Home, Mail and Texts, and fill gaps such as calendar and contacts servers.</li>
+<li><strong>Planned, only a draft:</strong> a scale-to-zero cloud standby so the status page stays up when home is offline. It does not exist yet.</li>
+</ul>
+</section>
+
+<section id="who">
+<h2><small>G</small>Who built it</h2>
+<p>Built by Andrew Brown. It pairs with <a href="https://andrewbrownconsulting.github.io/PhoneOS/">PhoneOS</a>. More of my work is at <a href="https://andrewb.site">andrewb.site</a>.</p>
+<div class="actions"><a class="btn main" href="try/index.html">Try the demo</a></div>
+</section>
+</div>
+</main>
+<footer class="foot">HomeOS is a work in progress. The demo is a simulation with sample data. Fonts: IBM Plex Mono and Space Grotesk, SIL Open Font License.</footer>
+</div></div>
+</body>
+</html>
