@@ -1,0 +1,12 @@
+# HomeOS Keep: notes and small files from the phone. Start: docker compose up -d   Open: http://localhost:3700
+name: homeos-keep
+services:
+  app:
+    build: .
+    image: homeos-keep
+    restart: unless-stopped
+    ports: ["127.0.0.1:${PORT:-3700}:3700"]
+    volumes: ["data:/data"]
+    mem_limit: 200m
+
+volumes: { data: }

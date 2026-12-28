@@ -1,0 +1,1 @@
+{ "name": "keep", "service": "app", "port": 3700, "health": "/api/files", "volumes": ["data"] }

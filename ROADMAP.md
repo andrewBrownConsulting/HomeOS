@@ -29,8 +29,8 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
    - [ ] **Camera**: every photo and video is sent by itself, and the phone says when it is safely stored. Built and tested (PhoneOS branch `photo-sender`); works on a pretend phone; waits for the key, then a test on the real one
    - [ ] **Gallery**: shows the new photo library next to the home one. Built and tested the same way, same branch; waits for the key
 3. Nothing lost with the phone
-   - [ ] **Notes**: sync both ways, with old versions kept
-   - [ ] **Clock alarms and Maps places**: a copy, so a lost phone gets them back
+   - [ ] **Notes**: sync both ways, with old versions kept. Built (`keep/`, PhoneOS branch `photo-sender`) and works on a pretend phone; waits for the key and the shared server
+   - [ ] **Clock alarms and Maps places**: a copy, so a lost phone gets them back. Built and tested with Notes
    - [ ] **Authenticator**: a copy the phone encrypts first, so the server can't read the codes
    - [ ] **Files**: chosen folders back up by themselves; restore a whole phone
 4. Reading and listening

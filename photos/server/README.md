@@ -53,7 +53,7 @@ The phone sends its photos by itself (`apps/sender.py` in PhoneOS). It can't use
 
 1. Cloudflare Zero Trust → Access → Service credentials → Service Tokens: create one called `phone`.
 2. In this app's Access application, add a second policy: action **Service Auth**, include **Service Token** `phone`. Keep the email policy.
-3. On the phone, put the address and the key in `~/.config/phoneos/photos-server.json`, readable only by its user (`chmod 600`):
-   `{"url": "https://<address>", "id": "<client id>", "secret": "<client secret>"}`
+3. On the phone, put the address and the key in `~/.config/phoneos/homeos-server.json`, readable only by its user (`chmod 600`):
+   `{"id": "<client id>", "secret": "<client secret>", "photos": "https://<address>"}`
 
 The key opens the whole photo app, not just uploads. If the phone is lost, delete the token and it stops working at once.

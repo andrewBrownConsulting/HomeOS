@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0f14">
+<title>Notes</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0f0f14; color: #fff; font: 16px/1.5 system-ui, -apple-system, Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; height: 68px; padding: 0 16px; }
+  h1 { font-size: 22px; margin: 0; flex: 1; }
+  h2 { font-size: 13px; font-weight: 600; margin: 20px 12px 4px; color: #b4b4c0; }
+  button { font: inherit; font-weight: 600; min-height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; cursor: pointer; }
+  .main { background: #3b82f6; color: #0b0b10; }
+  :focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+  #app { display: grid; grid-template-columns: 340px 1fr; height: calc(100dvh - 68px); }
+  #side { overflow: auto; padding: 0 8px 40px; }
+  #find { width: calc(100% - 16px); margin: 0 8px; min-height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid #3a3a48; background: #1c1c26; color: #fff; font: inherit; }
+  .row { display: block; width: 100%; padding: 10px 12px; text-align: left; background: none; font-weight: 400; }
+  .row:hover, .row[aria-current=true] { background: #1c1c26; }
+  .row b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row span { display: block; color: #b4b4c0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .plain { padding: 10px 12px; } .plain span { display: block; color: #b4b4c0; font-size: 14px; }
+  #paper { display: grid; grid-template-rows: auto 1fr; min-width: 0; border-left: 1px solid #22222c; }
+  #bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 16px 8px; }
+  #state { flex: 1; color: #b4b4c0; font-size: 14px; }
+  #text { width: 100%; height: 100%; padding: 8px 24px 40px; border: 0; resize: none; background: none; color: #ededf2; font: 17px/1.6 system-ui, sans-serif; }
+  #text:focus-visible { outline: none; }
+  #none { place-self: center; color: #b4b4c0; }
+  #back { display: none; }
+  #note { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 10px 16px; border-radius: 14px; background: #2a2a36; max-width: calc(100vw - 32px); }
+  dialog { border: 0; border-radius: 20px; padding: 20px; width: min(520px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); background: #1c1c26; color: #fff; }
+  dialog::backdrop { background: #000b; }
+  dialog h2 { margin: 0 0 12px; font-size: 20px; color: #fff; }
+  dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40dvh; overflow: auto; background: #0f0f14; border-radius: 12px; padding: 12px; font: 15px/1.5 system-ui, sans-serif; }
+  dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  dialog .row:hover { background: #2a2a36; }
+  @media (max-width: 760px) { #app { grid-template-columns: 1fr; } #paper { display: none; border: 0; } .open #paper { display: grid; } .open #side, .open header { display: none; } .open #app { height: 100dvh; padding-top: 10px; } #back { display: block; } }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header><h1>Notes</h1><button class="main" id="new">New note</button></header>
+<div id="app">
+  <nav id="side" aria-label="Notes"><input id="find" type="search" placeholder="Search notes" aria-label="Search notes"><div id="list"></div></nav>
+  <main id="paper"><p id="none">Choose a note, or start a new one.</p>
+    <div id="bar" hidden><button id="back">‹ Notes</button><span id="state" role="status"></span><button id="older">Old versions</button><button id="drop">Delete</button></div>
+    <textarea id="text" aria-label="Note" hidden></textarea></main>
+</div>
+<div id="note" role="alert" hidden></div>
+<dialog id="box" aria-labelledby="boxname"><h2 id="boxname">Old versions</h2><div id="olds"></div><pre id="peek" hidden></pre><footer><button id="use" class="main" hidden>Bring this back</button><button id="shut">Close</button></footer></dialog>
+<script>
+const $ = id => document.getElementById(id), COPIES = {"Phone/alarms.json": "Alarms", "Phone/places.json": "Saved places", "Phone/codes.locked": "Login codes (locked)"}
+const texts = new Map()   // content never changes for a given sum, so it is fetched once
+let files = {}, deleted = {}, open = null, timer = 0, saving = Promise.resolve(), noteTimer = 0
+const make = (tag, text, cls) => Object.assign(document.createElement(tag), {textContent: text ?? "", className: cls ?? ""})
+const when = at => new Date(at * 1000).toLocaleString([], {day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"})
+const title = text => (text.split("\n").find(l => l.trim()) || "New note").replace(/^[#\s]+/, "") || "New note"
+const say = text => { $("note").textContent = text; $("note").hidden = false; clearTimeout(noteTimer); noteTimer = setTimeout(() => $("note").hidden = true, 6000) }
+
+async function ask(path, options) {
+  const r = await fetch(path, {redirect: "manual", ...options})
+  if (r.type === "opaqueredirect") { location.reload(); throw Error("Signing in again") }
+  return r
+}
+const post = (what, q, body) => ask(`/api/${what}?` + new URLSearchParams({by: "web", ...q}), {method: "POST", headers: {"X-HomeOS": "1"}, body})
+async function read(sum) {
+  if (!texts.has(sum)) { const r = await ask("/blob/" + sum); if (!r.ok) throw Error("Couldn't open that"); texts.set(sum, await r.text()) }
+  return texts.get(sum)
+}
+
+async function load() {
+  const all = await (await ask("/api/files")).json()
+  files = all.files; deleted = all.deleted
+  const notes = Object.keys(files).filter(p => p.startsWith("Notes/") && p.endsWith(".md"))
+  for (let i = 0; i < notes.length; i += 8) await Promise.all(notes.slice(i, i + 8).map(p => read(files[p].sum)))
+  if (open && files[open.path] && files[open.path].sum !== open.base && $("text").value === open.saved) await show(open.path)
+  draw()
+}
+
+function draw() {
+  const words = $("find").value.toLowerCase().split(/\s+/).filter(Boolean), list = $("list"), groups = new Map()
+  const hit = text => words.every(w => text.toLowerCase().includes(w))
+  for (const [path, f] of Object.entries(files).sort((a, b) => b[1].at - a[1].at)) {
+    if (!path.startsWith("Notes/") || !path.endsWith(".md")) continue
+    const text = texts.get(f.sum) ?? "", folder = path.split("/").slice(1, -1).join(" / ") || "Notes"
+    if (!hit(text)) continue
+    const row = make("button", "", "row")
+    row.append(make("b", title(text)), make("span", `${when(f.at)}  ${text.split("\n").filter(l => l.trim()).slice(1, 3).join(" · ")}`))
+    row.setAttribute("aria-current", String(open?.path === path)); row.onclick = () => go(path)
+    groups.has(folder) || groups.set(folder, []); groups.get(folder).push(row)
+  }
+  list.replaceChildren()
+  for (const name of [...groups.keys()].sort((a, b) => (b === "Notes") - (a === "Notes") || a.localeCompare(b))) list.append(make("h2", name), ...groups.get(name))
+  if (!groups.size) list.append(make("p", words.length ? "No notes match." : "No notes yet.", "plain"))
+  if (words.length) return
+  const gone = Object.entries(deleted).filter(([p]) => p.startsWith("Notes/") && p.endsWith(".md")).sort((a, b) => b[1].at - a[1].at)
+  if (gone.length) list.append(make("h2", "Deleted"), ...gone.map(([path, d]) => { const row = make("button", "", "row"); row.append(make("b", texts.has(d.sum) ? title(texts.get(d.sum)) : path.slice(6)), make("span", "Deleted " + when(d.at))); row.onclick = () => versions(path); return row }))
+  const copies = Object.entries(COPIES).filter(([p]) => files[p])
+  if (copies.length) list.append(make("h2", "Safe copies from the phone"), ...copies.map(([p, name]) => { const d = make("div", name, "plain"); d.append(make("span", "Last changed " + when(files[p].at))); return d }))
+}
+
+async function show(path) {
+  const base = files[path]?.sum ?? "", text = base ? await read(base) : ""
+  open = {path, base, saved: text}
+  $("text").value = text; $("text").hidden = $("bar").hidden = false; $("none").hidden = true
+  $("state").textContent = base ? "Changed " + when(files[path].at) : "New note"
+  document.body.classList.add("open"); draw()
+}
+async function go(path) { await save(); await show(path).catch(e => say(e.message)) }
+
+function save() {   // one at a time, so a slow save can't clash with the next one
+  clearTimeout(timer)
+  return saving = saving.then(async () => {
+    const note = open, text = $("text").value
+    if (!note || text === note.saved || !note.base && !text.trim()) return
+    const r = await post("put", {path: note.path, base: note.base, at: Date.now() / 1000}, text)
+    if (r.status === 409) {   // edited on the phone meanwhile: keep both
+      const copy = note.path.replace(/\.md$/, ` (web ${stamp()}).md`)
+      const kept = await post("put", {path: copy, base: "", at: Date.now() / 1000}, text)
+      if (!kept.ok) throw Error("Not saved. Copy your text before closing this page.")
+      say("This note also changed on the phone. Yours is saved as a second note."); open = null; await load(); return show(copy)
+    }
+    if (!r.ok) throw Error("Not saved. It will try again when you type.")
+    note.base = (await r.json()).sum; note.saved = text; texts.set(note.base, text)
+    files[note.path] = {sum: note.base, at: Date.now() / 1000, size: text.length}; delete deleted[note.path]
+    if (open === note) $("state").textContent = "Saved"
+    draw()
+  }).catch(e => { $("state").textContent = "Not saved"; say(e.message) })
+}
+const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, "0"); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}` }
+
+async function versions(path) {
+  await save()
+  const list = (await (await ask("/api/versions?" + new URLSearchParams({path}))).json()).versions
+  $("olds").replaceChildren(...list.map(v => { const row = make("button", "", "row"); row.append(make("b", when(v.saved)), make("span", v.sum ? `Saved on the ${v.by || "phone"}` : `Deleted on the ${v.by || "phone"}`)); row.disabled = !v.sum
+    row.onclick = async () => { $("peek").textContent = await read(v.sum); $("peek").hidden = $("use").hidden = false
+      $("use").onclick = async () => { const r = await post("put", {path, base: files[path]?.sum ?? "", at: Date.now() / 1000}, await read(v.sum)); $("box").close(); if (!r.ok) return say("Couldn't bring it back. Try again."); open = null; await load(); await show(path) } }
+    return row }))
+  $("peek").hidden = $("use").hidden = true; $("box").showModal()
+}
+
+$("text").oninput = () => { $("state").textContent = "Editing"; clearTimeout(timer); timer = setTimeout(save, 800) }
+$("find").oninput = draw
+$("new").onclick = async () => { await save(); await show(`Notes/${stamp()}.md`); $("text").focus() }
+$("back").onclick = async () => { await save(); document.body.classList.remove("open") }
+$("older").onclick = () => versions(open.path).catch(e => say(e.message))
+$("shut").onclick = () => $("box").close()
+$("drop").onclick = async () => {
+  await save(); const note = open
+  if (note.base && !(await post("delete", {path: note.path, base: note.base})).ok) return say("Couldn't delete it: it changed on the phone. Try again.")
+  open = null; $("text").hidden = $("bar").hidden = true; $("none").hidden = false; document.body.classList.remove("open"); await load(); if (note.base) say("Deleted. It's in the Deleted list if you want it back.")
+}
+addEventListener("beforeunload", e => { if (open && $("text").value !== open.saved && $("text").value.trim()) { save(); e.preventDefault() } })
+addEventListener("visibilitychange", () => document.hidden ? save() : load().catch(() => {}))
+setInterval(() => document.hidden || load().catch(() => {}), 60000)
+load().catch(() => say("Couldn't load your notes."))
+</script>
+</body>
+</html>
