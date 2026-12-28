@@ -1,10 +1,10 @@
 #!/bin/sh
 # Proves the whole thing on a throwaway server: a container with the real server's Ubuntu, systemd and Docker, set up by the
 # real setup.sh over SSH, and a second one as the Storage Box. Your own containers and server/private are never touched.
-# Needs Docker. Cannot prove: the Cloudflare login itself, and (on some computers) that memory limits bite.
+# Needs Docker, which must be able to see TMPDIR (with Colima: TMPDIR="$HOME/.cache" server/test.sh). Cannot prove: the Cloudflare login itself, and (on some computers) that memory limits bite.
 # Runs its five parts at the same time, each on servers of its own. For one part: server/test.sh settings | running | connection | backup | restore
 cd "$(dirname "$0")" || exit 1
-I=homeos-server-test T=$(mktemp -d) bad=0
+I=homeos-server-test T=$(mktemp -d "${TMPDIR:-/tmp}/homeos.XXXXXX") bad=0
 F=cloudflare/cloudflared:2026.12.2
 if [ $# = 0 ]; then
 	docker build -q --network host --build-arg HTTPS_PROXY --build-arg HTTP_PROXY -t $I test >/dev/null || { echo "FAIL the stand-in server didn't build"; exit 1; }
@@ -50,6 +50,8 @@ on "umask 077; cat > /root/.ssh/authorized_keys" < "$T/key.pub"
 cat > "$T/ssh" <<S
 Host test-server
 	HostName 127.0.0.1
+	User root
+	IdentitiesOnly yes
 	Port $(docker port $N 22 | sed 's/.*://')
 	IdentityFile $T/key
 	StrictHostKeyChecking no
