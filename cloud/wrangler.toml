@@ -1,0 +1,23 @@
+# D1 exists on Andy's free account (id below). R2 bucket homeos-images is created at deploy time.
+name = "homeos-cloud"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "homeos"
+database_id = "04eaaf8a-1996-479e-a4ae-8b4e1d215611"
+
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "homeos-images"
+
+[vars]
+MODEL_MODE = "stub"   # "anthropic" for the real API
+ANTHROPIC_MODEL = "claude-haiku-5-5"
+# Secret ANTHROPIC_API_KEY: local in .dev.vars (gitignored); in cloud via `wrangler secret put`.

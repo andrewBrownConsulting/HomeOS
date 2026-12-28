@@ -1,0 +1,16 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>HomeOS cloud prototype</title>
+<style>body{font:16px system-ui;max-width:640px;margin:2rem auto;padding:0 1rem}#log div{margin:.4rem 0;padding:.5rem;border-radius:8px;background:#eef}#log .assistant{background:#efe}form{display:flex;gap:.5rem}input[type=text]{flex:1;padding:.5rem}img{max-width:120px;margin:4px;border-radius:6px}small{color:#666}</style>
+<h1>HomeOS cloud prototype</h1><small>Stubbed model · local D1 + R2</small>
+<div id=log></div>
+<form id=f><input type=text id=p placeholder="Ask something" autofocus><button>Send</button></form>
+<h3>Images (R2)</h3><input type=file id=file accept="image/*"><div id=imgs></div>
+<script>
+const log=document.getElementById('log'),imgs=document.getElementById('imgs');
+const add=(r,t)=>{const d=document.createElement('div');d.className=r;d.textContent=r+': '+t;log.append(d)};
+const img=k=>{const i=new Image();i.src='/api/images/'+k;imgs.append(i)};
+fetch('/api/history').then(r=>r.json()).then(h=>{h.messages.forEach(m=>add(m.role,m.content));h.images.forEach(i=>img(i.key))});
+f.onsubmit=async e=>{e.preventDefault();const t=p.value;if(!t)return;p.value='';add('user',t);
+ const r=await fetch('/api/ask',{method:'POST',body:JSON.stringify({prompt:t})});const j=await r.json();add('assistant',j.text||j.error)};
+file.onchange=async()=>{const x=file.files[0];const r=await fetch('/api/images',{method:'POST',headers:{'content-type':x.type},body:x});img((await r.json()).key)};
+</script>

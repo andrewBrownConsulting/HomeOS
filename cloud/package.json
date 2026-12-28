@@ -1,0 +1,6 @@
+{
+  "name": "homeos-cloud",
+  "private": true,
+  "scripts": { "dev": "npm run migrate && wrangler dev --local --persist-to .wrangler/state", "migrate": "wrangler d1 migrations apply homeos --local --persist-to .wrangler/state" },
+  "devDependencies": { "wrangler": "^4" }
+}

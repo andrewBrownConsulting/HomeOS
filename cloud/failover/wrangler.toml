@@ -1,0 +1,11 @@
+# Not deployed. Fill in after the cloud Worker exists (see docs/cloud-standby.md).
+name = "homeos-failover"
+main = "index.ts"
+compatibility_date = "2026-12-01"
+# Users use os.andrewb.site (Worker custom domain, new record). homeos.andrewb.site stays the tunnel origin, untouched.
+routes = [{ pattern = "os.andrewb.site", custom_domain = true }]
+
+[vars]
+HOME_ORIGIN = "https://homeos.andrewb.site"   # existing tunnel route -> 127.0.0.1:3500
+CLOUD_ORIGIN = "https://homeos-cloud.andrewbrownconsult.workers.dev"
+TIMEOUT_MS = "2000"
