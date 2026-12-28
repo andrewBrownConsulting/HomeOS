@@ -183,6 +183,13 @@ homeos compose alpha down -v >/dev/null
 R=$(homeos up); has "an app is not started blank when only its volumes are lost" "$R" "alpha: NOT started"
 ok "and no empty volume is left behind" "$(on 'docker volume ls -q | grep -c homeos-alpha_')" 0
 R=$(homeos blank alpha); has "except when asked to" "$R" "alpha: running"
+# As on a replaced server, for an app without files: only the backups still know that it ran before.
+homeos compose alpha down -v >/dev/null
+on "rm -f /var/lib/homeos/status/alpha/last-backup; sed -i 's/\"files\": \"alpha\"/\"files\": null/' /root/homeos/apps/alpha/homeos.json"
+R=$(homeos up); has "nor is it on a new server, when there is a backup of it" "$R" "alpha: NOT started, because it ran before"
+on "sed -i 's/throwaway-/something-else-/' /root/homeos/server/private/backup.env"
+R=$(homeos up); has "or when the backups can't be read" "$R" "alpha: NOT started, because the backup storage can't be opened"
+ok "and there is still no empty volume" "$(on 'docker volume ls -q | grep -c homeos-alpha_')" 0
 exit $bad
 fi
 

@@ -6,7 +6,7 @@
   up                       start or update every app in settings.json, and the tunnel
   backup                   save every app now
   restore APP [SNAPSHOT]   bring one destroyed app back, leaving the others alone
-  blank APP                start an app whose data was lost with new, empty volumes instead of restoring it
+  blank APP                start an app that "up" refuses: missing volumes start empty, those that are there stay as they are
   compose APP ...          docker compose for one app: "compose shelf logs", "compose shelf down"
   restic ...               look into the backups: "restic snapshots"
   mounts, reattach         used by box.service: show the apps their files, and restart those that can't see them
@@ -406,12 +406,26 @@ def ask(app, host, path):
         return None
 
 
-def start(app, on_box):
+def backed_up(app):
+    """Whether there is a good backup of this app. On a new server, only that can show that it ran before."""
+    if not backup_folder():
+        return False
+    found = restic("snapshots", "--no-lock", "--json", "--host", app["project"], "--tag", "ok", check=False, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    if found.returncode == 10:   # restic's own code for "nothing there yet"
+        return False
+    need(not found.returncode, f"{app['name']}: NOT started, because the backup storage can't be opened to see if it ran before: server/homeos restic snapshots")
+    return bool(json.loads(found.stdout))
+
+
+def start(app, on_box, sure=False):
     finished(app)
     files_ready(app, on_box)
     mark, lost = f"{app['kept']}/{MARK}", missing(app)
+    marked = app["files"] and os.path.exists(mark)
+    if app["files"] and not marked:
+        lost.append(app["kept"])
     # Started now, it would be empty, and the next backup would save that as the newest good one.
-    need(not lost or not os.path.exists(status(app)) and not (app["files"] and os.path.exists(mark)),
+    need(sure or not lost or not (marked or os.path.exists(status(app)) or backed_up(app)),
          f"{app['name']}: NOT started, because it ran before and its data is gone ({', '.join(lost)}): restore it (see server/README.md)."
          f" Only if that is new, or you want to start over without the old data: server/homeos blank {app['name']}")
     run(*compose(app, "up", "-d", "--build", "--remove-orphans"))
@@ -440,7 +454,7 @@ def blank(name):
         for path in (unfinished(app), status(app), f"{app['kept']}/{MARK}"):   # what shows that it ran before
             if os.path.exists(path):
                 os.remove(path)
-        start(app, on_box)
+        start(app, on_box, sure=True)
 
 
 def get_ready():
@@ -665,7 +679,7 @@ def restore(name, snapshot="latest"):
             load_database(sql)
         fresh_dump()
         os.remove(unfinished(app))
-        start(app, on_box)
+        start(app, on_box, sure=True)
     print(f"{name}: restore finished")
 
 

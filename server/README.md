@@ -102,9 +102,10 @@ Onto a **blank server**: `server/setup.sh root@SERVER prepare`, which starts no 
 `homeos/server/homeos restore NAME` for each app, and then `server/setup.sh root@SERVER`.
 
 An app that ran before but whose volumes are gone is not started, and neither is one whose restore was cut short. Otherwise the next
-backup would save it empty, or half full, as the newest good copy. After a cut-short restore, run both commands above again. If the
-missing volume is only new in this version of the app, or you want to start over without the old data:
-`homeos/server/homeos blank NAME`.
+backup would save it empty, or half full, as the newest good copy. On a new server, setup looks in the backups to see whether an app
+ran before, so a new app only starts if they can be read. After a cut-short restore, run both commands above again. If the missing
+volume is only new in this version of the app, or you want to start over without the old data: `homeos/server/homeos blank NAME`.
+Volumes that are still there keep their data. Until you do, that app isn't backed up.
 
 **Photos on a blank server:** the grid stays without thumbnails, because the backup leaves out thumbnails and converted videos. The photos
 themselves are fine. Have Immich make them all again, which can take hours and goes on by itself:
