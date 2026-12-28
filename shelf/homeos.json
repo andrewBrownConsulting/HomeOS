@@ -1,0 +1,1 @@
+{"name": "shelf", "service": "shelf", "port": 3700, "health": "/api/health", "database": null, "volumes": ["shelf-state", "shelf-engine"], "files": "shelf"}

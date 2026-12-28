@@ -1,0 +1,121 @@
+// Opens the shelf in a real browser: reading, the hostile book, and playing. Run by test.sh.
+const { chromium } = require("playwright");
+const [url, plain, hostile, shots] = process.argv.slice(2);
+let bad = 0;
+const ok = (name, got, want) => { got = JSON.stringify(got); want = JSON.stringify(want); console.log(got === want ? `PASS ${name}` : `FAIL ${name}: got ${got}, want ${want}`); if (got !== want) bad = 1; };
+const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, desk = { viewport: { width: 1280, height: 800 } };
+
+(async () => {
+  const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
+  const visit = async options => {
+    const context = await browser.newContext(options), page = await context.newPage();
+    await context.addCookies([{ name: "login", value: "yes", url, sameSite: "Strict", httpOnly: true }]);   // stands in for Cloudflare's
+    page.said = []; page.asked = [];
+    page.on("console", m => m.type() === "error" && page.said.push(m.text())); page.on("pageerror", e => page.said.push(String(e)));
+    page.on("request", r => { if (r.url().endsWith("/reader")) r.allHeaders().then(h => page.login = h.cookie); page.asked.push([r.frame() === page.mainFrame() ? "page" : "reader", r.url().replace(url, "")]); });
+    await page.goto(url); await page.waitForSelector(".book");
+    return page;
+  };
+  const shot = (page, name) => shots && page.screenshot({ path: `${shots}/${name}.png` });
+  const openBook = async (page, title) => {
+    await page.click(`.book[title="${title}"]`);
+    await page.waitForFunction(() => document.getElementById("done").textContent);
+    await page.waitForTimeout(300);
+    return page.frames().find(f => f.url().endsWith("/reader"));
+  };
+  // The number of the first sentence that starts on the page now showing
+  const sentence = frame => frame.evaluate(() => {
+    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), r = document.createRange();
+    for (let n; (n = w.nextNode());) for (const m of n.data.matchAll(/sentence (\d+)/g)) { r.setStart(n, m.index); r.setEnd(n, m.index + 1); const b = r.getBoundingClientRect(); if (b.left >= 0 && b.left < innerWidth) return +m[1]; }
+  });
+
+  const small = await visit(phone), wide = await visit(desk);
+  await small.waitForFunction(() => [...document.querySelectorAll("#books img")].filter(i => i.naturalWidth).length === 3); await shot(small, "phone-books"); await shot(wide, "desktop-books");
+  let frame = await openBook(small, "A Plain Book");
+  const first = await sentence(frame);
+  ok("a book opens where it was left, in chapter 2", first > 1000 && first < 1100, true);
+  await small.click("#next"); await small.click("#next"); await small.waitForTimeout(200);
+  const phoneAt = await sentence(frame);
+  ok("the reader page gets the login cookie, so the tunnel lets it in", small.login, "login=yes");
+  ok("pages turn", phoneAt > first, true);
+  await shot(small, "phone-reading");
+  ok("every button fits on a phone", await small.evaluate(() => [...document.querySelectorAll("#box button")].filter(b => b.getBoundingClientRect().right > innerWidth).length), 0);
+  const placeBefore = await small.evaluate(() => open.place);
+  await small.click("#more"); await small.waitForTimeout(400);
+  ok("bigger text keeps the place", [await frame.evaluate(() => pageOfLetter(letter) === page && pages), await small.evaluate(() => open.place)], [await frame.evaluate(() => pages), placeBefore]);
+  await small.click("#close"); await small.waitForTimeout(500);
+  frame = await openBook(wide, "A Plain Book");
+  const seen = await frame.evaluate(n => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), r = document.createRange(); for (let t; (t = w.nextNode());) { const i = t.data.indexOf("sentence " + n); if (i >= 0) { r.setStart(t, i); r.setEnd(t, i + 1); const b = r.getBoundingClientRect(); return b.left >= 0 && b.left < innerWidth; } } }, phoneAt);
+  ok("another device carries on from the same sentence", seen, true);
+  await shot(wide, "desktop-reading");
+  await wide.selectOption("#contents", { label: "Chapter 3" }); await wide.waitForTimeout(400);
+  ok("contents jump to a chapter", await frame.evaluate(() => document.querySelector("h1").textContent), "Chapter 3");
+  await frame.focus("body"); await wide.keyboard.press("ArrowLeft"); await wide.waitForTimeout(400);
+  ok("arrow keys turn back to the last page of the one before", await frame.evaluate(() => document.querySelector("h1").textContent + " " + document.querySelector("img").naturalWidth), "Chapter 2 300");
+  await wide.click("#close");
+
+  // The hostile book. The first checks open it as a reader would.
+  small.asked.length = small.said.length = 0;
+  await small.evaluate(() => { window.told = []; addEventListener("message", e => told.push(!!e.data.pwned)); });
+  frame = await openBook(small, "A Hostile Book");
+  ok("the hostile book still shows its words", (await frame.textContent("#hello")).trim(), "Hostile text");
+  for (const id of ["script", "app", "away"]) { await frame.evaluate(id => document.getElementById(id).click(), id); await small.waitForTimeout(150); }
+  await small.waitForTimeout(1000);
+  ok("none of its scripts ran", [await frame.evaluate(() => window.pwned || 0), await small.evaluate(() => told.includes(true))], [0, false]);
+  ok("it asked for nothing", small.asked.filter(([who, what]) => what.includes("canary") || (who === "reader" && what !== "/reader" && !what.startsWith("blob:"))), []);
+  ok("the page is still ours", [small.url().replace(url, "").replace(/#.*/, ""), frame.url().replace(url, "")], ["/", "/reader"]);
+  await shot(small, "phone-hostile");
+  // Then suppose our own cleaning missed something: put the attacks straight in, and even run code inside the frame.
+  ok("uncleaned scripts are stopped by the browser", await frame.evaluate(async () => {
+    const box = document.createElement("div");
+    box.innerHTML = `<img src=x onerror="window.pwned=1"><svg onload="window.pwned=1"></svg><iframe srcdoc="<script>parent.pwned=1</scr` + `ipt>"></iframe><a id=j href="javascript:window.pwned=1">x</a>`;
+    document.body.append(box);
+    const s = document.createElement("script"); s.textContent = "window.pwned=1"; document.body.append(s);
+    const f = document.createElement("script"); f.src = "/api/shelf"; document.body.append(f);
+    location.href = "javascript:window.pwned=1";
+    await new Promise(r => setTimeout(r, 500));
+    return window.pwned || 0;
+  }), 0);
+  const tries = await frame.evaluate(async () => {
+    const out = {}, attempt = async (name, f) => { try { await f(); out[name] = "WORKED"; } catch { out[name] = "stopped"; } };
+    await attempt("read the shelf", async () => { await fetch("/api/shelf"); });
+    await attempt("change something", async () => { await fetch("/api/keep", { method: "POST", mode: "no-cors", body: '{"keep":1}' }); });
+    await attempt("read our page", async () => parent.document.body);
+    await attempt("cookies", async () => document.cookie);
+    await attempt("storage", async () => localStorage.length);
+    await attempt("load a picture", () => new Promise((y, n) => { const i = new Image(); i.onload = y; i.onerror = n; i.src = "/cover/x?" + Math.random(); }));
+    await attempt("open a window", async () => { if (!window.open("/")) throw 0; });
+    await attempt("move the whole page", async () => { top.location.href = "/?canary"; });
+    return Object.entries(out).filter(([, v]) => v !== "stopped").map(([k]) => k);
+  });
+  await small.waitForTimeout(300);
+  ok("even code running in the frame can't reach the app", [tries, small.url().includes("canary")], [[], false]);
+  await small.click("#close");
+
+  // Playing
+  await small.click("#tabpodcasts"); await wide.click("#tabpodcasts");
+  await small.click("summary:has-text('The Test Garden')"); await wide.click("summary:has-text('The Test Garden')");
+  await shot(small, "phone-podcasts");
+  await small.click("#carry button:has-text('Carry on')");
+  await small.waitForFunction(() => document.getElementById("audio").currentTime > 30.6);
+  ok("an episode carries on where it was left", await small.evaluate(() => { const a = document.getElementById("audio"); return a.currentTime < 40 && !a.paused; }), true);
+  await small.selectOption("#speed", "2"); await small.click("#back"); await small.waitForTimeout(300);
+  ok("speed and skip", await small.evaluate(() => { const a = document.getElementById("audio"); return [a.playbackRate, a.currentTime < 25]; }), [2, true]);
+  ok("the lock screen knows what's playing", await small.evaluate(() => navigator.mediaSession.metadata.artist), "The Test Garden");
+  await small.click("#on"); await small.waitForTimeout(300); await small.click("#play"); await small.waitForTimeout(800);
+  await shot(small, "phone-playing");
+  const at = await small.evaluate(() => document.getElementById("audio").currentTime);
+  await wide.reload(); await wide.waitForSelector("#carry button:has-text('Carry on')"); await wide.click("#carry button:has-text('Carry on')");
+  await wide.waitForFunction(() => document.getElementById("audio").currentTime > 1);
+  ok("another device carries on from there", Math.abs(await wide.evaluate(() => document.getElementById("audio").currentTime) - at) < 2, true);
+  await wide.click("summary:has-text('The Test Garden')");
+  await shot(wide, "desktop-podcasts");
+  await wide.evaluate(() => { document.getElementById("audio").currentTime = 59; });
+  await wide.waitForFunction(() => document.getElementById("audio").ended); await wide.waitForTimeout(800);
+  ok("it stops at the end, and doesn't start another", await wide.evaluate(() => { const a = document.getElementById("audio"); return a.paused && a.ended; }), true);
+  await small.click("#stop"); await small.click("#add"); await small.fill("#words", "garden"); await small.click("#ask button"); await small.waitForSelector("#found .episode");
+  await shot(small, "phone-search");
+  ok("no errors on either page", [...wide.said, ...small.said].filter(t => !/sandbox|Content Security Policy|canary|ERR_|Unsafe attempt|Blocked/i.test(t)), []);
+  await browser.close();
+  process.exit(bad);
+})().catch(e => { console.log("FAIL browser tests stopped:", e.message); process.exit(1); });

@@ -1,0 +1,46 @@
+# HomeOS Shelf: books and podcasts, with Audiobookshelf as the hidden engine. Start: docker compose up -d   Open: http://localhost:3700
+name: homeos-shelf
+services:
+  shelf:
+    build: .
+    image: homeos-shelf
+    restart: unless-stopped
+    ports: ["127.0.0.1:${PORT:-3700}:3700"]
+    environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}" }   # set only on the server, behind the Cloudflare login
+    depends_on: [shelf-engine]
+    networks: [default, shelf-engine]
+    volumes:
+      - shelf-state:/state
+      - &files
+        # Books and episodes. On the server FILES_DIR is a network drive. It must be mounted before the first start: a
+        # marker file is left on it, and nothing is written while that marker is missing. "rslave" lets us see the drive
+        # if it is mounted later; if it dies under us, both services restart to pick up the new one.
+        # If Docker refuses "rslave" on a laptop, set FILES_MOUNT=rprivate.
+        type: bind
+        source: "${FILES_DIR:-./files}"
+        target: /files
+        bind: { propagation: "${FILES_MOUNT:-rslave}", create_host_path: true }
+    mem_limit: 192m
+
+  # No published port, and a network shared with nothing but our own app. It upgrades its database, never downgrades.
+  shelf-engine:
+    image: ghcr.io/advplyr/audiobookshelf:3.0.1@sha256:75bb72d40f0bc36791f24c3a1aef95cd4ddab3e1e39ad5eab9ea4fca91a9ef69
+    restart: unless-stopped
+    environment:
+      CONFIG_PATH: /data/config       # the database: always on the local disk, never the network drive
+      METADATA_PATH: /data/metadata
+      TZ: Europe/London
+      NODE_OPTIONS: --max-old-space-size=520   # by itself it would use only half its limit, and stop on a very long feed
+    # The engine's own command, and beside it a watch that ends the container if the drive has died (Docker starts it again)
+    command:
+      - sh
+      - -c
+      - (while sleep 15; do ls /files 2>&1 | grep -q "not connected" && sleep 20 && kill 1; done) & exec node dist-server/index.js
+    networks: [shelf-engine]
+    volumes: ["shelf-engine:/data", *files]
+    ulimits: { fsize: 2147483648 }   # no single file over 2 GB, whatever a feed sends
+    mem_limit: 700m   # idles near 120 MB; a feed of thousands of episodes needs several times that for a moment
+    cpus: 1
+
+networks: { default: , shelf-engine: }
+volumes: { shelf-state: , shelf-engine: }

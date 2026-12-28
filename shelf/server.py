@@ -1,0 +1,652 @@
+"""HomeOS Shelf: books and podcasts. Audiobookshelf keeps the library and fetches the feeds behind it."""
+import base64
+import errno
+import hashlib
+import html
+import ipaddress
+import json
+import math
+import os
+import re
+import secrets
+import shutil
+import socket
+import threading
+import time
+import urllib.error
+import urllib.request
+import zipfile
+import zlib
+from html.parser import HTMLParser
+from http.client import HTTPException
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlencode, urlparse
+
+ENGINE, STATE = os.environ.get("ENGINE", "shelf-engine:80"), "/state/shelf.json"
+PUBLIC = os.environ.get("PUBLIC_HOST")  # set only on the server, where the tunnel refuses anyone without a Cloudflare login
+HOSTS = (PUBLIC,) if PUBLIC else ("localhost", "127.0.0.1")
+SEARCH = os.environ.get("SEARCH", "https://itunes.apple.com/search")
+TEST_FEEDS = os.environ.get("TEST_FEEDS")       # test.sh only: the one private host feeds may come from
+EVERY = float(os.environ.get("CHECK_EVERY", 3600))   # seconds between looks for new episodes
+FILES, MARK = "/files", "/files/.homeos-shelf"  # the mark tells the real drive from the empty folder left when it drops off
+SPARE = 3 * 2**30        # a full disk would stop the database, so stop taking files in before that
+PARTS = "/state/parts"   # Cloudflare refuses requests over 100 MB, so the page sends big files in pieces
+BIN_DAYS = {"books": 30, "podcasts": 1}         # how long a deleted book or unfollowed show can come back
+UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+ART = r"is\d(?:-ssl)?\.mzstatic\.com/image/[\w./%-]+\.(?:jpg|png|webp)"   # Apple's own picture store, nowhere else
+SOUND = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".m4b": "audio/mp4", ".mp4": "audio/mp4", ".aac": "audio/aac",
+         ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac", ".wav": "audio/wav"}
+S = {}                      # what we remember: the engine's password and key, the bin, the settings
+LOCK = threading.RLock()    # guards S, and keeps "is it part-played?" and "delete it" together
+WAKE, SCAN, DUE, TRIES = threading.Event(), threading.Event(), set(), {}
+
+
+class Sorry(Exception):
+    """A refusal the page can show as it is."""
+    def __init__(self, code, why):
+        self.code, self.why = code, why
+
+
+def engine(method, path, body=None):
+    head = {"Content-Type": "application/json"} | ({"Authorization": "Bearer " + S["key"]} if "key" in S else {})
+    data = None if body is None else json.dumps(body).encode()
+    with urllib.request.urlopen(urllib.request.Request(f"http://{ENGINE}{path}", data, head, method=method), timeout=120) as r:
+        raw = r.read()
+        return json.loads(raw) if "json" in r.headers.get("Content-Type", "") else None
+
+
+def save():
+    with LOCK:
+        with open(STATE + ".part", "w") as f:
+            json.dump(S, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(STATE + ".part", STATE)
+
+
+def connect():
+    """First run: makes the engine's only account, a key for us and the two libraries. All of it is kept in /state."""
+    for _ in range(150):
+        try:
+            ready = engine("GET", "/status")
+            break
+        except (OSError, ValueError, HTTPException):
+            time.sleep(2)
+    os.umask(0o077)
+    if os.path.exists(STATE):
+        S.update(json.load(open(STATE)))
+    else:
+        S.update({"password": secrets.token_urlsafe(24), "keep": 5, "bin": {}, "waiting": [], "failed": [], "authors": {}})
+        save()
+    if "key" not in S:
+        login = {"username": "homeos", "password": S["password"]}
+        if not ready["isInit"]:
+            engine("POST", "/init", {"newRoot": login})
+        user = engine("POST", "/login", login)["user"]
+        S["key"] = user["accessToken"]   # lasts an hour, long enough to make one that lasts
+        S["key"] = engine("POST", "/api/api-keys", {"name": "HomeOS Shelf", "userId": user["id"], "isActive": True})["apiKey"]["apiKey"]
+        save()
+    engine("PATCH", "/api/settings", {"scannerDisableWatcher": True})
+    have = {lib["name"]: lib for lib in engine("GET", "/api/libraries")["libraries"]}
+    for kind, name in (("books", "Books"), ("podcasts", "Podcasts")):
+        lib = have.get(name) or engine("POST", "/api/libraries", {
+            "name": name, "mediaType": kind[:-1], "folders": [{"fullPath": f"{FILES}/{kind}"}], "settings": {"disableWatcher": True}})
+        S[kind], S[kind + "-folder"] = lib["id"], lib["folders"][0]["id"]
+    if not S.get("marked"):
+        open(MARK, "a").close()
+        S["marked"] = True
+    save()
+
+
+def drive():
+    return os.path.exists(MARK)
+
+
+def drive_died():
+    """True when the drive's own connection is gone for good. A running container never sees its replacement."""
+    try:
+        os.stat(FILES)
+    except OSError as e:
+        return e.errno == errno.ENOTCONN
+
+
+def need_drive():
+    if not drive():
+        raise Sorry(503, "The file drive isn't connected")
+
+
+def items(kind):
+    ids = [i["id"] for i in engine("GET", f"/api/libraries/{S[kind]}/items?limit=0&minified=1")["results"]]
+    return engine("POST", "/api/items/batch/get", {"libraryItemIds": ids})["libraryItems"] if ids else []
+
+
+def progress():
+    return {(p["libraryItemId"], p["episodeId"]): p for p in engine("GET", "/api/me")["mediaProgress"]}
+
+
+def downloading():
+    q = engine("GET", f"/api/libraries/{S['podcasts']}/episode-downloads")
+    return {d["libraryItemId"] for d in q["queue"] + [q.get("currentDownload")] if d}
+
+
+def newest(episodes):
+    return sorted(episodes, key=lambda e: e.get("publishedAt") or 0, reverse=True)
+
+
+def plain(text, most=600):
+    return " ".join(html.unescape(re.sub(r"<[^>]*>", " ", text or "")).split())[:most]
+
+
+def shelf():
+    seen, coming, books, shows = progress(), downloading() | DUE, [], []
+    for i in items("books"):
+        if i["id"] in S["bin"] or not i["media"].get("ebookFile"):
+            continue
+        m, p = i["media"]["metadata"], seen.get((i["id"], None), {})
+        books.append({"id": i["id"], "title": re.sub(r" [0-9a-f]{12}$", "", m.get("title") or "Untitled"), "author": m.get("authorName") or S["authors"].get(i["path"][-12:], ""),
+                      "cover": bool(i["media"].get("coverPath")), "place": p.get("ebookLocation"), "done": p.get("ebookProgress") or 0,
+                      "used": p.get("lastUpdate") or i["addedAt"]})
+    for i in items("podcasts"):
+        if i["id"] in S["bin"]:
+            continue
+        m, episodes = i["media"]["metadata"], []
+        for e in newest(i["media"]["episodes"]):
+            p = seen.get((i["id"], e["id"]), {})
+            episodes.append({"id": e["id"], "title": e.get("title") or "Untitled", "when": e.get("publishedAt"), "about": plain(e.get("description")),
+                             "long": e.get("duration") or 0, "at": p.get("currentTime") or 0, "done": bool(p.get("isFinished")), "used": p.get("lastUpdate") or 0})
+        shows.append({"id": i["id"], "title": m.get("title") or "Untitled", "author": m.get("author") or "", "cover": bool(i["media"].get("coverPath")),
+                      "coming": i["id"] in coming, "episodes": episodes})
+    return {"books": sorted(books, key=lambda b: -b["used"]), "shows": sorted(shows, key=lambda s: s["title"].lower()), "keep": S["keep"],
+            "adding": SCAN.is_set(), "waiting": len(S["waiting"]), "failed": S["failed"], "drive": drive()}
+
+
+def safe(address):
+    """Feeds name addresses we then fetch, so allow only web addresses that lead outside. The engine checks again as it connects."""
+    try:
+        u = urlparse(address)
+        if u.scheme not in ("http", "https") or not u.hostname:
+            return False
+        if TEST_FEEDS and u.hostname == TEST_FEEDS:
+            return True
+        found = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(u.hostname, u.port or 443, type=socket.SOCK_STREAM)}
+        return all(a.is_global and not a.is_multicast for a in found)
+    except (OSError, ValueError):
+        return False
+
+
+def read_feed(address):
+    if not safe(address):
+        raise Sorry(400, "That address can't be used")
+    try:
+        return engine("POST", "/api/podcasts/feed", {"rssFeed": address})["podcast"]
+    except urllib.error.HTTPError:
+        raise Sorry(422, "No podcast found at that address") from None
+
+
+def fetch(address, most):
+    with urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": "HomeOS"}), timeout=15) as r:
+        data = r.read(most + 1)
+        if len(data) > most:
+            raise ValueError("too big")
+        return data, r.headers.get("Content-Type", "")
+
+
+def search(words):
+    if re.match(r"https?://", words):
+        m = read_feed(words)["metadata"]
+        return [{"title": m.get("title") or words, "author": m.get("author") or "", "feed": words, "art": None}]
+    try:
+        found = json.loads(fetch(SEARCH + "?" + urlencode({"media": "podcast", "country": "GB", "limit": 20, "term": words}), 2**21)[0])["results"]
+    except urllib.error.HTTPError:   # Apple allows only so many searches a minute from one address
+        raise Sorry(503, "Apple's podcast search is busy. Try again in a minute, or paste the feed address") from None
+    art = lambda p: re.fullmatch("https://(" + ART + ")", p.get("artworkUrl100") or "")
+    return [{"title": p.get("collectionName") or "Untitled", "author": p.get("artistName") or "", "feed": p["feedUrl"],
+             "art": "/art/" + art(p)[1] if art(p) else None} for p in found if p.get("feedUrl")]
+
+
+def clean(name):
+    return re.sub(r"[^\w .,'()&!-]", " ", name).strip(" .")[:80].strip(" .") or "Untitled"
+
+
+def bring_back(item):
+    with LOCK:
+        if S["bin"].pop(item, None):
+            save()
+
+
+def follow(address):
+    need_drive()
+    for show in items("podcasts"):
+        if show["media"]["metadata"].get("feedUrl") == address:
+            bring_back(show["id"])
+            break
+    else:
+        m = read_feed(address)["metadata"]
+        title = m.get("title") or "Untitled"
+        keep = {k: m.get(k) for k in ("author", "description", "language", "type")}
+        show = engine("POST", "/api/podcasts", {
+            "libraryId": S["podcasts"], "folderId": S["podcasts-folder"],
+            "path": f"{FILES}/podcasts/{clean(title)} {hashlib.sha256(address.encode()).hexdigest()[:12]}",
+            "media": {"metadata": {**keep, "title": title, "feedUrl": address, "imageUrl": m["image"] if m.get("image") and safe(m["image"]) else None}}})
+    DUE.add(show["id"])
+    WAKE.set()
+
+
+def fill(show):
+    """Asks the engine for any of the newest episodes we don't have. True if it asked."""
+    have = {x for e in show["media"]["episodes"] for x in (e.get("guid"), (e.get("enclosure") or {}).get("url"), (e.get("title"), e.get("publishedAt"))) if x}
+    want = []
+    for e in newest(read_feed(show["media"]["metadata"]["feedUrl"])["episodes"])[:S["keep"]]:
+        link = e["enclosure"]["url"]
+        if have & {x for x in (e.get("guid"), link, (e.get("title"), e.get("publishedAt"))) if x}:
+            continue
+        tried = (time.strftime("%j"), show["id"], e.get("guid") or link)
+        TRIES[tried] = TRIES.get(tried, 0) + 1   # three goes a day; the second over https, as the engine can't follow http to https
+        if TRIES[tried] > 3:
+            continue
+        if TRIES[tried] == 2:
+            link = re.sub("^http:", "https:", link)
+        if safe(link):
+            want.append({k: e.get(k) for k in ("title", "subtitle", "description", "pubDate", "publishedAt", "guid", "season", "episode", "episodeType")}
+                        | {"enclosure": {**e["enclosure"], "url": link}})
+    size = sum(int(e["enclosure"].get("length") or 0) for e in want if str(e["enclosure"].get("length") or 0).isdigit())
+    if want and min(shutil.disk_usage(FILES).free - size, shutil.disk_usage("/state").free) < SPARE:
+        print("Not enough space left for new episodes", flush=True)
+        return False
+    if want:
+        engine("POST", f"/api/podcasts/{show['id']}/download-episodes", want)
+    return bool(want)
+
+
+def clear(show):
+    """Removes all but the newest few episodes, never one that is part-played, and any broken download left behind."""
+    for e in newest(show["media"]["episodes"])[S["keep"]:]:
+        with LOCK:
+            p = progress().get((show["id"], e["id"]), {})
+            if not p.get("currentTime") or p.get("isFinished"):
+                engine("DELETE", f"/api/podcasts/{show['id']}/episode/{e['id']}?hard=1")
+    known = {os.path.basename(e["audioFile"]["metadata"]["path"]) for e in show["media"]["episodes"]}
+    for f in os.scandir(show["path"]) if os.path.isdir(show["path"]) else ():
+        if f.is_file() and f.name not in known and os.path.splitext(f.name)[1].lower() in SOUND and f.stat().st_mtime < time.time() - 3600:
+            os.remove(f.path)
+
+
+def look_after(item):
+    """One show: fetch what is missing, and once nothing more is on its way, clear the old ones."""
+    if item in downloading():
+        return
+    show = next((s for s in items("podcasts") if s["id"] == item and item not in S["bin"]), None)
+    DUE.discard(item)   # first, so a feed that brings the engine down gets one try an hour, not one after another
+    if not show:
+        return
+    try:
+        if fill(show):
+            return DUE.add(item)   # come back when those have arrived
+    except Exception as e:
+        print("feed:", show["media"]["metadata"].get("title"), getattr(e, "why", repr(e)), flush=True)
+    clear(show)
+
+
+def scan():
+    """A full look through the books. The engine's quicker "one new file" look goes by inode numbers, which a network
+    drive hands out afresh each time it connects, so it could take a new book for an old one."""
+    SCAN.clear()
+    before = engine("GET", f"/api/libraries/{S['books']}").get("lastScan")
+    engine("POST", f"/api/libraries/{S['books']}/scan")
+    for _ in range(600):
+        if engine("GET", f"/api/libraries/{S['books']}").get("lastScan") != before:
+            break
+        time.sleep(0.5)
+
+
+def empty_bin():
+    for kind, days in BIN_DAYS.items():
+        for i in items(kind):
+            if S["bin"].get(i["id"], time.time()) < time.time() - days * 86400:
+                engine("DELETE", f"/api/items/{i['id']}?hard=1")
+                with LOCK:
+                    S["authors"].pop(i["path"][-12:], None)
+                    bring_back(i["id"])
+
+
+def tend():
+    """Everything that happens by itself, one job at a time."""
+    look = 0
+    while True:
+        try:
+            if drive_died():
+                print("The file drive died. Restarting to pick up the new one", flush=True)
+                time.sleep(20)   # the server puts it back within seconds, and must have, or we couldn't start again
+                os._exit(1)
+            engine("GET", "/healthcheck")   # so that any failure after this is the feed's own doing
+            if drive():
+                if SCAN.is_set():
+                    scan()
+                elif S["waiting"]:
+                    address = S["waiting"][0]
+                    try:
+                        follow(address)
+                    except Exception as e:
+                        S["failed"].append(f"{re.sub('^https?://', '', address)[:60]}: {getattr(e, 'why', "couldn't be read")}")
+                    with LOCK:
+                        S["waiting"].remove(address)
+                        save()
+                elif time.time() >= look:
+                    look = time.time() + EVERY
+                    empty_bin()
+                    DUE.update(s["id"] for s in items("podcasts") if s["id"] not in S["bin"])
+                for item in list(DUE):
+                    if SCAN.is_set():
+                        break
+                    look_after(item)
+        except Exception as e:   # this must outlive anything a feed or the engine throws at it
+            print("tend:", repr(e), flush=True)
+            time.sleep(2)
+        WAKE.wait(0 if SCAN.is_set() or S["waiting"] else 2 if DUE else min(EVERY, 20))
+        WAKE.clear()
+
+
+class Outlines(HTMLParser):
+    """The feed addresses in an OPML file."""
+    def __init__(self, text):
+        super().__init__()
+        self.found = []
+        self.feed(text)
+
+    def handle_starttag(self, tag, attrs):
+        address = dict(attrs).get("xmlurl")
+        if tag == "outline" and address:
+            self.found.append(address.strip())
+
+    handle_startendtag = handle_starttag
+
+
+def piece(q):
+    if not re.fullmatch(UUID, q["parts"][0]):
+        raise ValueError("bad upload id")
+    return f"{PARTS}/{q['parts'][0]}"
+
+
+def shelve(whole, name):
+    """Checks an uploaded file really is an EPUB, and files it under its fingerprint so the same book is only kept once."""
+    try:
+        with zipfile.ZipFile(whole) as z:
+            good = "META-INF/container.xml" in z.namelist() and sum(i.file_size for i in z.infolist()) < 2 * 2**30
+            card = next((i for i in z.infolist() if i.filename.endswith(".opf") and i.file_size < 2**22), None)
+            authors = re.findall(r"<dc:creator[^>]*>([^<]+)<", z.read(card).decode("utf-8", "replace")) if good and card else []
+    except (zipfile.BadZipFile, zlib.error, ValueError, RuntimeError, OSError):   # damaged, locked or not a zip at all
+        good = False
+    if not good:
+        raise Sorry(415, "That isn't an EPUB book")
+    with open(whole, "rb") as f:
+        mark = hashlib.file_digest(f, "sha256").hexdigest()[:12]
+    folder = next((d.path for d in os.scandir(f"{FILES}/books") if d.name.endswith(" " + mark)), None)
+    if folder:
+        for i in items("books"):
+            if i["path"] == folder:
+                bring_back(i["id"])
+    else:
+        name = clean(re.sub(r"\.epub$", "", name, flags=re.I))
+        coming, folder = f"{FILES}/.coming-{mark}", f"{FILES}/books/{name} {mark}"
+        shutil.rmtree(coming, ignore_errors=True)
+        os.mkdir(coming)
+        shutil.copyfile(whole, f"{coming}/{name}.epub")
+        os.rename(coming, folder)   # all at once, so the engine never sees half a book
+        with LOCK:   # the engine only names an author the book marks with a role, and many don't
+            S["authors"][mark] = plain(", ".join(authors), 200)
+            save()
+        mark = None
+    SCAN.set()
+    WAKE.set()
+    return {"duplicate": mark is not None}
+
+
+def page(path):
+    """A page with its scripts written in, and a policy that lets those exact scripts run and no others."""
+    text = re.sub(r"/\* include (\S+) \*/", lambda m: open(m[1]).read(), open(path).read())
+    allowed = " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'" for s in re.findall(r"<script>(.*?)</script>", text, re.S))
+    return text.encode(), allowed
+
+
+PAGE, OURS = page("/index.html")
+READER, THEIRS = page("/reader.html")
+CLOSED = "default-src 'none'; base-uri 'none'; form-action 'none'; "
+PAGE_RULES = CLOSED + f"script-src {OURS}; style-src 'unsafe-inline'; img-src 'self'; media-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'"
+# Books are strangers' web pages. "sandbox" puts the reader in an origin of its own, with no way to our pages or API, and
+# nothing in it may load from, or send to, any address at all.
+READER_RULES = CLOSED + f"sandbox allow-scripts; script-src {THEIRS}; style-src 'unsafe-inline'; img-src blob:; font-src blob:; frame-ancestors 'self'"
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def head(self, code, kind, size, keep="no-store", rules=CLOSED + "sandbox", **more):
+        self.send_response(code)
+        for k, v in {"Content-Type": kind, "Content-Length": str(size), "Cache-Control": keep, "Content-Security-Policy": rules,
+                     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", **more}.items():
+            self.send_header(k.replace("_", "-"), v)
+        self.end_headers()
+
+    def reply(self, code, body, kind="application/json", **more):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.head(code, kind, len(data), **more)
+        self.wfile.write(data)
+
+    def allowed(self):
+        ok = self.headers.get("Host", "").rsplit(":", 1)[0] in HOSTS and (self.command == "GET" or self.headers.get("X-HomeOS") == "1")
+        if not ok:
+            self.close_connection = True
+            self.reply(403, {"error": "Not available at this address"})
+        return ok
+
+    def picture(self, address):
+        data, kind = fetch(address, 2**23)
+        if kind.split(";")[0] not in ("image/jpeg", "image/png", "image/webp"):
+            raise ValueError("not a picture")
+        self.reply(200, data, kind, keep="private, max-age=86400")
+
+    def cover(self, item):
+        with urllib.request.urlopen(f"http://{ENGINE}/api/items/{item}/cover?width=400&format=jpeg", timeout=60) as r:
+            self.reply(200, r.read(), "image/jpeg", keep="private, max-age=86400")
+
+    def file(self, path, kind):
+        """Sends a book or an episode straight from the drive, from any point, so seeking works."""
+        path = os.path.realpath(path)
+        if not path.startswith(FILES + "/") or not os.path.isfile(path):
+            need_drive()
+            raise Sorry(404, "That file is missing")
+        with open(path, "rb") as f:
+            whole = os.fstat(f.fileno()).st_size
+            start, end, m = 0, whole - 1, re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+            if m and (m[1] or m[2]):
+                start = int(m[1]) if m[1] else max(whole - int(m[2]), 0)
+                end = min(int(m[2]), whole - 1) if m[1] and m[2] else whole - 1
+                if start > end:
+                    return self.head(416, kind, 0, Content_Range=f"bytes */{whole}")
+                self.head(206, kind, end - start + 1, Accept_Ranges="bytes", Content_Range=f"bytes {start}-{end}/{whole}")
+            else:
+                self.head(200, kind, whole, Accept_Ranges="bytes")
+            f.seek(start)
+            left = end - start + 1
+            while left:
+                try:
+                    block = f.read(min(left, 2**18))
+                except OSError:   # the drive dropped off part-way: too late to say so, so just hang up
+                    block = b""
+                if not block:
+                    raise ConnectionResetError
+                self.wfile.write(block)
+                left -= len(block)
+
+    def book(self, item):
+        self.file(engine("GET", f"/api/items/{item}?expanded=1")["media"]["ebookFile"]["metadata"]["path"], "application/epub+zip")
+
+    def audio(self, item, episode):
+        path = engine("GET", f"/api/podcasts/{item}/episode/{episode}")["audioFile"]["metadata"]["path"]
+        self.file(path, SOUND.get(os.path.splitext(path)[1].lower(), "application/octet-stream"))
+
+    def receive(self, whole, at):
+        """Adds one piece of a file. A piece sent again replaces the first try."""
+        size = int(self.headers.get("Content-Length") or 0)
+        os.makedirs(PARTS, exist_ok=True)
+        if size < 0 or at < 0:
+            raise ValueError("bad size")
+        if min(shutil.disk_usage(d).free for d in ("/state", FILES)) - at - size < SPARE:
+            raise Sorry(507, "Not enough space left")
+        for old in os.scandir(PARTS):   # abandoned uploads
+            if old.stat().st_mtime < time.time() - 86400:
+                os.remove(old.path)
+        if at > (os.path.getsize(whole) if os.path.exists(whole) else 0):
+            raise Sorry(409, "Upload lost its place")
+        with open(whole, "r+b" if at else "wb") as f:
+            f.truncate(at)
+            f.seek(at)
+            while size:
+                block = self.rfile.read(min(size, 2**18))
+                if not block:
+                    raise ConnectionResetError
+                f.write(block)
+                size -= len(block)
+
+    def upload(self, q):
+        need_drive()
+        name = q["name"][0]
+        whole = piece(q) if "parts" in q else f"{PARTS}/{secrets.token_hex(16)}"
+        try:
+            if "parts" not in q:
+                if not int(self.headers.get("Content-Length") or 0):
+                    raise Sorry(400, "Empty file")
+                self.receive(whole, 0)
+            self.reply(200, shelve(whole, name))
+        finally:
+            if os.path.exists(whole):
+                os.remove(whole)
+
+    def small(self, most=2**16):
+        size = int(self.headers.get("Content-Length") or 0)
+        if not 0 <= size <= most:
+            raise Sorry(413, "Too big")
+        return self.rfile.read(size)
+
+    def place(self, item, episode):
+        """Remembers where he stopped: seconds into an episode, or chapter and letter in a book."""
+        b = json.loads(self.small())
+        if episode:
+            at, long = float(b["at"]), float(b["long"])
+            if not (math.isfinite(at) and math.isfinite(long) and 0 <= at <= long + 1):
+                raise ValueError("bad place")
+            new = {"currentTime": at, "duration": long, "progress": min(at / long, 1) if long else 0}
+        else:
+            if not re.fullmatch(r"\d{1,5}:\d{1,9}", b["place"]) or not 0 <= b["done"] <= 1:
+                raise ValueError("bad place")
+            new = {"ebookLocation": b["place"], "ebookProgress": b["done"]}
+        with LOCK:
+            engine("PATCH", f"/api/me/progress/{item}" + (f"/{episode}" if episode else ""), new)
+        self.reply(200, {"ok": True})
+
+    def act(self, path, q):
+        m = re.fullmatch(rf"/api/(place|delete|restore)/({UUID})(?:/({UUID}))?", path)
+        if path == "/api/part":
+            self.receive(piece(q), int(q["from"][0]))
+        elif path == "/api/upload":
+            return self.upload(q)
+        elif path == "/api/follow":
+            follow(json.loads(self.small())["feed"])
+        elif path == "/api/opml":
+            found = Outlines(self.small(2**21).decode("utf-8", "replace")).found
+            if not found:
+                raise Sorry(415, "No podcasts found in that file")
+            with LOCK:
+                S["waiting"] = list(dict.fromkeys(S["waiting"] + found))[:1000]
+                S["failed"] = []
+                save()
+            WAKE.set()
+            return self.reply(200, {"found": len(set(found))})
+        elif path == "/api/seen":   # he has read which podcasts couldn't be added
+            self.small()
+            with LOCK:
+                S["failed"] = []
+                save()
+        elif path == "/api/keep":
+            keep = json.loads(self.small())["keep"]
+            if type(keep) is not int or not 1 <= keep <= 50:
+                raise ValueError("bad number")
+            with LOCK:
+                S["keep"] = keep
+                save()
+            DUE.update(s["id"] for s in items("podcasts") if s["id"] not in S["bin"])
+            WAKE.set()
+        elif m and m[1] == "place":
+            return self.place(m[2], m[3])
+        elif m and not m[3]:
+            self.small()
+            if m[1] == "delete":
+                show = engine("GET", f"/api/items/{m[2]}")["mediaType"] == "podcast"
+                with LOCK:
+                    S["bin"][m[2]] = time.time()
+                    save()
+                if show:
+                    engine("GET", f"/api/podcasts/{m[2]}/clear-queue")
+            else:
+                bring_back(m[2])
+        else:
+            self.small()
+            return self.reply(404, {"error": "Not found"})
+        self.reply(200, {"ok": True})
+
+    def handled(self, work):
+        """Runs one request. Anything refused closes the connection, as part of the request may still be unread."""
+        try:
+            return work()
+        except Sorry as e:
+            code, why = e.code, e.why
+        except urllib.error.HTTPError as e:
+            print("engine:", e.url, e.code, flush=True)
+            code, why = (404, "That isn't here any more") if e.code == 404 else (502, "The engine refused that")
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+            return
+        except (OSError, HTTPException) as e:
+            print("engine:", e, flush=True)
+            code, why = 502, "That didn't answer. Try again in a moment"
+        except (ValueError, KeyError, TypeError, IndexError):
+            code, why = 400, "Bad request"
+        self.close_connection = True
+        self.reply(code, {"error": why})
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        if url.path == "/api/health":   # says only yes or no, so the health check may use any host name
+            return self.handled(lambda: (engine("GET", "/healthcheck"), need_drive(), self.reply(200, {"ok": True})))
+        if not self.allowed():
+            return
+        m = re.fullmatch(rf"/(cover|book|audio)/({UUID})(?:/({UUID}))?", url.path)
+        if url.path == "/":
+            self.reply(200, PAGE, "text/html; charset=utf-8", rules=PAGE_RULES)
+        elif url.path == "/reader":
+            self.reply(200, READER, "text/html; charset=utf-8", rules=READER_RULES)
+        elif url.path == "/api/shelf":
+            self.handled(lambda: self.reply(200, shelf()))
+        elif url.path == "/api/search":
+            self.handled(lambda: self.reply(200, search(parse_qs(url.query)["q"][0].strip()[:500])))
+        elif re.fullmatch("/art/" + ART, url.path):
+            self.handled(lambda: self.picture("https://" + url.path[5:]))
+        elif m and (m[1] == "audio") == bool(m[3]):
+            self.handled(lambda: self.audio(m[2], m[3]) if m[3] else getattr(self, m[1])(m[2]))
+        else:
+            self.reply(404, {"error": "Not found"})
+
+    def do_POST(self):
+        if self.allowed():
+            url = urlparse(self.path)
+            self.handled(lambda: self.act(url.path, parse_qs(url.query)))
+
+    def log_message(self, *args):
+        pass
+
+
+connect()
+SCAN.set()   # catches a book filed just before a restart
+threading.Thread(target=tend, daemon=True).start()
+print("HomeOS Shelf:", f"https://{PUBLIC}" if PUBLIC else "http://localhost:3700", flush=True)
+ThreadingHTTPServer(("0.0.0.0", 3700), Handler).serve_forever()
