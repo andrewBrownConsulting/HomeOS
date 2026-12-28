@@ -8,7 +8,8 @@
   restore APP [SNAPSHOT]   bring one destroyed app back, leaving the others alone
   compose APP ...          docker compose for one app: "compose shelf logs", "compose shelf down"
   restic ...               look into the backups: "restic snapshots"
-  mounts, folders          used by box.service and setup.sh
+  mounts, reattach         used by box.service: show the apps their files, and restart those that can't see them
+  folders                  used by setup.sh
 """
 import errno
 import fcntl
@@ -234,7 +235,7 @@ def status(app):
 # --- Big files ------------------------------------------------------------------------------------------------------------
 
 def bind(app):
-    """Shows the app's folder on the box as /srv/<files>. True if it wasn't there already."""
+    """Shows the app's folder on the box as /srv/<files>, if it isn't there already."""
     at, theirs = app["kept"], f"{BOX}/{app['on_box']}"
     os.makedirs(app["root"], exist_ok=True) if at != app["root"] else None
     while True:
@@ -250,14 +251,33 @@ def bind(app):
             continue
         break
     if device == os.stat(BOX).st_dev:
-        return False
+        return
     need(not os.path.ismount(at), f"{app['name']}: something else is already mounted at {at} (see server/README.md, moving photos)")
     need(not os.listdir(at), f"{app['name']}: {at} already holds files: move them to the Storage Box first")
     run("chattr", "+i", at)
     need(os.path.isdir(theirs) or not app["existing"], f"{app['name']}: the Storage Box has no folder {app['on_box']}")
     os.makedirs(theirs, exist_ok=True)
     run("mount", "--bind", theirs, at)
-    return True
+
+
+def lost_files(app, box):
+    """Whether this container still has the empty folder or a dead connection, or couldn't start because of one."""
+    c = json.loads(out("docker", "inspect", box))[0]
+    for m in c["Mounts"]:
+        source = m.get("Source", "")
+        if not (source + "/").startswith(app["root"] + "/"):
+            continue
+        if not c["State"]["Running"]:
+            if app["root"] in c["State"]["Error"]:   # one that was stopped on purpose has no such error
+                return True
+            continue
+        at = app["kept"] if (app["kept"] + "/").startswith(source + "/") else source
+        try:
+            if os.stat(f"/proc/{c['State']['Pid']}/root{m['Destination']}{at[len(source):]}").st_dev != os.stat(at).st_dev:
+                return True
+        except OSError:
+            return True
+    return False
 
 
 def mounts():
@@ -270,17 +290,30 @@ def mounts():
     need(os.path.ismount(BOX), "The Storage Box did not connect")
     for app in settings()["apps"]:   # a problem with one app's folder must not take the box away from the others
         try:
-            if not app["files"] or not bind(app):
-                continue
-            # While the server starts up, Docker waits for this program, so asking Docker anything would wait forever.
-            if run("systemctl", "is-active", "-q", "docker", check=False).returncode:
-                continue
-            for box in out("docker", "ps", "-q", "--filter", "label=com.docker.compose.project=" + app["project"]).split():
-                if any((m.get("Source", "") + "/").startswith(app["root"] + "/") for m in json.loads(out("docker", "inspect", box))[0]["Mounts"]):
-                    run("docker", "restart", box, stdout=subprocess.DEVNULL)
-                    print(f"{app['name']}: restarted, its files are back", flush=True)
+            if app["files"]:
+                bind(app)
         except (Refused, OSError, subprocess.CalledProcessError) as e:
             print(why(e), flush=True)
+
+
+def reattach():
+    """Restarts what can't see its files. A running container never notices a new connection by itself."""
+    if run("systemctl", "is-active", "-q", "docker", check=False).returncode:
+        return
+    for app in settings()["apps"]:
+        try:
+            for box in out("docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + app["project"]).split():
+                if app["files"] and lost_files(app, box):
+                    run("docker", "restart", box, stdout=subprocess.DEVNULL)
+                    print(f"{app['name']}: restarted, its files are back", flush=True)
+        except (OSError, subprocess.CalledProcessError) as e:
+            print(why(e), flush=True)
+
+
+def mounted():
+    """For box.service. Docker waits for that to finish starting, so asking Docker anything here could wait forever: that happens after."""
+    mounts()
+    run("systemd-run", "-q", "--no-block", "--collect", "-p", "After=docker.service", HERE + "/homeos", "reattach")
 
 
 def files_there(app, on_box):
@@ -319,6 +352,7 @@ def install(s):
         run("systemctl", "enable", "-q", "homeos-box")
         need(not run("systemctl", "start", "homeos-box", check=False).returncode, "The Storage Box did not connect: journalctl -u homeos-box")
         mounts()
+        reattach()
     run("systemctl", "enable" if backup_folder() else "disable", "-q", "--now", "homeos-backup.timer")
 
 
@@ -573,7 +607,7 @@ def load_database(sql):
 # --------------------------------------------------------------------------------------------------------------------------
 
 def main(what="", *args):
-    simple = {"check": check, "prepare": prepare, "up": up, "backup": backup, "mounts": mounts}
+    simple = {"check": check, "prepare": prepare, "up": up, "backup": backup, "mounts": mounted, "reattach": reattach}
     if what in simple and not args:
         simple[what]()
     elif what == "restore" and len(args) in (1, 2):
