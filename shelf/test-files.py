@@ -36,9 +36,26 @@ def words(n):
     return "".join("<p>" + " ".join(f"This is sentence {n * 1000 + p * 10 + s} of a book made only for testing." for s in range(6)) + "</p>" for p in range(40))
 
 
-def feed(name, title, episodes):
+def trap(name, card="<package/>", box=None, more=()):
+    """A file that looks like a book, with something in it that must not be read whole."""
+    with zipfile.ZipFile(f"{T}/{name}.epub", "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("META-INF/container.xml", box or '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
+        z.writestr("book.opf", card)
+        for n, text in more:
+            z.writestr(n, text)
+
+
+def lie(name, true, said):
+    """Changes the size a file inside claims to have, wherever it is written."""
+    with open(f"{T}/{name}.epub", "r+b") as f:
+        data = f.read()
+        f.seek(0)
+        f.write(data.replace(struct.pack("<I", true), struct.pack("<I", said)))
+
+
+def feed(name, title, episodes, when=lambda n: formatdate(1.79e9 + n * 86400), about=""):
     """episodes: (number, address). A higher number is newer."""
-    rows = "".join(f'<item><title>Episode {n}</title><guid>{name}-{n}</guid><description>&lt;b&gt;About&lt;/b&gt; number {n} &lt;script&gt;bad()&lt;/script&gt;</description><pubDate>{formatdate(1.79e9 + n * 86400)}</pubDate><enclosure url="{a}" type="audio/mpeg" length="1000"/></item>' for n, a in episodes)
+    rows = "".join(f'<item><title>Episode {n}</title><guid>{name}-{n}</guid><description>&lt;b&gt;About&lt;/b&gt; number {n} &lt;script&gt;bad()&lt;/script&gt;{about}</description><pubDate>{when(n)}</pubDate><enclosure url="{a}" type="audio/mpeg" length="1000"/></item>' for n, a in episodes)
     with open(f"{T}/feeds/{name}.part", "w") as f:
         f.write(f'<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>{title}</title><itunes:author>HomeOS Tests</itunes:author><description>Made for testing</description><itunes:image href="http://feeds:8000/cover.png"/>{rows}</channel></rss>')
     os.replace(f"{T}/feeds/{name}.part", f"{T}/feeds/{name}.xml")
@@ -47,6 +64,8 @@ def feed(name, title, episodes):
 here = lambda n: (n, f"http://feeds:8000/{n}.mp3")
 if WHAT == "more":   # two new episodes come out
     feed("garden", "The Test Garden", [here(n) for n in range(1, 8)])
+elif WHAT == "undated":
+    feed("undated", "No Dates", [here(n) for n in range(5, 0, -1)], when=lambda n: "soon")
 else:
     os.makedirs(T + "/feeds")
     open(T + "/feeds/cover.png", "wb").write(png(90, 300, 300))
@@ -67,8 +86,20 @@ else:
     open(T + "/bad.epub", "w").write("not a book")
     with zipfile.ZipFile(T + "/zip.epub", "w") as z:
         z.writestr("hello.txt", "a zip, but not a book")
+    trap("card", card=" " * 10**8)                    # a small file that unpacks to an enormous one the engine would read whole
+    trap("lying", card=" " * 10**8); lie("lying", 10**8, 1000)
+    trap("box", box=" " * 10**8)
+    trap("nocard", box='<container><rootfiles><rootfile full-path="gone.opf"/></rootfiles></container>')
+    trap("twice", more=[("book.opf", "<package/>")])
+    trap("page", more=[("big.xhtml", " " * 10**8)])
+    trap("slow", card="<dc:creator" * 180000)         # taken, as only our own search for the author would mind it
+    with open(T + "/many.epub", "wb") as f:           # nothing but a list of 400,000 empty files
+        f.write((b"PK\1\2" + bytes(42)) * 400000 + struct.pack("<4sHHHHIIH", b"PK\5\6", 0, 0, 65535, 65535, 400000 * 46, 0, 0))
     feed("garden", "The Test Garden", [here(n) for n in range(1, 6)])
     feed("second", "Second Show", [here(8)])
+    feed("summer", "Summer Show", [here(n) for n in range(1, 7)], when=lambda n: f"Mon, 0{n} Jul 2024 00:00:00 {'BST' if n > 4 else 'GMT'}")   # the engine can't read BST
+    feed("undated", "No Dates", [here(n) for n in range(4, 0, -1)], when=lambda n: "soon")
+    feed("huge", "Huge Show", [here(n) for n in range(1, 1001)], about="Very long notes. " * 700)
     # Episodes that point back inside: our own app, the engine, a home router, a cloud server's private address.
     feed("sneaky", "Sneaky Show", [(1, "http://shelf:3700/"), (2, "http://shelf-engine/healthcheck"), (3, "http://192.168.0.1/a.mp3"), (4, "http://169.254.169.254/a.mp3"), (5, "file:///etc/passwd")])
     open(T + "/feeds/search", "w").write(json.dumps({"results": [{"collectionName": "The Test Garden", "artistName": "HomeOS Tests", "feedUrl": "http://feeds:8000/garden.xml", "artworkUrl100": "http://evil.example/a.jpg"}, {"collectionName": "No feed"}]}))

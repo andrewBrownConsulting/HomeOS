@@ -110,11 +110,30 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   ok("another device carries on from there", Math.abs(await wide.evaluate(() => document.getElementById("audio").currentTime) - at) < 2, true);
   await wide.click("summary:has-text('The Test Garden')");
   await shot(wide, "desktop-podcasts");
+  // Both pages stay open and in view from here, so neither is told what the other does.
+  await wide.evaluate(() => { document.getElementById("audio").currentTime = 20; }); await wide.waitForTimeout(500); await wide.click("#play"); await wide.waitForTimeout(500);
+  await small.click("#play"); await small.waitForTimeout(1000);
+  ok("Play on a page left open goes on from the other device's place", await small.evaluate(() => { const t = document.getElementById("audio").currentTime; return t >= 20 && t < 25; }), true);
+  await small.click("#play"); await small.waitForTimeout(500);
+  await wide.click("#play"); await wide.waitForTimeout(500);
   await wide.evaluate(() => { document.getElementById("audio").currentTime = 59; });
   await wide.waitForFunction(() => document.getElementById("audio").ended); await wide.waitForTimeout(800);
   ok("it stops at the end, and doesn't start another", await wide.evaluate(() => { const a = document.getElementById("audio"); return a.paused && a.ended; }), true);
-  await small.click("#stop"); await small.click("#add"); await small.fill("#words", "garden"); await small.click("#ask button"); await small.waitForSelector("#found .episode");
+  await small.click("#stop"); await small.waitForTimeout(500);
+  ok("closing a page left open doesn't put back its old place", await small.evaluate(async () => { const e = (await (await fetch("/api/shelf")).json()).shows.find(s => s.title === "The Test Garden").episodes[2]; return [e.done, e.at > 58]; }), [true, true]);
+  await small.click("#add"); await small.fill("#words", "garden"); await small.click("#ask button"); await small.waitForSelector("#found .episode");
   await shot(small, "phone-search");
+  await small.click("#findclose"); await small.click("#tabbooks");
+  // Places that can't be sent, then the page goes: the next visit sends them.
+  await small.evaluate(() => { const real = fetch; window.fetch = (to, ...rest) => to.includes("/api/place/") ? Promise.reject(new TypeError("offline")) : real(to, ...rest); });
+  await openBook(small, "A Plain Book"); await small.click("#next"); await small.click("#next"); await small.waitForTimeout(300);
+  const unsentPlace = await small.evaluate(() => open.place);
+  await small.reload(); await small.waitForSelector(".book"); await small.waitForTimeout(500);
+  ok("places wait for a connection, even if the page is closed", await small.evaluate(async () => [(await (await fetch("/api/shelf")).json()).books.find(b => b.title === "A Plain Book").place, Object.keys(localStorage).filter(k => k.startsWith("place:")).length]), [unsentPlace, 0]);
+  await shot(small, "phone-deleted");
+  const books = await small.locator(".book").count();
+  await small.click("#booksgone button"); await small.waitForFunction(n => document.querySelectorAll(".book").length === n, books + 1);
+  ok("a deleted book can be put back from the list", await small.locator("#booksgone button").count(), 0);
   ok("no errors on either page", [...wide.said, ...small.said].filter(t => !/sandbox|Content Security Policy|canary|ERR_|Unsafe attempt|Blocked/i.test(t)), []);
   await browser.close();
   process.exit(bad);
