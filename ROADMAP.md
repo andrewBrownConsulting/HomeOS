@@ -11,21 +11,44 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 - [x] Originals on the Storage Box, previews on the server
 - [ ] Bring in the whole iCloud library
 - [ ] A second copy away from the Storage Box, on a home server later. Until then, everything stays in iCloud too
-- [ ] New phone photos arrive by themselves (PhoneOS Gallery)
 
-**Next: three builds that can run at the same time**
+**Building now, at the same time** (started 28 December 2026)
 
 - [ ] **Shared server** (`server/`): one tunnel, login check, backup and setup script for every app, taken from `photos/server/`
-- [ ] **Music** (`music/`): the existing Home Music app, copied over as it is, for the server. Streams the library; its downloaders stay off
+- [ ] **Music** (in its own private repo): the existing Home Music app as it is, made ready for the server. Streams the library; its downloaders stay off
 - [ ] **Books and podcasts** (`shelf/`): our own page in front, with Audiobookshelf as the hidden engine
   - Books: upload an EPUB, read it on the page, and carry on where you stopped on any device
   - Podcasts: search, follow, and the latest episodes download to the server by themselves; old ones are cleared to save space
   - Starts from the old podcast subscriptions
 
+**Then: support PhoneOS better** (why, app by app: [docs/phoneos-support.md](docs/phoneos-support.md))
+
+1. Way in
+   - [ ] **The phone's own key**: a Cloudflare Access service token, checked by every app. Everything below needs it
+2. Photos
+   - [ ] **Camera**: every photo and video is sent by itself, and the phone says when it is safely stored
+   - [ ] **Gallery**: shows the new photo library
+3. Nothing lost with the phone
+   - [ ] **Notes**: sync both ways, with old versions kept
+   - [ ] **Clock alarms and Maps places**: a copy, so a lost phone gets them back
+   - [ ] **Authenticator**: a copy the phone encrypts first, so the server can't read the codes
+   - [ ] **Files**: chosen folders back up by themselves; restore a whole phone
+4. Reading and listening
+   - [ ] **Podcasts and Reading**: use `shelf/`, with the same place in a book or episode on phone and web
+   - [ ] **Music**: use the new server when away or when home is down
+5. Keeping in touch
+   - [ ] **Calendar and Contacts**: HomeOS is the account they sync with
+   - [ ] **Mail**: HomeOS watches the inbox and tells the phone, instead of a check every 5 minutes
+   - [ ] **Texts and calls**: search all history; keep working when home is down
+6. Getting around
+   - [ ] **Maps**: our own maps, search and routes. Needs a lot of disk, so it waits for the home server
+
+Staying at home: Videos and Alfred's AI, which are too heavy for the small server.
+
 **After that**
 
 - [ ] A front page linking the apps
-- [ ] Files, then calendar and contacts
+- [ ] Files on the web
 - [ ] Measure memory with everything running, before adding more or paying for a bigger server
 
 An app is done when it opens only after login, survives a server restart, is in the nightly backup, and has been restored
