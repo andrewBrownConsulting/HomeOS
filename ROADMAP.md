@@ -31,7 +31,7 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 3. Nothing lost with the phone
    - [ ] **Notes**: sync both ways, with old versions kept. Built (`keep/`, PhoneOS branch `photo-sender`) and works on a pretend phone; waits for the key and the shared server
    - [ ] **Clock alarms and Maps places**: a copy, so a lost phone gets them back. Built and tested with Notes
-   - [ ] **Authenticator**: a copy the phone encrypts first, so the server can't read the codes
+   - [ ] **Authenticator**: a copy the phone encrypts first, so the server can't read the codes. Opened by a recovery code Andy writes on paper. Built (same branch): a wiped pretend phone got its codes back; waits for the key
    - [ ] **Files**: chosen folders back up by themselves; restore a whole phone
 4. Reading and listening
    - [ ] **Podcasts and Reading**: use `shelf/`, with the same place in a book or episode on phone and web
