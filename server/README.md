@@ -26,14 +26,17 @@ What an app gets, and has to live with:
 
 - `PUBLIC_HOST` in its web service. It must answer only to that Host: setup asks for `/` with another one, and stops an app that answers.
 - `FILES_DIR` for its compose file, for example `volumes: ["${FILES_DIR:-./files}:/files"]`.
-- Its published ports are removed, and `network_mode: host` is refused. Apps can't reach each other.
+- Its published ports are removed, and apps can't reach each other. A compose file that asks for more than an ordinary app needs is
+  refused: `privileged`, `cap_add`, `devices`, the server's own network, folders outside its own, or volumes and networks from elsewhere.
 - `/status/last-backup` in its web service: a file whose date is the app's last good backup. It isn't there before the first one.
 - Files on the Storage Box always belong to root and can't change owner, so whatever writes them must run as root. Databases,
   SQLite included, belong in a volume and never in `files`.
 - SQLite files in volumes are found and copied safely while in use. Any other kind of database must be made safe by the app.
 - A file `.homeos` in the files folder must stay there. It proves that the folder is really the app's.
-- The files folder may give errors for a while when the box is away. If its connection has to be rebuilt, the app is restarted.
-- Memory is limited for the app as a whole, all its containers together. Whatever goes over is stopped and restarted by itself.
+- The files folder may give errors for a while when the box is away. If its connection has to be rebuilt, any container that can't
+  see the files again is restarted.
+- Memory is limited for the app as a whole, all its containers together. It may use 512 MB of
+  swap on top. Whatever goes over is stopped and restarted by itself.
 - What git ignores in the app's folder is not copied to the server.
 
 ## Setting up
@@ -41,6 +44,8 @@ What an app gets, and has to live with:
 1. Order the server with your SSH key added (Hetzner CX23, Ubuntu 26.04). Check you can log in: `ssh root@SERVER`.
 2. Cloudflare, for each app: a self-hosted Access application for its hostname with the email-only policy **first**, then the
    DNS record to the tunnel. All apps share one tunnel, but each needs its own Access application, with its own tag (AUD).
+   If the phone's own apps use it too, add a second policy with the action **Service Auth** that includes only the phone's service
+   token. The email policy alone refuses the phone.
 3. Fill in `server/private/`, which is kept out of git:
    - `settings.json` from `settings.example.json`. `folder` is only for an app outside this repo, and counts from the repo's
      top folder. Without a Storage Box, use `"box": null`.
@@ -50,7 +55,7 @@ What an app gets, and has to live with:
    (which needs SSH support switched on). Add it, compare the fingerprint, and run it again.
 
 Run it again after any change to an app or to the settings. Unchanged apps keep running. An app without an Access tag stops
-everything before the server is even touched.
+everything before the server is even touched. An app with a mistake in its compose file is left as it was, and the others go on.
 
 Memory: 4 GB is shared, so let the limits add up to about 3.5 GB. Photos needs `2800M` for its largest videos. They
 are limits and not reservations, so a little over is fine, with 2 GB of swap as a cushion.
@@ -59,6 +64,7 @@ Before anything private goes into a new app:
 
 - Opening its address without logging in shows the Cloudflare login, on `/` and on its health address.
 - With its Access application switched off for a minute, the tunnel still refuses. This proves it checks for itself.
+- If the phone uses it: a request with the phone's service token gets an answer, and one with a wrong token doesn't.
 - `homeos/server/homeos restic snapshots` on the server shows a backup of it.
 
 To remove an app, take it out of `settings.json`, run setup, and then on the server `docker compose -p homeos-NAME down`. That
@@ -94,6 +100,28 @@ homeos/server/homeos restore NAME            # the newest backup, or add a snaps
 Onto a **blank server**: `server/setup.sh root@SERVER prepare`, which starts no apps, then on the server
 `homeos/server/homeos restore NAME` for each app, and then `server/setup.sh root@SERVER`.
 
+An app that ran before but whose volumes are gone is not started, and neither is one whose restore was cut short. Otherwise the next
+backup would save it empty, or half full, as the newest good copy. After a cut-short restore, run both commands above again. If the
+missing volume is only new in this version of the app, or you want to start over without the old data:
+`homeos/server/homeos blank NAME`.
+
+**Photos on a blank server:** the grid stays without thumbnails, because the backup leaves out thumbnails and converted videos. The photos
+themselves are fine. Have Immich make them all again, which can take hours and goes on by itself:
+
+```bash
+homeos/server/homeos compose photos exec -T app python - <<'P'
+import json, urllib.request
+def ask(method, path, body, **headers):
+    r = urllib.request.Request("http://immich:2283/api" + path, json.dumps(body).encode(), {"Content-Type": "application/json", **headers}, method=method)
+    return json.load(urllib.request.urlopen(r))
+me = json.load(open("/state/engine.json"))
+token = ask("POST", "/auth/login", {"email": me["email"], "password": me["password"]})["accessToken"]
+for job in ("thumbnailGeneration", "videoConversion"):
+    ask("PUT", "/jobs/" + job, {"command": "start", "force": True}, Authorization="Bearer " + token)
+print("started")
+P
+```
+
 If a whole folder has vanished from the Storage Box, run `systemctl restart homeos-box` before restoring.
 
 ## The Storage Box
@@ -112,7 +140,7 @@ Never run `down -v` or `restore` for photos during this. Don't delete anything f
 
 Move photos **before** starting other apps here: going back stops this tunnel, and with it every other app. If another app
 has to come first, give this server a different tunnel until photos moves. One tunnel must never run in both places, because
-Cloudflare would send half of the visits to each. Setup refuses that.
+Cloudflare would send half of the visits to each. Both setups refuse that.
 
 **1. Prepare the photo app, on your computer, on a branch.** The live app isn't affected. Add `photos/homeos.json`:
 
