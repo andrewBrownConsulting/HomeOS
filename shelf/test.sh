@@ -1,0 +1,184 @@
+#!/bin/sh
+# Pauses the real app, checks a throwaway shelf fed only by files it makes itself, deletes only that, then resumes.
+# Docker must be able to see the temporary folder: on a Mac set TMPDIR to one inside your home folder.
+# The reading tests need node and Playwright; without them it says they did not run. SHOTS=folder keeps screenshots.
+cd "$(dirname "$0")" || exit 1
+was=$(docker compose ps -q 2>/dev/null)
+[ -z "$was" ] || docker compose stop -t 5 >/dev/null 2>&1
+T=$(mktemp -d "${TMPDIR:-/tmp}/shelf-test.XXXXXX") bad=0
+(
+export COMPOSE_PROJECT_NAME=homeos-shelf-test PORT=${TEST_PORT:-37000} FILES_DIR=$T/files FILES_MOUNT=rprivate COMPOSE_FILE=compose.yaml:$T/test.yaml PUBLIC_HOST=
+U=http://localhost:$PORT
+trap 'docker compose exec -T shelf sh -c "rm -rf /files/* /files/.[!.]*" >/dev/null 2>&1; docker compose down -v -t 3 >/dev/null 2>&1' EXIT
+mkdir "$T/files"; python3 -W ignore test-files.py "$T" all
+# The feed server is on the private test network, so both guards against private addresses are told of this one name.
+cat > "$T/test.yaml" <<Y
+services:
+  shelf: { environment: { TEST_FEEDS: feeds, SEARCH: "http://feeds:8000/search", CHECK_EVERY: 4, SPARE: 300000000 } }
+  shelf-engine: { environment: { SSRF_REQUEST_FILTER_WHITELIST: feeds } }
+  feeds: { image: homeos-shelf, command: python -m http.server -d /feeds 8000, volumes: ["$T/feeds:/feeds:ro"], networks: [default, shelf-engine], stop_signal: SIGKILL }
+Y
+docker compose build -q >/dev/null 2>&1; docker compose up -d --quiet-pull >/dev/null 2>&1
+up() { for _ in $(seq 90); do curl -sf -m 3 $U/api/health >/dev/null && return; sleep 1; done; echo "FAIL never started"; docker compose logs --tail 15 shelf shelf-engine; exit 1; }
+up
+ok() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got '$2', want '$3'"; bad=1; fi; }
+# look 'expression' : reads the shelf, as s, in Python. soon 'expression' want : waits up to a minute for it.
+look() { curl -s -m 20 $U/api/shelf | python3 -c 'import json,sys;s=json.load(sys.stdin);show=lambda t:next((x for x in s["shows"] if x["title"]==t),{"episodes":[]});book=lambda t:next(x for x in s["books"] if x["title"]==t);num=lambda t:" ".join(e["title"][8:] for e in show(t)["episodes"]);print(eval(sys.argv[1]))' "$1" 2>/dev/null; }
+soon() { for _ in $(seq 60); do [ "$(look "$1")" = "$2" ] && break; sleep 1; done; look "$1"; }
+do_() { curl -s -m 60 -o /dev/null -w '%{http_code}' -X POST -H 'X-HomeOS: 1' -d "$2" "$U/api/$1"; }
+put() { curl -s -m 60 -X POST -H 'X-HomeOS: 1' --data-binary "@$1" "$U/api/upload?name=$2"; }
+code() { curl -s -m 20 -o /dev/null -w '%{http_code}' "$@"; }
+sum() { shasum | cut -d' ' -f1; }
+# The drive's own connection dies, as when sshfs is killed: every look at it fails until something puts it back. This takes
+# most of a minute, so a second shelf goes through it while the first is being checked.
+drive() { for c in $(docker compose ps -q shelf shelf-engine); do docker run --rm --privileged --network none --pid "container:$c" homeos-shelf python -c '
+import ctypes, os, sys
+c = ctypes.CDLL(None); dev = os.open("/dev/fuse", os.O_RDWR); os.setns(os.open("/proc/1/ns/mnt", os.O_RDONLY), os.CLONE_NEWNS)
+if sys.argv[1] == "back": sys.exit(c.umount2(b"/files", 2))
+sys.exit(c.mount(b"dead", b"/files", b"fuse", 0, b"fd=%d,rootmode=40000,user_id=0,group_id=0" % dev))' "$1" || echo "couldn't change the drive"; done; }
+dying() (
+  export COMPOSE_PROJECT_NAME=homeos-shelf-dying PORT=$((PORT + 1)) FILES_DIR=$T/dying; U=http://localhost:$PORT
+  trap 'docker compose exec -T shelf sh -c "rm -rf /files/* /files/.[!.]*" >/dev/null 2>&1; docker compose down -v -t 3 >/dev/null 2>&1' EXIT
+  mkdir "$FILES_DIR"; docker compose up -d shelf >/dev/null 2>&1; up
+  drive dead; dead=$(docker compose exec -T shelf-engine ls /files 2>&1 | grep -c "not connected"); sleep 40
+  ok "when the drive dies we stay up and say so" "$dead $(code $U/api/health) $(look 's["drive"]') $(docker inspect -f '{{.State.Running}} {{.RestartCount}}' $(docker compose ps -q shelf shelf-engine) | tr '\n' ' ')" "1 503 False true 0 true 0 "
+  drive back; ok "and carry on when it's back" "$(code $U/api/health)" 200
+  exit $bad
+)
+dying > "$T/dying.log" 2>&1 & D=$!
+docker compose exec -T shelf-engine ffmpeg -loglevel error -f lavfi -i sine=duration=60 -b:a 64k -f mp3 - > "$T/feeds/1.mp3"
+for n in 2 3 4 5 6 7 8; do cp "$T/feeds/1.mp3" "$T/feeds/$n.mp3"; done
+for n in 1 2 3 4 6 7 8; do docker compose exec -T shelf-engine ffmpeg -loglevel error -f lavfi -i sine=duration=${n}0 -b:a 64k -f mp3 - > "$T/feeds/news$n.mp3"; done
+
+ok "starts empty" "$(look 'len(s["books"]), len(s["shows"])')" "(0, 0)"
+put "$T/plain.epub" "Plain%20caf%C3%A9.epub" >/dev/null; [ "$(soon 'len(s["books"])' 1)" = 1 ]
+ok "it says a book is being added until it is there" "$(python3 - "$U" "$T/hostile.epub" <<'P'
+import json, sys, urllib.request as u
+u.urlopen(u.Request(sys.argv[1] + "/api/upload?name=hostile.epub", open(sys.argv[2], "rb").read(), {"X-HomeOS": "1"})).read()
+s = {"adding": True}
+while s["adding"]: s = json.load(u.urlopen(sys.argv[1] + "/api/shelf"))
+print(len(s["books"]))
+P
+)" 2
+ok "two books on the shelf" "$(soon 'sorted((b["title"],b["author"],b["cover"]) for b in s["books"])' "[('A Hostile Book', 'HomeOS Tests', True), ('A Plain Book', 'HomeOS Tests', True)]")" "[('A Hostile Book', 'HomeOS Tests', True), ('A Plain Book', 'HomeOS Tests', True)]"
+A=$(look 'book("A Plain Book")["id"]') H=$(look 'book("A Hostile Book")["id"]')
+ok "cover" "$(curl -s $U/cover/$A | head -c 3 | od -An -tx1 | tr -d ' ')" ffd8ff
+ok "same book again is a duplicate" "$(put "$T/plain.epub" other.epub)" '{"duplicate": true}'
+ok "the book is byte for byte the same" "$(curl -s $U/book/$A | sum)" "$(sum < "$T/plain.epub")"
+ok "delete" "$(do_ delete/$A '') $(look 'len(s["books"])')" "200 1"; ok "undo" "$(do_ restore/$A '') $(look 'len(s["books"])')" "200 2"
+ok "files that aren't books are refused" "$(code -X POST -H 'X-HomeOS: 1' --data-binary @"$T/bad.epub" "$U/api/upload?name=b.epub") $(code -X POST -H 'X-HomeOS: 1' --data-binary @"$T/zip.epub" "$U/api/upload?name=z.epub")" "415 415"
+for f in card lying box nocard twice page many; do x="$x$(code -X POST -H 'X-HomeOS: 1' --data-binary @"$T/$f.epub" "$U/api/upload?name=$f.epub") "; done
+ok "books that would swamp us or the engine are refused" "$x$(docker inspect -f '{{.RestartCount}}' $(docker compose ps -q shelf shelf-engine) | tr '\n' ' ')" "415 415 415 415 415 415 415 0 0 "; x=
+ok "a book made to waste time doesn't" "$(curl -s -m 5 -X POST -H 'X-HomeOS: 1' --data-binary @"$T/slow.epub" "$U/api/upload?name=Slow.epub") $(soon 'len(s["books"])' 3)" '{"duplicate": false} 3'
+do_ delete/"$(look 'next(b["id"] for b in s["books"] if b["title"] not in ("A Plain Book", "A Hostile Book"))')" '' >/dev/null
+ok "a deleted book is listed, with 30 days to go" "$(look 'len(s["books"]), [(d["kind"], round((d["until"] / 1000 - __import__("time").time()) / 86400)) for d in s["deleted"]]')" "(2, [('books', 30)])"
+ok "an empty file is refused" "$(code -X POST -H 'X-HomeOS: 1' "$U/api/upload?name=e.epub")" 400
+# A 900 GB upload is refused before any of it is sent.
+ok "an upload that won't fit is refused" "$(python3 - "$PORT" <<'P'
+import http.client, sys
+c = http.client.HTTPConnection("localhost", int(sys.argv[1]), timeout=20)
+c.putrequest("POST", "/api/upload?name=big.epub"); c.putheader("X-HomeOS", "1"); c.putheader("Content-Length", str(900 * 10**9)); c.endheaders()
+print(c.getresponse().status)
+P
+)" 507
+ok "place in a book is saved" "$(do_ place/$A '{"place":"1:1520","done":0.4}') $(look 'book("A Plain Book")["place"]')" "200 1:1520"
+ok "a nonsense place is refused" "$(do_ place/$A '{"place":"<b>","done":0.4}') $(do_ place/$A '{"place":"1:1","done":9}') $(do_ place/$A '{"place":"1:1","done":0.1,"time":"x"}')" "400 400 400"
+# late 'place' seconds-ago slow : sends a place in the hostile book, reached that long ago, from a device that many seconds slow
+late() { curl -s -X POST -H 'X-HomeOS: 1' -d "{\"place\":\"$1\",\"done\":0.1,\"time\":$((($(date +%s) - $2 - ${3:-0}) * 1000))${3:+,\"now\":$((($(date +%s) - $3) * 1000))}}" $U/api/place/$H | python3 -c 'import json,sys;r=json.load(sys.stdin);print(r["saved"],r.get("place"))'; }
+ok "a place sent late never replaces a newer one" "$(late 0:20 1000) $(late 0:10 2000) $(late 0:30 500) $(look 'book("A Hostile Book")["place"]')" "True None False 0:20 True None 0:30"
+ok "a clock that runs slow doesn't lose places" "$(late 0:7 0) $(late 0:8 0 300) $(late 0:9 1000 300)" "True None True None False 0:8"
+ok "a clock that runs fast can't block later places" "$(late 0:40 -90000) $(sleep 2; late 0:5 0) $(look 'book("A Hostile Book")["place"]')" "True None True None 0:5"
+
+ok "search" "$(curl -s "$U/api/search?q=garden" | python3 -c 'import json,sys;print([(r["title"],r["art"]) for r in json.load(sys.stdin)])')" "[('The Test Garden', None)]"
+do_ keep '{"keep":3}' >/dev/null
+ok "follow" "$(do_ follow '{"feed":"http://feeds:8000/garden.xml"}')" 200
+do_ follow '{"feed":"http://feeds:8000/news.xml"}' >/dev/null
+# Every episode of this show has the same title, so the engine gives a new one the file name of any that was lost. Number n
+# is n0 seconds long: this lists each episode's number, and the number of the one that really plays.
+news() { look '" ".join("%d:%s/%s" % (round((e["when"] / 1000 - 1.79e9) / 86400), show("Daily News")["id"], e["id"]) for e in show("Daily News")["episodes"])' | tr ' ' '\n' | while IFS=: read -r n at; do echo "$n:$((($(curl -s -m 20 -o /dev/null -w '%{size_download}' "$U/audio/$at") + 40000) / 80000))"; done | tr '\n' ' '; }
+soonnews() { for _ in $(seq 40); do [ "$(news)" = "$1" ] && break; sleep 1; done; news; }
+losenews() { docker compose exec -T shelf sh -c 'rm /files/podcasts/Daily*/*.mp3'; }
+ok "only the newest few download, by themselves" "$(soon 'num("The Test Garden")' "5 4 3")" "5 4 3"
+G=$(look 'show("The Test Garden")["id"]') E3=$(look 'show("The Test Garden")["episodes"][2]["id"]')
+ok "notes about an episode are plain text" "$(look '"<" in show("The Test Garden")["episodes"][0]["about"]')" False
+S=$(curl -s $U/audio/$G/$E3 -o "$T/e3" -w '%{size_download}'); tail -c +20001 "$T/e3" | head -c 500 > "$T/bit"
+ok "seeking in an episode" "$(code -H 'Range: bytes=20000-20499' $U/audio/$G/$E3) $(curl -s -H 'Range: bytes=20000-20499' $U/audio/$G/$E3 | sum)" "206 $(sum < "$T/bit")"
+ok "seeking to the end, and past it" "$(curl -s -H 'Range: bytes=-100' $U/audio/$G/$E3 | sum) $(code -H "Range: bytes=$S-" $U/audio/$G/$E3)" "$(tail -c 100 "$T/e3" | sum) 416"
+do_ place/$G/$E3 '{"at":20,"long":60}' >/dev/null
+N=$(soonnews "3:3 2:2 1:1 "); python3 test-files.py "$T" more
+ok "new episodes arrive, old ones go, the part-played one stays" "$(soon 'num("The Test Garden")' "7 6 5 3")" "7 6 5 3"
+ok "and its place is kept" "$(look 'show("The Test Garden")["episodes"][3]["at"]')" 20
+ok "cleared episodes are gone from the drive" "$(docker compose exec -T shelf sh -c 'ls /files/podcasts/*Garden*/*.mp3 | wc -l' | tr -d ' ')" 4
+do_ place/$G/$E3 '{"at":59,"long":60}' >/dev/null
+ok "once finished it goes too" "$(soon 'num("The Test Garden")' "7 6 5")" "7 6 5"
+E5=$(look 'show("The Test Garden")["episodes"][2]["id"]'); do_ place/$G/$E5 '{"at":30.5,"long":60}' >/dev/null
+ok "OPML import" "$(do_ opml "$(cat "$T/list.opml")")" 200
+ok "episodes that share a title each play their own sound" "$N$(soonnews "4:4 3:3 2:2 ")" "3:3 2:2 1:1 4:4 3:3 2:2 "
+ok "adds new shows once, and says what it refused" "$(soon '[x["title"] for x in s["shows"]], s["waiting"], num("Second Show")' "(['Daily News', 'Second Show', 'The Test Garden'], 0, '8')") $(look 's["failed"]')" "(['Daily News', 'Second Show', 'The Test Garden'], 0, '8') [\"192.168.0.1/feed: That address can't be used\"]"
+# As after a restore: the engine still lists the episode and its place, but its file is gone.
+W='show("Second Show")' Y=$((($(date +%s) - 86400) * 1000))
+E8=$(look "$W[\"id\"]")/$(look "$W[\"episodes\"][0][\"id\"]"); do_ place/$E8 "{\"at\":12,\"long\":60,\"time\":$Y}" >/dev/null
+docker compose exec -T shelf sh -c 'rm /files/podcasts/Second*/*.mp3'; losenews
+ok "a lost episode is downloaded again, with its place and time" "$(soon "[e[\"id\"] == \"${E8#*/}\" for e in $W[\"episodes\"]]" "[False]") $(look "[(e[\"at\"], e[\"used\"] == $Y) for e in $W[\"episodes\"]]") $(code $U/audio/${E8%/*}/"$(look "$W[\"episodes\"][0][\"id\"]")")" "[False] [(12, True)] 200"
+ok "and still do when they were lost and downloaded again" "$(soonnews "4:4 3:3 2:2 ")" "4:4 3:3 2:2 "
+E4=$(look 'show("Daily News")["id"] + "/" + show("Daily News")["episodes"][0]["id"]'); do_ place/$E4 '{"at":20,"long":40}' >/dev/null; python3 test-files.py "$T" news; losenews
+do_ follow '{"feed":"http://feeds:8000/summer.xml"}' >/dev/null; do_ follow '{"feed":"http://feeds:8000/undated.xml"}' >/dev/null
+ok "dates the engine can't read still count" "$(soon 'num("Summer Show")' "6 5 4")" "6 5 4"
+ok "with no dates at all, the feed's own order does" "$(soon 'sorted(num("No Dates").split())' "['2', '3', '4']")" "['2', '3', '4']"
+python3 test-files.py "$T" undated
+ok "and a new one stays when it comes" "$(soon 'sorted(num("No Dates").split())' "['3', '4', '5']") $(sleep 6; look 'sorted(num("No Dates").split())')" "['3', '4', '5'] ['3', '4', '5']"
+ok "one that can't come back doesn't play another's" "$(soonnews "8:8 7:7 6:6 4:0 ") $(code $U/audio/$E4)" "8:8 7:7 6:6 4:0  404"; do_ place/$E4 '{"at":39,"long":40}' >/dev/null
+ok "and takes no other's file with it when it goes" "$(soon 'len(show("Daily News")["episodes"])' 3) $(news)" "3 8:8 7:7 6:6 "
+ok "a feed too big for us is refused, and we stay up" "$(curl -s -m 60 "$U/api/search?q=http://feeds:8000/huge.xml") $(docker inspect -f '{{.RestartCount}}' $(docker compose ps -q shelf shelf-engine) | tr '\n' ' ')" '{"error": "That podcast'"'"'s feed is too big"} 0 0 '
+ok "unfollow" "$(do_ delete/$G '') $(look 'len(s["shows"])')" "200 4"; ok "undo keeps the episodes" "$(do_ restore/$G '') $(look 'num("The Test Garden")')" "200 7 6 5"
+
+for a in http://127.0.0.1/ http://[::1]/ http://2130706433/ http://169.254.169.254/latest http://shelf-engine/ http://shelf:3700/ http://10.0.0.1/ file:///etc/passwd gopher://feeds/; do x="$x$(do_ follow "{\"feed\":\"$a\"}") "; done
+ok "feeds at private addresses are refused" "$x" "400 400 400 400 400 400 400 400 400 "
+do_ follow '{"feed":"http://feeds:8000/sneaky.xml"}' >/dev/null
+ok "episodes at private addresses are never fetched" "$(soon 'show("Sneaky Show").get("coming")' False) $(look 'num("Sneaky Show")')" "False "
+ok "the engine refuses them too, if ever asked" "$(docker compose exec -T shelf python -c '
+import json, urllib.error, urllib.request
+for a in ("http://shelf:3700/", "http://127.0.0.1/", "http://169.254.169.254/"):
+    try: urllib.request.urlopen(urllib.request.Request("http://shelf-engine/api/podcasts/feed", json.dumps({"rssFeed": a}).encode(), {"Content-Type": "application/json", "Authorization": "Bearer " + json.load(open("/state/shelf.json"))["key"]})); print("fetched")
+    except urllib.error.HTTPError as e: print(e.code)' | tr '\n' ' ')$(docker compose logs shelf-engine | grep -c 'Error: Call to .* is blocked' | sed 's/^[1-9].*/blocked/')" "404 404 404 blocked"
+ok "pictures come only from Apple's store" "$(code "$U/art/evil.example/image/a.jpg") $(code "$U/art/is1-ssl.mzstatic.com@evil.example/image/a.jpg")" "404 404"
+
+ok "other sites can't change anything" "$(code -X POST $U/api/delete/$A) $(code -X POST -d '{"keep":1}' $U/api/keep)" "403 403"
+ok "only opens on this machine" "$(code -H 'Host: evil.example' $U/) $(code -H 'Host: evil.example' $U/api/shelf)" "403 403"
+ok "the engine can't be reached from outside" "$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$(docker compose ps -q shelf-engine)")" "{}"
+ok "the reader page is sealed" "$(curl -s -D - -o /dev/null $U/reader | grep -c "sandbox allow-scripts; script-src 'sha256-[^;]*; style-src 'unsafe-inline'; img-src blob:; font-src blob:; frame-ancestors 'self'")" 1
+
+# A 60 MB book in two pieces, the second one sent twice, as after a dropped connection.
+python3 -c 'import os,sys,zipfile;z=zipfile.ZipFile(sys.argv[1]+"/second.epub","a");z.writestr("OEBPS/big.bin",os.urandom(60*10**6));z.close()' "$T"
+P=11111111-2222-4333-8444-555555555555
+part() { tail -c +$(($1 + 1)) "$T/second.epub" | head -c "$2" | curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H 'X-HomeOS: 1' --data-binary @- "$U/api/part?parts=$P&from=$1"; }
+ok "a big book arrives in pieces" "$(part 0 40000000) $(part 40000000 9000) $(part 40000000 90000000)" "200 200 200"
+ok "a missing piece is noticed" "$(part 90000000 1)" 409
+
+# What a network drive does when it drops off and comes back: first nothing there, then every file with a new number.
+docker compose exec -T shelf mv /files/.homeos-shelf /files/.away
+ok "with the drive away, nothing is taken in" "$(code -X POST -H 'X-HomeOS: 1' "$U/api/upload?name=s.epub&parts=$P") $(code $U/api/health) $(look 's["drive"]')" "503 503 False"
+docker compose exec -T shelf mv /files/.away /files/.homeos-shelf
+docker compose stop -t 3 shelf shelf-engine >/dev/null 2>&1
+ok "a restart looks at every show at once, not in an hour" "$(docker compose run --rm --no-deps -T shelf python -c 'import json;print(json.load(open("/state/shelf.json"))["look"])' 2>/dev/null)" 0
+docker compose run --rm --no-deps -T shelf sh -c 'cd /files && for d in books podcasts; do cp -a $d new && rm -r $d && mv new $d; done' >/dev/null 2>&1
+# And as if adding a podcast had brought us down.
+docker compose run --rm --no-deps -T shelf python -c 'import json;p="/state/shelf.json";s=json.load(open(p));s["trying"]="http://feeds:8000/fatal.xml";json.dump(s,open(p,"w"))' >/dev/null 2>&1
+docker compose start shelf-engine shelf >/dev/null 2>&1; up
+ok "a podcast that brought us down isn't tried on every start" "$(look 's["waiting"], s["failed"][-1]')" "(0, \"feeds:8000/fatal.xml: couldn't be read\")"; do_ seen '' >/dev/null
+ok "places survive a restart" "$(look 'book("A Plain Book")["place"], show("The Test Garden")["episodes"][2]["at"]')" "('1:1520', 30.5)"
+B=$(part 0 40000000; part 40000000 90000000; curl -s -m 60 -X POST -H 'X-HomeOS: 1' "$U/api/upload?name=s.epub&parts=$P")
+ok "a book added after the drive comes back takes no other's place" "$B $(soon 'sorted((b["title"], b["place"]) for b in s["books"])' "[('A Hostile Book', '0:5'), ('A Plain Book', '1:1520'), ('A Second Book', None)]")" "200200{\"duplicate\": false} [('A Hostile Book', '0:5'), ('A Plain Book', '1:1520'), ('A Second Book', None)]"
+ok "each file is still the right one" "$(curl -s $U/book/$A | sum) $(curl -s $U/book/"$(look 'book("A Second Book")["id"]')" | sum) $(code $U/audio/$G/$E5)" "$(sum < "$T/plain.epub") $(sum < "$T/second.epub") 200"
+
+if node -e 'require("playwright")' 2>/dev/null; then node test-reader.js $U "$A" "$H" "${SHOTS:-}" || bad=1
+else echo "NOT RUN  reading, playing and the hostile book in a real browser: needs node and playwright"; fi
+wait $D || bad=1; cat "$T/dying.log"
+echo "Memory: $(docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' $(docker compose ps -q shelf shelf-engine) | tr '\n' ' ')"
+[ $bad = 0 ] || docker compose logs --tail 15 shelf
+exit $bad
+)
+bad=$?
+rm -rf "$T"
+[ -z "$was" ] || docker compose start >/dev/null 2>&1
+exit $bad
