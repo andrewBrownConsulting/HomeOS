@@ -1,9 +1,16 @@
 // Failover Worker served on os.andrewb.site: tries the home origin (homeos.andrewb.site via the tunnel) first, cloud Worker if home is down.
 // The Worker is NOT bound to the origin hostname, so there is no fetch loop.
-export interface Env { HOME_ORIGIN: string; CLOUD_ORIGIN: string; TIMEOUT_MS?: string }
+import { handleAuthRoutes, isLoggedIn } from "../shared/auth";
+export interface Env { HOME_ORIGIN: string; CLOUD_ORIGIN: string; TIMEOUT_MS?: string; DB: D1Database; HOMEOS_USER?: string; HOMEOS_PASSWORD?: string; SESSION_SECRET?: string }
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
+    const auth = await handleAuthRoutes(req, env);
+    if (auth) return auth;
+    if (!(await isLoggedIn(req, env.SESSION_SECRET))) {
+      const wantsPage = req.method === "GET" && !new URL(req.url).pathname.startsWith("/api/");
+      return wantsPage ? Response.redirect(new URL("/login", req.url).toString(), 302) : new Response("login required", { status: 401 });
+    }
     const hasBody = req.method !== "GET" && req.method !== "HEAD";
     const body = hasBody ? await req.arrayBuffer() : undefined;
     const send = (origin: string, signal?: AbortSignal) => {

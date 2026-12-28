@@ -9,3 +9,10 @@ routes = [{ pattern = "os.andrewb.site", custom_domain = true }]
 HOME_ORIGIN = "https://homeos.andrewb.site"   # existing tunnel route -> 127.0.0.1:3500
 CLOUD_ORIGIN = "https://homeos-cloud.andrewbrownconsult.workers.dev"
 TIMEOUT_MS = "2000"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "homeos"
+database_id = "04eaaf8a-1996-479e-a4ae-8b4e1d215611"
+
+# Secrets (set by Andy, never in this repo): HOMEOS_USER, HOMEOS_PASSWORD, SESSION_SECRET
