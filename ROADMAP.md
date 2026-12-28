@@ -16,9 +16,11 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 **Next: three builds that can run at the same time**
 
 - [ ] **Shared server** (`server/`): one tunnel, login check, backup and setup script for every app, taken from `photos/server/`
-- [ ] **Music** (`music/`): the existing Home Music app, packaged for the server. Streams the library; its downloaders stay off
-- [ ] **Books and podcasts** (`shelf/`): Audiobookshelf as the hidden engine, with one simple page for reading and listening.
-      Starts from the old podcast subscriptions
+- [ ] **Music** (`music/`): the existing Home Music app, copied over as it is, for the server. Streams the library; its downloaders stay off
+- [ ] **Books and podcasts** (`shelf/`): our own page in front, with Audiobookshelf as the hidden engine
+  - Books: upload an EPUB, read it on the page, and carry on where you stopped on any device
+  - Podcasts: search, follow, and the latest episodes download to the server by themselves; old ones are cleared to save space
+  - Starts from the old podcast subscriptions
 
 **After that**
 
