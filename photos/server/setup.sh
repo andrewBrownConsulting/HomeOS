@@ -7,6 +7,9 @@ cd "$(dirname "$0")/.."
 # First the server itself, which needs none of the private files below.
 ssh "$1" 'set -e
 	[ "$(id -u)" = 0 ] || { echo "Log in as root (only your SSH key can)"; exit 1; }
+	if systemctl is-active -q homeos-box || systemctl is-enabled -q homeos-box 2>/dev/null || [ -n "$(docker ps -q --filter "name=^homeos-server-tunnel-1$" 2>/dev/null)" ]; then
+		echo "Photos now runs on the shared server. To come back here, first follow \"Going back\" in server/README.md at the top of the repo"; exit 1
+	fi
 	export DEBIAN_FRONTEND=noninteractive
 	command -v docker >/dev/null || { apt-get update -q && apt-get install -yq docker.io docker-compose-v2 unattended-upgrades rsync ufw >/dev/null; }
 	# Only SSH may come in, and only with a key. The app is reached through the tunnel, which dials out.
