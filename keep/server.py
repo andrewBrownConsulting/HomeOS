@@ -1,6 +1,7 @@
 """HomeOS Keep: notes and files from the phone, with every old version kept. Nothing is ever overwritten."""
 import errno
 import hashlib
+import io
 import json
 import os
 import re
@@ -23,6 +24,7 @@ MARK = f"{FILES}/.homeos"   # tells the real folder from the empty one left when
 SMALL, PIECE, BODY, BIGGEST = 2**20, 20 * 2**20, 50 * 2**20, 10 * 2**30   # Cloudflare refuses over 100 MB, so big files come in pieces
 SPARE = int(os.environ.get("SPARE", 2**30))
 KEEP_PIECES = 7 * 86400
+SQLITE, HIDDEN = b"SQLite format 3\0", b"sQLite format 3\0"
 
 
 class Clash(Exception):
@@ -69,10 +71,16 @@ class Store:
             self.history.setdefault(entry["path"], []).append(entry)
 
     def add(self, entry):
-        with open(LOG, "ab") as f:
-            f.write(json.dumps(entry, ensure_ascii=False).encode() + b"\n")
-            f.flush()
-            os.fsync(f.fileno())
+        line = json.dumps(entry, ensure_ascii=False).encode() + b"\n"
+        with open(LOG, "ab", buffering=0) as f:   # no buffer, as closing the file would write what is left in it
+            end = f.tell()
+            try:
+                if f.write(line) < len(line):
+                    raise OSError(errno.ENOSPC, "log.jsonl: no space for the whole line")
+                os.fsync(f.fileno())
+            except OSError:   # half a line would spoil the next one
+                f.truncate(end)
+                raise
         self.take(entry)
 
     def now(self, path):
@@ -113,6 +121,12 @@ def home(size):
     drive()
     os.makedirs(f"{FILES}/pieces", exist_ok=True)
     return FILES
+
+
+def swapped(data):
+    """The shared server's backup takes any SQLite file in the volume for a live database: it saves a rewritten copy, or fails
+    if it is damaged. So contents up to SMALL are written there with the two starts swapped, and swapped back when read."""
+    return {SQLITE: HIDDEN, HIDDEN: SQLITE}.get(data[:16], data[:16]) + data[16:]
 
 
 def length(file):
@@ -178,16 +192,22 @@ def add_piece(sum_, size, offset, piece):
             return 409, {"error": "Carry on from the offset", "offset": have}
         digest, covers = HASHES.pop(file, (hashlib.sha256(), 0))   # put back only once the piece is safely written
         with open(os.open(file, os.O_RDWR | os.O_CREAT, 0o600), "r+b") as f:
-            f.seek(offset)
-            while block := piece.read(2**18):
-                f.write(block)
-                have += len(block)
+            if size <= SMALL:
+                data = swapped(f.read()) + piece.read()
+                f.seek(0)
+                f.write(swapped(data))
+                digest, covers, have = hashlib.sha256(data), len(data), len(data)
+            else:
+                f.seek(offset)
+                while block := piece.read(2**18):
+                    f.write(block)
+                    have += len(block)
+                    if covers == offset:
+                        digest.update(block)
                 if covers == offset:
-                    digest.update(block)
+                    covers = have
             f.flush()
             os.fsync(f.fileno())
-            if covers == offset:
-                covers = have
             if have < size:
                 HASHES[file] = digest, covers
                 return 200, {"offset": have, "done": False}
@@ -330,7 +350,8 @@ class Handler(BaseHTTPRequestHandler):
             if not file:
                 return self.reply(404, {"error": "Not found"})
             with open(file, "rb") as f:
-                return self.send(f, os.fstat(f.fileno()).st_size, sum_, quote(os.path.basename(q.get("name", "file")), safe=""))
+                size = os.fstat(f.fileno()).st_size
+                return self.send(io.BytesIO(swapped(f.read())) if size <= SMALL else f, size, sum_, quote(os.path.basename(q.get("name", "file")), safe=""))
         self.reply(404, {"error": "Not found"})
 
     def send(self, f, size, sum_, name):
@@ -409,7 +430,7 @@ class Handler(BaseHTTPRequestHandler):
                 while self.left:
                     block = self.take()
                     digest.update(block)
-                    f.write(block)
+                    f.write(swapped(block) if size <= SMALL and not f.tell() else block)
                 f.flush()
                 os.fsync(f.fileno())
             sum_ = digest.hexdigest()

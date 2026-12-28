@@ -10,7 +10,8 @@ Notes you can edit on the phone or the web, plus a safe copy of the phone's file
 
 ## Where things are
 
-- The volume has `log.jsonl`, an add-only list of changes, and `blobs/`, one file per content up to 1 MB. Neither is ever rewritten
+- The volume has `log.jsonl`, an add-only list of changes, and `blobs/`, one file per content up to 1 MB. Neither is ever rewritten.
+  A small SQLite file has its first letter in lower case there, as the shared server's backup would take it for a live database
 - Bigger contents go to `blobs/` in the folder for big files: `FILES_DIR`, or `files/` here without it. Back up both together
 - Uploads that aren't finished wait in `pieces/`, beside the `blobs/` they will go to. After 7 days without progress they are cleared
 - That folder has a marker file, `.homeos`. While it is missing, the drive counts as not connected: big files get a 503, nothing is

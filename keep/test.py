@@ -114,6 +114,59 @@ class Test(unittest.TestCase):
         self.stop(), self.start()
         self.assertEqual(files(), after)
 
+    def test_a_full_disk_never_spoils_the_log(self):
+        """A limit on file size stands in for the full disk: it too lets half a line through before it fails."""
+        self.stop()
+        subprocess.run([sys.executable, "-c", """
+import os, resource, server
+s, change = server.STORE, lambda name, base=None, new="a": server.STORE.change(name, base, new, 1, 0, "")
+change("one")
+before, most = os.path.getsize(server.LOG), resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+for spare in (0, 1, 40):
+    resource.setrlimit(resource.RLIMIT_FSIZE, (before + spare, most))
+    for what in (("two",), ("one", "a", None)):
+        try:
+            change(*what)
+        except OSError:
+            pass
+        else:
+            raise SystemExit("nothing failed")
+        assert os.path.getsize(server.LOG) == before and s.lines == 2 and list(s.files("")["files"]) == ["one"]
+resource.setrlimit(resource.RLIMIT_FSIZE, (most, most))
+change("two"), change("three")
+assert server.Store().history == s.history and s.lines == 4
+"""], cwd=HERE, env={**os.environ, "DATA": self.dir.name, "FILES": self.box.name, "PYTHONDONTWRITEBYTECODE": "1"}, check=True, timeout=20)
+        self.start()
+        self.assertEqual(sorted(files()["files"]), ["one", "three", "two"])
+
+    def test_the_backup_never_sees_a_database_in_the_volume(self):
+        """The shared server's backup rewrites every file there that starts like SQLite, and fails on a damaged one."""
+        start = b"SQLite format 3\0"
+        for i, data in enumerate((start + b"whole", start, start[:15], start + bytes(2**20 - 16))):
+            for ways in range(3):
+                data += b"%d" % ways if len(data) < 2**20 else b""
+                if ways == 0:
+                    self.assertEqual(put(f"a{i}", data)[0], 200)
+                elif ways == 1:
+                    self.assertTrue(piece(data, 0)[1]["done"])
+                else:   # cut inside the start and just after it, with a restart in between
+                    piece(data, 0, 7), piece(data, 7, 10)
+                    self.assertEqual(have(data)[1]["offset"], min(17, len(data)) if len(data) < 2**20 else len(data))
+                    self.stop(), self.start()
+                    self.assertTrue(have(data)[1]["done"] or piece(data, 17)[1]["done"])
+                self.assertEqual(call("GET", f"/blob/{sha(data)}")[1], data)
+                self.assertEqual(call("GET", f"/blob/{sha(data)}", headers={"Range": "bytes=0-3"}), (206, data[:4]))
+        piece(start + b"never finished", 0, 20)
+        other = b"sQLite format 3\0"
+        self.assertTrue(piece(other, 0)[1]["done"])
+        self.assertEqual(call("GET", f"/blob/{sha(other)}")[1], other)
+        volume = [p for p in Path(self.dir.name).rglob("*") if p.is_file()]
+        self.assertTrue(any(p.parent.name == "pieces" for p in volume))
+        self.assertEqual([p for p in volume if p.read_bytes().startswith(start)], [Path(self.dir.name, "blobs", sha(other)[:2], sha(other))])   # the one price, for a start nobody uses
+        big = start + BIG   # these go to the other folder, which is copied as it is
+        self.assertTrue(piece(big, 0)[1]["done"])
+        self.assertEqual(Path(self.box.name, "blobs", sha(big)[:2], sha(big)).read_bytes(), big)
+
     def test_damage_in_the_middle_stops_it(self):
         put("n", b"one")
         self.stop()
