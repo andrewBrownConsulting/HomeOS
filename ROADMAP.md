@@ -1,4 +1,35 @@
-# Roadmap: one system, phone + home
+# Roadmap
+
+## Now: HomeOS on its own server
+
+One small cloud server, a login in front, and big files on a Storage Box. Each app is a folder of its own with its own
+tests, uses proven software as its engine, and must fit on a 4 GB server beside the others.
+
+**Photos** (`photos/`): live
+
+- [x] Upload, view, delete and undo; iCloud import; login; nightly backups, tested by restoring
+- [x] Originals on the Storage Box, previews on the server
+- [ ] Bring in the whole iCloud library
+- [ ] A second copy away from the Storage Box, on a home server later. Until then, everything stays in iCloud too
+- [ ] New phone photos arrive by themselves (PhoneOS Gallery)
+
+**Next: three builds that can run at the same time**
+
+- [ ] **Shared server** (`server/`): one tunnel, login check, backup and setup script for every app, taken from `photos/server/`
+- [ ] **Music** (`music/`): the existing Home Music app, packaged for the server. Streams the library; its downloaders stay off
+- [ ] **Books and podcasts** (`shelf/`): Audiobookshelf as the hidden engine, with one simple page for reading and listening.
+      Starts from the old podcast subscriptions
+
+**After that**
+
+- [ ] A front page linking the apps
+- [ ] Files, then calendar and contacts
+- [ ] Measure memory with everything running, before adding more or paying for a bigger server
+
+An app is done when it opens only after login, survives a server restart, is in the nightly backup, and has been restored
+from that backup once.
+
+## Later: one system, phone + home
 
 Goal: HomeOS and PhoneOS become one repo organised by app. Each app has a phone half, a server half (if it needs one) and a contract between them. Deploying an app ships both halves.
 
@@ -11,7 +42,7 @@ os/             PhoneOS core: pad, statusbar, session, device profiles
 infra/          tunnel, landing page, deploy, backups
 ```
 
-## Phase 0 — Foundations
+### Phase 0 — Foundations
 
 - [x] Landing page (`landing/`): every app pair and its live status, at :3500 on ubuntu-server.
 - [ ] Publish the landing page as homeos.andrewb.site, behind Cloudflare Access.
@@ -19,7 +50,7 @@ infra/          tunnel, landing page, deploy, backups
 - [ ] `CONTRACT.md` template, and one deploy script per app (`apps/<name>/deploy.sh`) that ships both halves.
 - [ ] Decide how the repos merge: PhoneOS-v2 history into HomeOS (`git subtree`), and whether home-music, home-assistant and tv-ready stay submodules or become folders.
 
-## Phase 1 — Pilot: Videos ↔ mediaOS
+### Phase 1 — Pilot: Videos ↔ mediaOS
 
 Both halves exist and aren't linked, so this proves the layout.
 
@@ -28,7 +59,7 @@ Both halves exist and aren't linked, so this proves the layout.
 - [ ] Videos on the phone reads the daily mix from mediaOS's API; "Worth it?" answers go back to it.
 - [ ] Write the contract.
 
-## Phase 2 — Move the already-paired apps
+### Phase 2 — Move the already-paired apps
 
 Same layout, no new features. One at a time, each deployable on its own.
 
@@ -38,13 +69,13 @@ Same layout, no new features. One at a time, each deployable on its own.
 - [ ] Alfred ↔ alfred-brain + voice-tune + Ollama
 - [ ] Device-only apps (Clock, Settings, Wi-Fi, Sound, Headphones, Buttons, USB stick, Authenticator) → `apps/<name>/phone/` only
 
-## Phase 3 — Link the half-paired apps
+### Phase 3 — Link the half-paired apps
 
 - [ ] Home ↔ Home Assistant: phone app talks to HA's API through the contract, not the LAN.
 - [ ] Mail ↔ mail server: IMAP/SMTP through the one way in; Roundcube stays as the web view.
 - [ ] Texts + Contacts: move mautrix-whatsapp and its homeserver off the phone to ubuntu-server; the phone becomes a Matrix client.
 
-## Phase 4 — Fill the gaps
+### Phase 4 — Fill the gaps
 
 Each needs a server half picked (prefer an off-the-shelf package):
 
@@ -53,7 +84,7 @@ Each needs a server half picked (prefer an off-the-shelf package):
 - [ ] Notes, Files: sync server (check what sync.andrewb.site already is first)
 - [ ] Maps: last; self-hosted tiles and routing need a lot of disk
 
-## Constraints to keep in mind
+### Constraints to keep in mind
 
 - Storage: 1 TB Seagate USB drive at `/mnt/storage` (805 GB free) for bulk data (Immich library already there); the 238 GB NVMe (74 GB free) for system, databases and models. Put new media and app data on `/mnt/storage`.
 - The USB drive can drop off (it did on 4 Dec 22:21 and the mount was lost until remounted by hand). Since then `infra/storage/` remounts it and restarts Immich automatically, and the landing page shows its status.
