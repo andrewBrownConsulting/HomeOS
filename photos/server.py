@@ -19,7 +19,7 @@ BACKUP = "/status/last-backup"
 SPARE = 3 * 2**30  # a full disk would stop the database, so refuse uploads before that
 PARTS = "/state/parts"   # Cloudflare refuses requests over 100 MB, so the page sends big files in pieces
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-VIEWS = {"thumb": "thumbnail?size=thumbnail", "view": "thumbnail?size=preview", "video": "video/playback", "original": "original"}
+VIEWS = {"thumb": "thumbnail?size=thumbnail", "view": "thumbnail?size=preview", "full": "thumbnail?size=fullsize", "video": "video/playback", "original": "original"}
 CAN = ["asset.read", "asset.view", "asset.download", "asset.upload", "asset.delete"]
 KEY = ""
 
@@ -71,9 +71,17 @@ def piece(q):
     return f"{PARTS}/{q['parts'][0]}"
 
 
+def seconds(length):
+    """The engine gives milliseconds or h:mm:ss, depending on its version."""
+    if isinstance(length, str):
+        h, m, s = length.split(":")
+        length = (int(h) * 3600 + int(m) * 60 + float(s)) * 1000
+    return length / 1000 if length else None
+
+
 def photos(page):
     found = engine("POST", "/search/metadata", {"page": page, "size": 200, "order": "desc"})["assets"]
-    items = [{"id": a["id"], "name": a["originalFileName"], "at": a["localDateTime"], "video": a["type"] == "VIDEO"} for a in found["items"]]
+    items = [{"id": a["id"], "name": a["originalFileName"], "at": a["localDateTime"], "video": a["type"] == "VIDEO", "seconds": seconds(a.get("duration"))} for a in found["items"]]
     return {"items": items, "next": int(found["nextPage"]) if found.get("nextPage") else None, "backup": backup_age()}
 
 
@@ -216,7 +224,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return
         url = urlparse(self.path)
-        m = re.fullmatch(rf"/(thumb|view|video|original)/({UUID})", url.path)
+        m = re.fullmatch(rf"/(thumb|view|full|video|original)/({UUID})", url.path)
         if url.path == "/":
             self.reply(200, open("/index.html", "rb").read(), "text/html; charset=utf-8")
         elif url.path == "/icloud.js":

@@ -33,10 +33,12 @@ ok "the phone can ask what is stored" "$(have "[\"$S1\",\"$NEW\"]")" "{\"have\":
 ok "a bad question is refused" "$(code -X POST -H 'X-HomeOS: 1' -d '["../x"]' $U/api/have) $(code -X POST -H 'X-HomeOS: 1' -d '{"a":1}' $U/api/have)" "400 400"
 ok "original is byte for byte the same" "$(curl -s -m 20 $U/original/$A | shasum | cut -d' ' -f1)" "$(shasum < "$T/1.png" | cut -d' ' -f1)"
 for _ in $(seq 40); do [ "$(code $U/view/$A)" = 200 ] && break; sleep 1; done
-ok "thumbnail" "$(code $U/thumb/$A)" 200; ok "full view" "$(code $U/view/$A)" 200
+ok "thumbnail" "$(code $U/thumb/$A)" 200; ok "full view" "$(code $U/view/$A)" 200; ok "full size" "$(code $U/full/$A)" 200
 docker compose exec -T immich ffmpeg -loglevel error -f lavfi -i testsrc=duration=2:size=320x240 -pix_fmt yuv420p -f mp4 -movflags frag_keyframe+empty_moov - > "$T/v.mp4"
 V=$(put "$T/v.mp4" clip.mp4 1796119300000 | field id)
 ok "video plays from any point" "$(code -H 'Range: bytes=0-99' $U/video/$V)" 206
+for _ in $(seq 30); do L=$(curl -s -m 20 $U/api/photos | python3 -c 'import json,sys;print(next(a["seconds"] for a in json.load(sys.stdin)["items"] if a["video"]))'); [ "$L" != None ] && break; sleep 1; done
+ok "video length in seconds" "${L%.*}" 2
 curl -s -m 20 -X POST -H 'X-HomeOS: 1' $U/api/delete/$A >/dev/null; ok "delete" "$(count)" 2
 ok "a deleted photo still counts, so the phone won't send it again" "$(have "[\"$S1\"]" | grep -c "$A")" 1
 curl -s -m 20 -X POST -H 'X-HomeOS: 1' $U/api/restore/$A >/dev/null; ok "undo" "$(count)" 3
