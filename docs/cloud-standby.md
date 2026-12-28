@@ -62,3 +62,25 @@ Open check: confirm on first deploy that `x-homeos-origin: home` is returned wit
 ## Access gate (decision)
 
 The Worker password login was dropped before deploy. `os.andrewb.site` will be protected by **Cloudflare Access** (limited to Andy's email). `MODEL_MODE` stays "stub" until Access is verified and Andy approves real calls.
+
+## Real model switch (built, tested with a mock, OFF in production)
+
+- `MODEL_MODE="anthropic"` + secret `ANTHROPIC_API_KEY` calls the Messages API; `ANTHROPIC_BASE_URL` overrides the endpoint (used by tests).
+- Spend guard: `MAX_REAL_CALLS_PER_DAY` (default 50) caps real replies per 24 h, counted in D1; over the cap `/api/ask` returns 429.
+- Tests (`cloud/`): `bash test/real-mode.test.sh` (mock Anthropic server, no key, no network) and `bash test/failover.test.sh` (fake home origin, kill it, expect `x-homeos-origin: cloud`). Both pass.
+- Go-live checklist, in order: Access verified on `os.andrewb.site` (unauthenticated request redirects to the Access login) -> workers.dev disabled -> Anthropic console spend limit set -> Andy says yes -> set `MODEL_MODE`, redeploy -> one real call.
+
+## Closing the workers.dev bypass (written, not deployed)
+
+Access covers only `os.andrewb.site`. To stop `homeos-cloud.*.workers.dev` being a public, unguarded route to `/api/ask`: add the `CLOUD` service binding in `failover/wrangler.toml` (commented block there), set `workers_dev = false` and `preview_urls = false` in `wrangler.toml`, deploy the failover first, then the cloud Worker. The failover code already prefers the binding when present.
+
+## Data replication and lease plan (design, nothing built)
+
+Principle: one writer per dataset at any time; the cloud never silently diverges.
+
+1. **Cloud-native data** (chat history, uploaded images): D1/R2 are the only copy. Home does not write them. No sync needed.
+2. **Home-owned data** (apps added later, e.g. mediaOS): replicate one way, home -> cloud, by a small job on the home server (cron, every 5-15 min): export changed rows (by `updated_at`/id) to a D1 import, copy new files to R2. Cloud treats these tables as read-only.
+3. **Lease (who may write)**: a single D1 row `lease(holder, expires_at)`. Home renews it every minute through an authenticated call. If it lapses (home down 3+ min), cloud may accept writes for apps that allow it, tagged `origin=cloud`. While the lease is live, cloud writes are rejected.
+4. **Failback**: when home returns, it pulls cloud-origin rows (one-way cloud -> home, append-only tables first), applies them, then re-takes the lease. Conflicts: append-only data merges; edits to the same row use last-write-wins by `updated_at`, with the loser kept in a `conflicts` table.
+5. **Free-plan limits**: D1 5 GB / 100k writes a day, R2 10 GB; replicate only what a standby needs. Auth for the sync calls: a Cloudflare Access service token, kept out of the repo.
+6. **Build order**: read-only replication for one app first; lease only when an app needs cloud writes.

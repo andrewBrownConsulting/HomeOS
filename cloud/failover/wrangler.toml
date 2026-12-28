@@ -9,3 +9,8 @@ routes = [{ pattern = "os.andrewb.site", custom_domain = true }]
 HOME_ORIGIN = "https://homeos.andrewb.site"   # existing tunnel route -> 127.0.0.1:3500
 CLOUD_ORIGIN = "https://homeos-cloud.andrewbrownconsult.workers.dev"
 TIMEOUT_MS = "2000"
+
+# Private path to the cloud Worker (enable together with workers_dev = false in ../wrangler.toml; see docs).
+# [[services]]
+# binding = "CLOUD"
+# service = "homeos-cloud"
