@@ -1,6 +1,7 @@
 export interface Env {
   ASSETS: Fetcher; DB: D1Database; IMAGES: R2Bucket;
   ANTHROPIC_API_KEY?: string; ANTHROPIC_MODEL: string; MODEL_MODE?: string;
+  ANTHROPIC_BASE_URL?: string; MAX_REAL_CALLS_PER_DAY?: string;
 }
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
@@ -15,7 +16,7 @@ async function callModel(env: Env, messages: Msg[]): Promise<string> {
     return `[stub] I heard "${last}". This is a canned reply; ${messages.length} message(s) of context were in play.`;
   }
   if (!env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY not set");
-  const r = await fetch("https://api.anthropic.com/v1/messages", {
+  const r = await fetch(`${env.ANTHROPIC_BASE_URL ?? "https://api.anthropic.com"}/v1/messages`, {
     method: "POST",
     headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({ model: env.ANTHROPIC_MODEL, max_tokens: 512, messages }),
@@ -44,6 +45,13 @@ export default {
       const { results } = await env.DB.prepare(
         "SELECT role, content FROM messages ORDER BY id DESC LIMIT 10").all<{ role: string; content: string }>();
       const history = results.reverse().map(r => ({ role: r.role as "user" | "assistant", content: r.content }));
+      // Spend guard: real mode only, hard daily cap on assistant replies (D1 count, last 24h).
+      if ((env.MODEL_MODE ?? "stub") !== "stub") {
+        const cap = Number(env.MAX_REAL_CALLS_PER_DAY ?? 50);
+        const n = await env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM messages WHERE role='assistant' AND created_at > datetime('now','-1 day')").first<{ n: number }>();
+        if ((n?.n ?? 0) >= cap) return json({ error: "daily cap reached" }, 429);
+      }
       let text: string;
       try { text = await callModel(env, [...history, { role: "user", content: prompt }]); }
       catch (e) { return json({ error: String(e) }, 502); }

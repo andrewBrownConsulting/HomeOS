@@ -20,4 +20,5 @@ bucket_name = "homeos-images"
 [vars]
 MODEL_MODE = "stub"   # "anthropic" for the real API
 ANTHROPIC_MODEL = "claude-haiku-5-5"
+MAX_REAL_CALLS_PER_DAY = "50"   # hard cap on real replies per 24h
 # Secret ANTHROPIC_API_KEY: local in .dev.vars (gitignored); in cloud via `wrangler secret put`.
