@@ -10,16 +10,18 @@ import os
 import re
 import secrets
 import shutil
+import struct
 import socket
 import threading
 import time
 import urllib.error
 import urllib.request
 import zipfile
-import zlib
+from email.utils import mktime_tz, parsedate_tz
 from html.parser import HTMLParser
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from xml.etree import ElementTree
 from urllib.parse import parse_qs, urlencode, urlparse
 
 ENGINE, STATE = os.environ.get("ENGINE", "shelf-engine:80"), "/state/shelf.json"
@@ -370,14 +372,9 @@ def piece(q):
 def shelve(whole, name):
     """Checks an uploaded file really is an EPUB, and files it under its fingerprint so the same book is only kept once."""
     try:
-        with zipfile.ZipFile(whole) as z:
-            good = "META-INF/container.xml" in z.namelist() and sum(i.file_size for i in z.infolist()) < 2 * 2**30
-            card = next((i for i in z.infolist() if i.filename.endswith(".opf") and i.file_size < 2**22), None)
-            authors = re.findall(r"<dc:creator[^>]*>([^<]+)<", z.read(card).decode("utf-8", "replace")) if good and card else []
-    except (zipfile.BadZipFile, zlib.error, ValueError, RuntimeError, OSError):   # damaged, locked or not a zip at all
-        good = False
-    if not good:
-        raise Sorry(415, "That isn't an EPUB book")
+        authors = look_inside(whole)
+    except Exception:   # damaged, locked, too big or not a zip at all
+        raise Sorry(415, "That isn't an EPUB book we can open") from None
     with open(whole, "rb") as f:
         mark = hashlib.file_digest(f, "sha256").hexdigest()[:12]
     folder = next((d.path for d in os.scandir(f"{FILES}/books") if d.name.endswith(" " + mark)), None)
@@ -444,6 +441,35 @@ class Handler(BaseHTTPRequestHandler):
         if kind.split(";")[0] not in ("image/jpeg", "image/png", "image/webp"):
             raise ValueError("not a picture")
         self.reply(200, data, kind, keep="private, max-age=86400")
+
+def look_inside(whole):
+    """The authors an EPUB names, or an error if it isn't one we can take. A small file can unpack to an enormous one, and
+    both we and the engine read parts of it whole."""
+    with open(whole, "rb") as f:   # its list of contents, before Python reads all of that
+        f.seek(max(f.seek(0, 2) - 65577, 0))
+        tail = f.read()
+    at = tail.rfind(b"PK\5\6", 0, max(len(tail) - 18, 0))
+    entries, length = struct.unpack_from("<HI", tail, at + 10)
+    if at < 0 or entries > 20000 or length > 2**22 or tail[max(at - 20, 0):at].startswith(b"PK\6\7"):   # the last is a zip over 4 GB
+        raise ValueError("not a zip, or too much in it")
+    with zipfile.ZipFile(whole) as z:
+        inside = [i.filename for i in z.infolist()]
+        if sum(i.file_size for i in z.infolist()) > 2**30 or any(i.file_size > 2**25 for i in z.infolist() if re.search(r"\.(x?html?|css|xml|ncx|svg)$", i.filename, re.I)):
+            raise ValueError("too big")
+
+        def small(name, most):
+            i = z.getinfo(name)
+            i.file_size = most + 1   # it may lie about its size, so go by what comes out
+            data = z.read(i)
+            if len(data) > most or inside.count(name) > 1:
+                raise ValueError("too big, or there twice")
+            return data
+        cards = {e.get("full-path") for e in ElementTree.fromstring(small("META-INF/container.xml", 2**16)).iter() if e.tag.endswith("rootfile")}
+        if not 0 < len(cards) < 10:
+            raise ValueError("no book in it")
+        text = "".join(small(c, 2**21).decode("utf-8", "replace") for c in sorted(cards))
+        return re.findall(r"<dc:creator[^<>]{0,500}>([^<]{1,500})<", text)
+
 
     def cover(self, item):
         with urllib.request.urlopen(f"http://{ENGINE}/api/items/{item}/cover?width=400&format=jpeg", timeout=60) as r:
