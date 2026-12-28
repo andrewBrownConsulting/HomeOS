@@ -11,11 +11,14 @@ export default {
       u.protocol = o.protocol; u.host = o.host; // Host header follows the URL, so the tunnel route matches
       return fetch(new Request(u, { method: req.method, headers: req.headers, body, signal }));
     };
-    const forceCloud = new URL(req.url).searchParams.get("force") === "cloud"; // test hook: simulates home down
+    const { pathname, searchParams } = new URL(req.url);
+    // Paths the home landing page does not own are served by the cloud Worker directly.
+    const cloudOwned = pathname === "/demo" || pathname === "/demo.html" || pathname.startsWith("/api/");
+    const forceCloud = cloudOwned || searchParams.get("force") === "cloud"; // force=cloud simulates home down
     try {
       if (forceCloud) throw new Error("forced");
       const res = await send(env.HOME_ORIGIN, AbortSignal.timeout(Number(env.TIMEOUT_MS ?? 2000)));
-      if (res.status < 500) { const r = new Response(res.body, res); r.headers.set("x-homeos-origin", "home"); return r; }
+      if (res.status < 500 && res.status !== 404) { const r = new Response(res.body, res); r.headers.set("x-homeos-origin", "home"); return r; }
     } catch { /* home unreachable: fall through */ }
     const res = await send(env.CLOUD_ORIGIN);
     const r = new Response(res.body, res); r.headers.set("x-homeos-origin", "cloud"); return r;
