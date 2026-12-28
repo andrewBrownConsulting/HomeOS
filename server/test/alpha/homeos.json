@@ -1,0 +1,1 @@
+{"name": "alpha", "service": "web", "port": 8000, "health": "/api/health", "database": null, "volumes": ["state"], "files": "alpha", "exclude": ["cache/*", "!cache/.keep"]}

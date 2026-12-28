@@ -1,0 +1,15 @@
+# Stand-in app: a Postgres database, a volume and files. It has the same service name and port as alpha, on purpose.
+services:
+  web:
+    stop_grace_period: 1s
+    image: python:3.13-alpine
+    command: python -u /app.py
+    ports: ["8000:8000"]
+    environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}" }
+    volumes: ["./app.py:/app.py:ro", "beta-state:/state", "${FILES_DIR:-./files}:/files"]
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment: { POSTGRES_DB: beta, POSTGRES_PASSWORD: internal }
+    volumes: ["db:/var/lib/postgresql/data"]
+volumes: { beta-state: , db: }

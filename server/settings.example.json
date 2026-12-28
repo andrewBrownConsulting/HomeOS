@@ -1,0 +1,9 @@
+{
+  "tunnel": "TUNNEL_ID",
+  "team": "TEAM_NAME",
+  "box": "BOX_USER@BOX_USER.your-storagebox.de",
+  "apps": {
+    "shelf": { "host": "SHELF_HOSTNAME", "access_tag": "ACCESS_APP_AUD", "memory": "700M" },
+    "music": { "host": "MUSIC_HOSTNAME", "access_tag": "ACCESS_APP_AUD", "memory": "700M", "folder": "../home-music" }
+  }
+}
