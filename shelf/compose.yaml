@@ -14,13 +14,14 @@ services:
       - &files
         # Books and episodes. On the server FILES_DIR is a network drive. It must be mounted before the first start: a
         # marker file is left on it, and nothing is written while that marker is missing. "rslave" lets us see the drive
-        # if it is mounted later; if it dies under us, both services restart to pick up the new one.
+        # if it is mounted later. If it dies under us we stay up and say so, because Docker gives up for good on a container
+        # whose drive isn't back when it restarts. Restart both once it's back; the shared server ("homeos mounts") does that.
         # If Docker refuses "rslave" on a laptop, set FILES_MOUNT=rprivate.
         type: bind
         source: "${FILES_DIR:-./files}"
         target: /files
         bind: { propagation: "${FILES_MOUNT:-rslave}", create_host_path: true }
-    mem_limit: 192m
+    mem_limit: 256m   # a feed near our size limit needs most of this for a moment
 
   # No published port, and a network shared with nothing but our own app. It upgrades its database, never downgrades.
   shelf-engine:
@@ -31,11 +32,6 @@ services:
       METADATA_PATH: /data/metadata
       TZ: Europe/London
       NODE_OPTIONS: --max-old-space-size=520   # by itself it would use only half its limit, and stop on a very long feed
-    # The engine's own command, and beside it a watch that ends the container if the drive has died (Docker starts it again)
-    command:
-      - sh
-      - -c
-      - (while sleep 15; do ls /files 2>&1 | grep -q "not connected" && sleep 20 && kill 1; done) & exec node dist-server/index.js
     networks: [shelf-engine]
     volumes: ["shelf-engine:/data", *files]
     ulimits: { fsize: 2147483648 }   # no single file over 2 GB, whatever a feed sends

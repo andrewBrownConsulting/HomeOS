@@ -1,6 +1,5 @@
 """HomeOS Shelf: books and podcasts. Audiobookshelf keeps the library and fetches the feeds behind it."""
 import base64
-import errno
 import hashlib
 import html
 import ipaddress
@@ -10,8 +9,8 @@ import os
 import re
 import secrets
 import shutil
-import struct
 import socket
+import struct
 import threading
 import time
 import urllib.error
@@ -21,8 +20,8 @@ from email.utils import mktime_tz, parsedate_tz
 from html.parser import HTMLParser
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from xml.etree import ElementTree
 from urllib.parse import parse_qs, urlencode, urlparse
+from xml.etree import ElementTree
 
 ENGINE, STATE = os.environ.get("ENGINE", "shelf-engine:80"), "/state/shelf.json"
 PUBLIC = os.environ.get("PUBLIC_HOST")  # set only on the server, where the tunnel refuses anyone without a Cloudflare login
@@ -31,7 +30,7 @@ SEARCH = os.environ.get("SEARCH", "https://itunes.apple.com/search")
 TEST_FEEDS = os.environ.get("TEST_FEEDS")       # test.sh only: the one private host feeds may come from
 EVERY = float(os.environ.get("CHECK_EVERY", 3600))   # seconds between looks for new episodes
 FILES, MARK = "/files", "/files/.homeos-shelf"  # the mark tells the real drive from the empty folder left when it drops off
-SPARE = 3 * 2**30        # a full disk would stop the database, so stop taking files in before that
+SPARE = int(os.environ.get("SPARE", 3 * 2**30))   # a full disk would stop the database, so stop taking files in before that
 PARTS = "/state/parts"   # Cloudflare refuses requests over 100 MB, so the page sends big files in pieces
 BIN_DAYS = {"books": 30, "podcasts": 1}         # how long a deleted book or unfollowed show can come back
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -40,7 +39,8 @@ SOUND = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".m4b": "audio/mp4", ".mp4":
          ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac", ".wav": "audio/wav"}
 S = {}                      # what we remember: the engine's password and key, the bin, the settings
 LOCK = threading.RLock()    # guards S, and keeps "is it part-played?" and "delete it" together
-WAKE, SCAN, DUE, TRIES = threading.Event(), threading.Event(), set(), {}
+WAKE, SCAN, SCANNING, DUE, TRIES = threading.Event(), threading.Event(), threading.Event(), set(), {}
+FEED, ONE_FEED = 20 * 2**20, threading.Lock()   # reading a feed takes ten times its size in memory, so a limit, and one at a time
 
 
 class Sorry(Exception):
@@ -49,11 +49,14 @@ class Sorry(Exception):
         self.code, self.why = code, why
 
 
-def engine(method, path, body=None):
+def engine(method, path, body=None, most=None):
     head = {"Content-Type": "application/json"} | ({"Authorization": "Bearer " + S["key"]} if "key" in S else {})
     data = None if body is None else json.dumps(body).encode()
     with urllib.request.urlopen(urllib.request.Request(f"http://{ENGINE}{path}", data, head, method=method), timeout=120) as r:
-        raw = r.read()
+        raw = r.read(most and most + 1)
+        if most and len(raw) > most:
+            raise Sorry(422, "That podcast's feed is too big")
+        raw = raw.decode()   # in place of the bytes, as a big feed hardly fits in memory twice
         return json.loads(raw) if "json" in r.headers.get("Content-Type", "") else None
 
 
@@ -77,6 +80,8 @@ def connect():
     os.umask(0o077)
     if os.path.exists(STATE):
         S.update(json.load(open(STATE)))
+        if S.get("trying"):   # we stopped while adding this one, perhaps because of it, so it isn't tried again by itself
+            couldnt_add(S["trying"])
     else:
         S.update({"password": secrets.token_urlsafe(24), "keep": 5, "bin": {}, "waiting": [], "failed": [], "authors": {}})
         save()
@@ -104,14 +109,6 @@ def drive():
     return os.path.exists(MARK)
 
 
-def drive_died():
-    """True when the drive's own connection is gone for good. A running container never sees its replacement."""
-    try:
-        os.stat(FILES)
-    except OSError as e:
-        return e.errno == errno.ENOTCONN
-
-
 def need_drive():
     if not drive():
         raise Sorry(503, "The file drive isn't connected")
@@ -127,8 +124,30 @@ def progress():
 
 
 def downloading():
-    q = engine("GET", f"/api/libraries/{S['podcasts']}/episode-downloads")
-    return {d["libraryItemId"] for d in q["queue"] + [q.get("currentDownload")] if d}
+    """Shows with episodes on their way. The engine's queue leaves out the one it is fetching now: that is a task."""
+    queue = engine("GET", f"/api/libraries/{S['podcasts']}/episode-downloads")["queue"]
+    now = [t["data"] for t in engine("GET", "/api/tasks")["tasks"] if t["action"] == "download-podcast-episode" and not t["isFinished"]]
+    return {d["libraryItemId"] for d in queue + now}
+
+
+def keep_place(item, episode, new, when, first):
+    """Saves a place in the engine, with the time it was reached. The engine ignores the time on a first save, so that goes twice."""
+    for _ in range(2 if first else 1):
+        engine("PATCH", f"/api/me/progress/{item}" + (f"/{episode}" if episode else ""), new | {"lastUpdate": when})
+
+
+def dated(episodes):
+    """Gives every episode in a feed a date to sort by. The engine leaves out any it can't read, such as one in "BST"."""
+    for e in episodes:
+        try:
+            e["publishedAt"] = e.get("publishedAt") or mktime_tz(parsedate_tz(e.get("pubDate"))) * 1000
+        except (TypeError, ValueError, OverflowError):
+            e["publishedAt"] = None
+    for way in (episodes, episodes[::-1]):   # still none: the same as the one beside it
+        last = None
+        for e in way:
+            last = e["publishedAt"] = e["publishedAt"] or last
+    return episodes
 
 
 def newest(episodes):
@@ -140,18 +159,25 @@ def plain(text, most=600):
 
 
 def shelf():
-    seen, coming, books, shows = progress(), downloading() | DUE, [], []
+    seen, coming, books, shows, deleted = progress(), downloading() | DUE, [], [], []
+
+    def binned(i, kind, title):
+        when = S["bin"].get(i["id"])
+        if when:
+            deleted.append({"id": i["id"], "kind": kind, "title": title, "until": int((when + BIN_DAYS[kind] * 86400) * 1000)})
+        return when
     for i in items("books"):
-        if i["id"] in S["bin"] or not i["media"].get("ebookFile"):
-            continue
         m, p = i["media"]["metadata"], seen.get((i["id"], None), {})
-        books.append({"id": i["id"], "title": re.sub(r" [0-9a-f]{12}$", "", m.get("title") or "Untitled"), "author": m.get("authorName") or S["authors"].get(i["path"][-12:], ""),
+        title = re.sub(r" [0-9a-f]{12}$", "", m.get("title") or "Untitled")
+        if binned(i, "books", title) or not i["media"].get("ebookFile"):
+            continue
+        books.append({"id": i["id"], "title": title, "author": m.get("authorName") or S["authors"].get(i["path"][-12:], ""),
                       "cover": bool(i["media"].get("coverPath")), "place": p.get("ebookLocation"), "done": p.get("ebookProgress") or 0,
                       "used": p.get("lastUpdate") or i["addedAt"]})
     for i in items("podcasts"):
-        if i["id"] in S["bin"]:
-            continue
         m, episodes = i["media"]["metadata"], []
+        if binned(i, "podcasts", m.get("title") or "Untitled"):
+            continue
         for e in newest(i["media"]["episodes"]):
             p = seen.get((i["id"], e["id"]), {})
             episodes.append({"id": e["id"], "title": e.get("title") or "Untitled", "when": e.get("publishedAt"), "about": plain(e.get("description")),
@@ -159,7 +185,8 @@ def shelf():
         shows.append({"id": i["id"], "title": m.get("title") or "Untitled", "author": m.get("author") or "", "cover": bool(i["media"].get("coverPath")),
                       "coming": i["id"] in coming, "episodes": episodes})
     return {"books": sorted(books, key=lambda b: -b["used"]), "shows": sorted(shows, key=lambda s: s["title"].lower()), "keep": S["keep"],
-            "adding": SCAN.is_set(), "waiting": len(S["waiting"]), "failed": S["failed"], "drive": drive()}
+            "deleted": sorted(deleted, key=lambda d: -d["until"]), "adding": SCAN.is_set() or SCANNING.is_set(),
+            "waiting": len(S["waiting"]) + bool(S.get("trying")), "failed": S["failed"], "drive": drive()}
 
 
 def safe(address):
@@ -180,7 +207,8 @@ def read_feed(address):
     if not safe(address):
         raise Sorry(400, "That address can't be used")
     try:
-        return engine("POST", "/api/podcasts/feed", {"rssFeed": address})["podcast"]
+        with ONE_FEED:
+            return engine("POST", "/api/podcasts/feed", {"rssFeed": address}, FEED)["podcast"]
     except urllib.error.HTTPError:
         raise Sorry(422, "No podcast found at that address") from None
 
@@ -234,13 +262,53 @@ def follow(address):
     WAKE.set()
 
 
-def fill(show):
-    """Asks the engine for any of the newest episodes we don't have. True if it asked."""
-    have = {x for e in show["media"]["episodes"] for x in (e.get("guid"), (e.get("enclosure") or {}).get("url"), (e.get("title"), e.get("publishedAt"))) if x}
+def couldnt_add(address, why="couldn't be read"):
+    S["failed"].append(f"{re.sub('^https?://', '', address)[:60]}: {why}")
+    S["trying"] = None
+
+
+def names(episode):
+    """What tells an episode from others, in a feed or in the engine."""
+    return {x for x in (episode.get("guid"), (episode.get("enclosure") or {}).get("url"), (episode.get("title"), episode.get("publishedAt"))) if x}
+
+
+def lost(show):
+    """Episodes the engine lists but whose file has gone, as after a restore: backups leave episodes out."""
+    gone = []
+    for e in show["media"]["episodes"]:
+        try:
+            os.stat(e["audioFile"]["metadata"]["path"])
+        except FileNotFoundError:
+            if e["addedAt"] < (time.time() - 10) * 1000:   # a shared drive may take a moment to show a new file
+                gone.append(e)
+    return gone if drive() else []
+
+
+def mend(show):
+    """A lost episode that has been downloaded again is a new one to the engine, often under the same file name. Give it the
+    old one's place, and drop the old one."""
+    gone, path = lost(show), lambda e: e["audioFile"]["metadata"]["path"]
+    for old in list(show["media"]["episodes"]):
+        new = next((e for e in show["media"]["episodes"] if e["addedAt"] > old["addedAt"] and names(e) & names(old) and (old in gone or path(e) == path(old))), None)
+        if not new:
+            continue
+        with LOCK:
+            seen = progress()
+            p = seen.get((show["id"], old["id"]))
+            if p and (show["id"], new["id"]) not in seen:
+                keep_place(show["id"], new["id"], {k: p[k] for k in ("currentTime", "duration", "progress", "isFinished")}, p["lastUpdate"], True)
+            engine("DELETE", f"/api/podcasts/{show['id']}/episode/{old['id']}")
+        show["media"]["episodes"].remove(old)
+
+
+def fill(show, wanted):
+    """Asks the engine for any of these episodes we don't have. True if it asked."""
+    gone = lost(show)
+    have = {x for e in show["media"]["episodes"] if e not in gone for x in names(e)}
     want = []
-    for e in newest(read_feed(show["media"]["metadata"]["feedUrl"])["episodes"])[:S["keep"]]:
+    for e in wanted:
         link = e["enclosure"]["url"]
-        if have & {x for x in (e.get("guid"), link, (e.get("title"), e.get("publishedAt"))) if x}:
+        if have & names(e):
             continue
         tried = (time.strftime("%j"), show["id"], e.get("guid") or link)
         TRIES[tried] = TRIES.get(tried, 0) + 1   # three goes a day; the second over https, as the engine can't follow http to https
@@ -260,12 +328,16 @@ def fill(show):
     return bool(want)
 
 
-def clear(show):
+def part_played(p):
+    return bool(p.get("currentTime")) and not p.get("isFinished")
+
+
+def clear(show, latest):
     """Removes all but the newest few episodes, never one that is part-played, and any broken download left behind."""
-    for e in newest(show["media"]["episodes"])[S["keep"]:]:
+    current = {x for e in latest for x in names(e)}   # these come first, whatever their dates say, or they'd only be fetched again
+    for e in sorted(show["media"]["episodes"], key=lambda e: (bool(names(e) & current), e.get("publishedAt") or 0), reverse=True)[S["keep"]:]:
         with LOCK:
-            p = progress().get((show["id"], e["id"]), {})
-            if not p.get("currentTime") or p.get("isFinished"):
+            if not part_played(progress().get((show["id"], e["id"]), {})):
                 engine("DELETE", f"/api/podcasts/{show['id']}/episode/{e['id']}?hard=1")
     known = {os.path.basename(e["audioFile"]["metadata"]["path"]) for e in show["media"]["episodes"]}
     for f in os.scandir(show["path"]) if os.path.isdir(show["path"]) else ():
@@ -281,24 +353,33 @@ def look_after(item):
     DUE.discard(item)   # first, so a feed that brings the engine down gets one try an hour, not one after another
     if not show:
         return
+    mend(show)
+    latest = []
     try:
-        if fill(show):
+        feed = newest(dated(read_feed(show["media"]["metadata"]["feedUrl"])["episodes"]))
+        latest, seen = feed[:S["keep"]], progress()
+        halfway = {x for e in lost(show) if part_played(seen.get((item, e["id"]), {})) for x in names(e)}
+        if fill(show, latest + [e for e in feed[S["keep"]:] if names(e) & halfway]):
             return DUE.add(item)   # come back when those have arrived
     except Exception as e:
         print("feed:", show["media"]["metadata"].get("title"), getattr(e, "why", repr(e)), flush=True)
-    clear(show)
+    clear(show, latest)
 
 
 def scan():
     """A full look through the books. The engine's quicker "one new file" look goes by inode numbers, which a network
     drive hands out afresh each time it connects, so it could take a new book for an old one."""
+    SCANNING.set()   # before SCAN is cleared, so the page never sees a moment with neither
     SCAN.clear()
-    before = engine("GET", f"/api/libraries/{S['books']}").get("lastScan")
-    engine("POST", f"/api/libraries/{S['books']}/scan")
-    for _ in range(600):
-        if engine("GET", f"/api/libraries/{S['books']}").get("lastScan") != before:
-            break
-        time.sleep(0.5)
+    try:
+        before = engine("GET", f"/api/libraries/{S['books']}").get("lastScan")
+        engine("POST", f"/api/libraries/{S['books']}/scan")
+        for _ in range(600):
+            if engine("GET", f"/api/libraries/{S['books']}").get("lastScan") != before:
+                break
+            time.sleep(0.5)
+    finally:
+        SCANNING.clear()
 
 
 def empty_bin():
@@ -313,28 +394,25 @@ def empty_bin():
 
 def tend():
     """Everything that happens by itself, one job at a time."""
-    look = 0
     while True:
         try:
-            if drive_died():
-                print("The file drive died. Restarting to pick up the new one", flush=True)
-                time.sleep(20)   # the server puts it back within seconds, and must have, or we couldn't start again
-                os._exit(1)
             engine("GET", "/healthcheck")   # so that any failure after this is the feed's own doing
             if drive():
                 if SCAN.is_set():
                     scan()
                 elif S["waiting"]:
-                    address = S["waiting"][0]
+                    with LOCK:   # noted before it's tried, so one that brings us down isn't tried again on every start
+                        address = S["trying"] = S["waiting"].pop(0)
+                        save()
                     try:
                         follow(address)
+                        S["trying"] = None
                     except Exception as e:
-                        S["failed"].append(f"{re.sub('^https?://', '', address)[:60]}: {getattr(e, 'why', "couldn't be read")}")
-                    with LOCK:
-                        S["waiting"].remove(address)
-                        save()
-                elif time.time() >= look:
-                    look = time.time() + EVERY
+                        couldnt_add(address, getattr(e, "why", "couldn't be read"))
+                    save()
+                elif not time.time() < S.get("look", 0) <= time.time() + EVERY:   # kept in /state for the same reason
+                    S["look"] = time.time() + EVERY
+                    save()
                     empty_bin()
                     DUE.update(s["id"] for s in items("podcasts") if s["id"] not in S["bin"])
                 for item in list(DUE):
@@ -367,6 +445,35 @@ def piece(q):
     if not re.fullmatch(UUID, q["parts"][0]):
         raise ValueError("bad upload id")
     return f"{PARTS}/{q['parts'][0]}"
+
+
+def look_inside(whole):
+    """The authors an EPUB names, or an error if it isn't one we can take. A small file can unpack to an enormous one, and
+    both we and the engine read parts of it whole."""
+    with open(whole, "rb") as f:   # its list of contents, before Python reads all of that
+        f.seek(max(f.seek(0, 2) - 65577, 0))
+        tail = f.read()
+    at = tail.rfind(b"PK\5\6", 0, max(len(tail) - 18, 0))
+    entries, length = struct.unpack_from("<HI", tail, at + 10)
+    if at < 0 or entries > 20000 or length > 2**22 or tail[max(at - 20, 0):at].startswith(b"PK\6\7"):   # the last is a zip over 4 GB
+        raise ValueError("not a zip, or too much in it")
+    with zipfile.ZipFile(whole) as z:
+        inside = [i.filename for i in z.infolist()]
+        if sum(i.file_size for i in z.infolist()) > 2**30 or any(i.file_size > 2**25 for i in z.infolist() if re.search(r"\.(x?html?|css|xml|ncx|svg)$", i.filename, re.I)):
+            raise ValueError("too big")
+
+        def small(name, most):
+            i = z.getinfo(name)
+            i.file_size = most + 1   # it may lie about its size, so go by what comes out
+            data = z.read(i)
+            if len(data) > most or inside.count(name) > 1:
+                raise ValueError("too big, or there twice")
+            return data
+        cards = {e.get("full-path") for e in ElementTree.fromstring(small("META-INF/container.xml", 2**16)).iter() if e.tag.endswith("rootfile")}
+        if not 0 < len(cards) < 10:
+            raise ValueError("no book in it")
+        text = "".join(small(c, 2**21).decode("utf-8", "replace") for c in sorted(cards))
+        return re.findall(r"<dc:creator[^<>]{0,500}>([^<]{1,500})<", text)
 
 
 def shelve(whole, name):
@@ -441,35 +548,6 @@ class Handler(BaseHTTPRequestHandler):
         if kind.split(";")[0] not in ("image/jpeg", "image/png", "image/webp"):
             raise ValueError("not a picture")
         self.reply(200, data, kind, keep="private, max-age=86400")
-
-def look_inside(whole):
-    """The authors an EPUB names, or an error if it isn't one we can take. A small file can unpack to an enormous one, and
-    both we and the engine read parts of it whole."""
-    with open(whole, "rb") as f:   # its list of contents, before Python reads all of that
-        f.seek(max(f.seek(0, 2) - 65577, 0))
-        tail = f.read()
-    at = tail.rfind(b"PK\5\6", 0, max(len(tail) - 18, 0))
-    entries, length = struct.unpack_from("<HI", tail, at + 10)
-    if at < 0 or entries > 20000 or length > 2**22 or tail[max(at - 20, 0):at].startswith(b"PK\6\7"):   # the last is a zip over 4 GB
-        raise ValueError("not a zip, or too much in it")
-    with zipfile.ZipFile(whole) as z:
-        inside = [i.filename for i in z.infolist()]
-        if sum(i.file_size for i in z.infolist()) > 2**30 or any(i.file_size > 2**25 for i in z.infolist() if re.search(r"\.(x?html?|css|xml|ncx|svg)$", i.filename, re.I)):
-            raise ValueError("too big")
-
-        def small(name, most):
-            i = z.getinfo(name)
-            i.file_size = most + 1   # it may lie about its size, so go by what comes out
-            data = z.read(i)
-            if len(data) > most or inside.count(name) > 1:
-                raise ValueError("too big, or there twice")
-            return data
-        cards = {e.get("full-path") for e in ElementTree.fromstring(small("META-INF/container.xml", 2**16)).iter() if e.tag.endswith("rootfile")}
-        if not 0 < len(cards) < 10:
-            raise ValueError("no book in it")
-        text = "".join(small(c, 2**21).decode("utf-8", "replace") for c in sorted(cards))
-        return re.findall(r"<dc:creator[^<>]{0,500}>([^<]{1,500})<", text)
-
 
     def cover(self, item):
         with urllib.request.urlopen(f"http://{ENGINE}/api/items/{item}/cover?width=400&format=jpeg", timeout=60) as r:
