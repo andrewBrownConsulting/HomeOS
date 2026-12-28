@@ -58,3 +58,7 @@ Open check: confirm on first deploy that `x-homeos-origin: home` is returned wit
 - D1 `homeos`, R2 `homeos-images`, Worker `homeos-cloud` (https://homeos-cloud.andrewbrownconsult.workers.dev), `MODEL_MODE="stub"`.
 - Failover Worker `homeos-failover` on https://os.andrewb.site. Header `x-homeos-origin` shows `home` or `cloud`; `?force=cloud` simulates home down. Verified both.
 - Real Anthropic calls stay off until Andy says so (set `MODEL_MODE = "anthropic"`, redeploy).
+
+## Access gate (decision)
+
+The Worker password login was dropped before deploy. `os.andrewb.site` will be protected by **Cloudflare Access** (limited to Andy's email). `MODEL_MODE` stays "stub" until Access is verified and Andy approves real calls.
