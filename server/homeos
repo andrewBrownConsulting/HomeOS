@@ -93,7 +93,7 @@ def app_folder(name, private):
 
 def read_app(name, private):
     need(matches(NAME, name), f"{name}: an app's name is small letters, digits and dashes")
-    need(name != "server", "server: an app can't have this name, because the tunnel uses it")
+    need(name not in ("server", "backup"), f"{name}: an app can't have this name, because the server uses it")
     need(isinstance(private, dict), f"{name}: its settings must be an object")
     extra = set(private) - {"host", "access_tag", "memory", "folder", "box"}
     need(not extra, f"{name}: unknown settings: {', '.join(sorted(extra))}")
@@ -141,16 +141,24 @@ def settings():
     return s
 
 
-def backup_folder():
-    """Where the backups go, or None when none are set up."""
-    path = PRIVATE + "/backup.env"
-    if not os.path.exists(path) or not os.path.getsize(path):
-        return None
+def env_file(name):
+    """The settings in private/NAME.env, if there is one."""
+    path = f"{PRIVATE}/{name}.env"
+    if not os.path.exists(path):
+        return {}
     with open(path) as f:
         env = dict(line.strip().split("=", 1) for line in f if "=" in line and not line.startswith("#"))
+    need(not any(v[:1] in "'\"" for v in env.values() if v), f"{name}.env: write the values without quotes, which would become part of them")
+    return env
+
+
+def backup_folder():
+    """Where the backups go, or None when none are set up."""
+    env = env_file("backup")
+    if not env:
+        return None
     need(len(env.get("RESTIC_PASSWORD", "")) >= 20, "backup.env needs a RESTIC_PASSWORD of 20+ characters")
     need(env.get("RESTIC_REPOSITORY"), "backup.env needs a RESTIC_REPOSITORY")
-    need(not any(v[:1] in "'\"" for v in env.values() if v), "backup.env: write the values without quotes, which would become part of them")
     return env["RESTIC_REPOSITORY"].rsplit(":", 1)[-1].strip("/")
 
 
@@ -208,7 +216,7 @@ def guard(app, c):
 def build(app):
     """The app's own compose file as it runs here: no ports, its hostname, its files, its memory limit, and the tunnel's network."""
     name = app["name"]
-    env = {**os.environ, "PUBLIC_HOST": app["host"], **({"FILES_DIR": app["root"]} if app["files"] else {})}
+    env = {**os.environ, **env_file(name), "PUBLIC_HOST": app["host"], **({"FILES_DIR": app["root"]} if app["files"] else {})}
     c = json.loads(run("docker", "compose", "-p", app["project"], "-f", app["folder"] + "/compose.yaml", "config", "--format", "json",
                        stdout=subprocess.PIPE, env=env).stdout)
     need(app["service"] in c["services"], f"{name}: compose.yaml has no service {app['service']}")
@@ -295,7 +303,9 @@ def bind(app):
     need(not os.listdir(at), f"{app['name']}: {at} already holds files: move them to the Storage Box first")
     run("chattr", "+i", at)
     need(os.path.isdir(theirs) or not app["existing"], f"{app['name']}: the Storage Box has no folder {app['on_box']}")
-    os.makedirs(theirs, exist_ok=True)
+    if not os.path.isdir(theirs):
+        os.makedirs(theirs)
+        os.chmod(theirs, 0o755)   # an app that isn't root may read its files
     run("mount", "--bind", theirs, at)
 
 
