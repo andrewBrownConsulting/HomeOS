@@ -1,4 +1,5 @@
-"""HomeOS Keep: notes and small files from the phone, with every old version kept. Nothing is ever overwritten."""
+"""HomeOS Keep: notes and files from the phone, with every old version kept. Nothing is ever overwritten."""
+import errno
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import shutil
 import tempfile
 import threading
 import time
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -15,18 +17,30 @@ DATA = os.environ.get("DATA", "/data")
 PUBLIC = os.environ.get("PUBLIC_HOST")   # set only on the server, where the tunnel refuses anyone without a Cloudflare login
 HOSTS = (PUBLIC,) if PUBLIC else ("localhost", "127.0.0.1")
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
-LOG, BLOBS = f"{DATA}/log.jsonl", f"{DATA}/blobs"
-BIGGEST, SPARE = 50 * 2**20, 2**30
+LOG = f"{DATA}/log.jsonl"
+FILES = os.environ.get("FILES", "/files")   # contents over SMALL. On the server this is a network drive, which can drop off
+MARK = f"{FILES}/.homeos"   # tells the real folder from the empty one left when the drive isn't there
+SMALL, PIECE, BODY, BIGGEST = 2**20, 20 * 2**20, 50 * 2**20, 10 * 2**30   # Cloudflare refuses over 100 MB, so big files come in pieces
+SPARE = int(os.environ.get("SPARE", 2**30))
+KEEP_PIECES = 7 * 86400
 
 
 class Clash(Exception):
     """The file changed since the sender last saw it."""
 
 
+class Refused(Exception):
+    """A status code, and why."""
+
+
+class Cut(Exception):
+    """The sender went away half-way."""
+
+
 class Store:
     """An add-only list of changes plus one file per content, so a backup taken at any moment is good."""
     def __init__(self):
-        os.makedirs(BLOBS, exist_ok=True)
+        os.makedirs(f"{DATA}/pieces", exist_ok=True)
         self.lock, self.history, self.lines = threading.Lock(), {}, 0
         good = 0
         if os.path.exists(LOG):
@@ -85,10 +99,150 @@ class Store:
             return [{k: e[k] for k in ("sum", "size", "at", "by", "saved")} for e in reversed(self.history.get(path, []))]
 
 
-def blob(sum_):
+def drive():
+    try:
+        os.stat(MARK)
+    except OSError:
+        raise Refused(503, "The folder for big files isn't connected") from None
+
+
+def home(size):
+    """Where contents of this size go, and their pieces until they are whole."""
+    if size <= SMALL:
+        return DATA
+    drive()
+    os.makedirs(f"{FILES}/pieces", exist_ok=True)
+    return FILES
+
+
+def length(file):
+    """Its size, or None if it isn't there. A missing drive is never taken for a missing file."""
+    try:
+        return os.stat(file).st_size
+    except FileNotFoundError:
+        if file.startswith(FILES + "/"):
+            drive()
+        return None
+
+
+def blob(home, sum_):
+    return f"{home}/blobs/{sum_[:2]}/{sum_}"
+
+
+def stored(sum_, size=None):
+    """The file with this content, or None. The volume may have big ones too, from before there was a folder for them."""
+    for where in (DATA, FILES):
+        if where == FILES:
+            if size is not None and size <= SMALL:
+                break
+            drive()
+        file = blob(where, sum_)
+        found = length(file)
+        if found is not None and size in (None, found):
+            return file
+    return None
+
+
+def room(home, need):
+    if need and min(shutil.disk_usage(home).free - need, shutil.disk_usage(DATA).free) < SPARE:
+        raise Refused(507, "Not enough space left")
+
+
+def settle(whole, home, sum_, size):
+    """Moves a complete file to its place. Only a rename, as a network drive can't be trusted with links."""
+    file = blob(home, sum_)
+    if length(file) == size:
+        return os.remove(whole)
+    os.makedirs(os.path.dirname(file), exist_ok=True)
+    os.replace(whole, file)
+
+
+LOCKS, GUARD = weakref.WeakValueDictionary(), threading.Lock()   # one lock for each content being worked on
+HASHES = {}   # piece file: (hash so far, how many bytes it covers). Lost in a restart, then the file is read back instead
+
+
+def lock(sum_):
+    with GUARD:
+        return LOCKS.setdefault(sum_, threading.Lock())
+
+
+def add_piece(sum_, size, offset, piece):
+    """Adds a received piece, and checks the whole once the last byte is there. Returns the status code and the reply."""
+    with lock(sum_):
+        if stored(sum_, size):
+            return 200, {"offset": size, "done": True}
+        where = home(size)
+        file = f"{where}/pieces/{sum_}-{size}"
+        have = length(file) or 0
+        if offset != have:
+            return 409, {"error": "Carry on from the offset", "offset": have}
+        digest, covers = HASHES.pop(file, (hashlib.sha256(), 0))   # put back only once the piece is safely written
+        with open(os.open(file, os.O_RDWR | os.O_CREAT, 0o600), "r+b") as f:
+            f.seek(offset)
+            while block := piece.read(2**18):
+                f.write(block)
+                have += len(block)
+                if covers == offset:
+                    digest.update(block)
+            f.flush()
+            os.fsync(f.fileno())
+            if covers == offset:
+                covers = have
+            if have < size:
+                HASHES[file] = digest, covers
+                return 200, {"offset": have, "done": False}
+            if covers < size:
+                f.seek(0)
+                digest = hashlib.file_digest(f, "sha256")
+        if digest.hexdigest() != sum_:
+            os.remove(file)
+            return 422, {"error": "That arrived damaged. Send it again"}
+        settle(file, where, sum_, size)
+        return 200, {"offset": size, "done": True}
+
+
+def clear_pieces():
+    """Forgets uploads that nobody has carried on with for a week."""
+    while True:
+        for where in (DATA, FILES):
+            try:
+                if where == FILES:
+                    drive()
+                for name in os.listdir(f"{where}/pieces"):
+                    file = f"{where}/pieces/{name}"
+                    with lock(name.split("-")[0]):
+                        if os.stat(file).st_mtime < time.time() - KEEP_PIECES:
+                            os.remove(file)
+                            HASHES.pop(file, None)
+            except (OSError, Refused):
+                pass   # no drive now, or that one was just finished: next time
+        time.sleep(3600)
+
+
+def first_start():
+    """Marks the folder for big files as the real one, once ever. The shared server does this itself."""
+    marked = f"{DATA}/files-marked"
+    if not PUBLIC and not os.path.exists(marked):
+        try:
+            open(MARK, "a").close()
+            open(marked, "w").close()
+        except OSError as e:
+            print("no folder for big files:", e, flush=True)
+
+
+def checked(sum_):
     if not re.fullmatch(r"[0-9a-f]{64}", sum_):
-        raise ValueError("bad name")
-    return f"{BLOBS}/{sum_[:2]}/{sum_}"
+        raise ValueError("bad sum")
+    return sum_
+
+
+def content(q):
+    sum_, size = checked(q["sum"]), int(q["size"])
+    if size < 0:
+        raise ValueError("bad size")
+    if size > BIGGEST:
+        raise Refused(413, "Too big")
+    return sum_, size
 
 
 def clean(path):
@@ -99,14 +253,37 @@ def clean(path):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 120   # a phone that lost its connection doesn't say so
+    left = 0        # how much of the request's body hasn't been read yet
+
+    def take(self):
+        try:
+            block = self.rfile.read(min(self.left, 2**18))
+        except OSError:
+            block = b""
+        if not block:
+            raise Cut
+        self.left -= len(block)
+        return block
 
     def reply(self, code, body, kind="application/json", **headers):
+        while 0 < self.left <= 100 * 2**20:   # someone still sending wouldn't see the answer
+            self.take()
+        self.close_connection |= self.left > 0
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
         self.send_response(code)
         for k, v in {"Content-Type": kind, "Content-Length": len(data), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", **headers}.items():
             self.send_header(k, str(v))
         self.end_headers()
         self.wfile.write(data)
+
+    def answer(self, code, body):
+        """A refusal. Hangs up after it, unless the sender is gone already."""
+        self.close_connection = True
+        try:
+            self.reply(code, body)
+        except (Cut, OSError):
+            pass
 
     def handled(self, work):
         if self.headers.get("Host", "").rsplit(":", 1)[0] not in HOSTS or self.command != "GET" and self.headers.get("X-HomeOS") != "1":
@@ -116,16 +293,17 @@ class Handler(BaseHTTPRequestHandler):
             url = urlparse(self.path)
             work(url.path, {k: v[0] for k, v in parse_qs(url.query, keep_blank_values=True).items()})
         except Clash as e:
-            self.reply(409, {"error": "Changed somewhere else", "sum": e.args[0]})
-        except (BrokenPipeError, ConnectionResetError):
+            self.answer(409, {"error": "Changed somewhere else", "sum": e.args[0]})
+        except Refused as e:
+            self.answer(e.args[0], {"error": e.args[1]})
+        except (Cut, BrokenPipeError, ConnectionResetError):
             self.close_connection = True
         except (ValueError, KeyError, TypeError):
-            self.close_connection = True
-            self.reply(400, {"error": "Bad request"})
+            self.answer(400, {"error": "Bad request"})
         except OSError as e:
             print("failed:", e, flush=True)
-            self.close_connection = True
-            self.reply(500, {"error": "Couldn't save that"})
+            full = e.errno in (errno.ENOSPC, errno.EDQUOT)
+            self.answer(507 if full else 503, {"error": "Not enough space left" if full else "The storage isn't working right now"})
 
     def do_GET(self):
         self.handled(self.get)
@@ -141,44 +319,107 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, STORE.files(q.get("under", "")))
         if path == "/api/versions":
             return self.reply(200, {"versions": STORE.versions(clean(q["path"]))})
+        if path == "/api/have":
+            sum_, size = content(q)
+            if stored(sum_, size):
+                return self.reply(200, {"offset": size, "done": True})
+            return self.reply(200, {"offset": length(f"{home(size)}/pieces/{sum_}-{size}") or 0, "done": False})
         if path.startswith("/blob/"):
-            file = blob(path[6:])
-            if not os.path.exists(file):
+            sum_ = checked(path[6:])
+            file = stored(sum_)
+            if not file:
                 return self.reply(404, {"error": "Not found"})
             with open(file, "rb") as f:
-                name = quote(os.path.basename(q.get("name", "file")), safe="")
-                return self.reply(200, f.read(), "application/octet-stream", **{"Content-Disposition": f"attachment; filename*=UTF-8''{name}"})
+                return self.send(f, os.fstat(f.fileno()).st_size, sum_, quote(os.path.basename(q.get("name", "file")), safe=""))
         self.reply(404, {"error": "Not found"})
 
-    def post(self, path, q):
-        size = int(self.headers.get("Content-Length") or 0)
-        if path not in ("/api/put", "/api/delete"):
+    def send(self, f, size, sum_, name):
+        """Block by block, and from any point, so that a broken download can carry on."""
+        start, end, m = 0, size - 1, re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        part = bool(size and m and (m[1] or m[2]))
+        if part:
+            start, end = (int(m[1]), min(int(m[2] or end), end)) if m[1] else (max(size - int(m[2]), 0), end)
+            if start > end:
+                return self.reply(416, {"error": "Past the end"}, **{"Content-Range": f"bytes */{size}"})
+        f.seek(start)
+        left = end - start + 1
+        self.send_response(206 if part else 200)
+        for k, v in {"Content-Type": "application/octet-stream", "Content-Length": left, "Accept-Ranges": "bytes", "ETag": f'"{sum_}"', "Cache-Control": "no-store",
+                     "X-Content-Type-Options": "nosniff", "Content-Disposition": f"attachment; filename*=UTF-8''{name}", **({"Content-Range": f"bytes {start}-{end}/{size}"} if part else {})}.items():
+            self.send_header(k, str(v))
+        self.end_headers()
+        try:
+            while left:
+                block = f.read(min(left, 2**18))
+                if not block:
+                    raise OSError("cut short")
+                self.wfile.write(block)
+                left -= len(block)
+        except OSError:   # the drive or the reader dropped off: too late to say so, so just hang up
             self.close_connection = True
-            return self.reply(404, {"error": "Not found"})
+
+    def post(self, path, q):
+        self.left = max(int(self.headers.get("Content-Length") or 0), 0)
+        if path == "/api/piece":
+            return self.piece(q)
+        if path not in ("/api/put", "/api/delete"):
+            return self.answer(404, {"error": "Not found"})
         name, base, at, by = clean(q["path"]), q["base"] or None, round(float(q.get("at") or time.time()), 3), q.get("by", "")[:40]
         if path == "/api/delete":
-            self.rfile.read(min(size, 2**16))
             return self.reply(200, STORE.change(name, base, None, 0, at, by))
-        if size > BIGGEST or shutil.disk_usage(DATA).free - size < SPARE:
-            self.close_connection = True
-            return self.reply(413 if size > BIGGEST else 507, {"error": "Too big" if size > BIGGEST else "Not enough space left"})
-        digest, left = hashlib.sha256(), size
-        with tempfile.NamedTemporaryFile(dir=BLOBS, delete_on_close=False) as f:
-            while left:
-                block = self.rfile.read(min(left, 2**18))
-                if not block:
-                    raise ConnectionResetError("cut short")
-                digest.update(block)
-                f.write(block)
-                left -= len(block)
-            f.flush()
-            os.fsync(f.fileno())
-            f.close()
-            file = blob(digest.hexdigest())
-            if not os.path.exists(file):
-                os.makedirs(os.path.dirname(file), exist_ok=True)
-                os.link(f.name, file)
-        self.reply(200, STORE.change(name, base, digest.hexdigest(), size, at, by))
+        if "sum" in q:
+            sum_, size = content(q)
+            if not stored(sum_, size):
+                return self.reply(404, {"error": "Not stored yet"})
+        else:
+            sum_, size = self.whole()
+        self.reply(200, STORE.change(name, base, sum_, size, at, by))
+
+    def piece(self, q):
+        (sum_, size), offset = content(q), int(q["offset"])
+        if self.left > PIECE:
+            raise Refused(413, "A piece can be 20 MB at most")
+        if offset < 0 or offset + self.left > size:
+            raise ValueError("doesn't fit")
+        if not stored(sum_, size):
+            room(home(size), size - offset)
+        cut = False
+        with tempfile.TemporaryFile(dir=DATA) as f:   # received first, so a slow sender never holds up another one
+            try:
+                while self.left:
+                    f.write(self.take())
+            except Cut:   # what did arrive still counts
+                cut = True
+            f.seek(0)
+            answer = add_piece(sum_, size, offset, f)
+        if cut:
+            raise Cut
+        self.reply(*answer)
+
+    def whole(self):
+        """Stores the request's body. Returns its sum and size."""
+        size, digest = self.left, hashlib.sha256()
+        if size > BODY:
+            raise Refused(413, "Too big")
+        where = home(size)
+        room(where, size)
+        file = f"{where}/pieces/{secrets.token_hex(16)}"
+        try:
+            with open(file, "xb") as f:
+                while self.left:
+                    block = self.take()
+                    digest.update(block)
+                    f.write(block)
+                f.flush()
+                os.fsync(f.fileno())
+            sum_ = digest.hexdigest()
+            with lock(sum_):
+                if not stored(sum_, size):
+                    settle(file, where, sum_, size)
+        finally:
+            if os.path.exists(file):
+                os.remove(file)
+        return sum_, size
 
     def log_message(self, *args):
         pass
@@ -187,5 +428,8 @@ class Handler(BaseHTTPRequestHandler):
 os.umask(0o077)
 STORE = Store()
 if __name__ == "__main__":
+    first_start()
+    threading.Thread(target=clear_pieces, daemon=True).start()
     print("HomeOS Keep:", f"https://{PUBLIC}" if PUBLIC else "http://localhost:3700", flush=True)
+    ThreadingHTTPServer.request_queue_size = 64   # the usual 5 turns callers away when many arrive at once
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", 3700))), Handler).serve_forever()
