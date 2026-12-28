@@ -1,0 +1,11 @@
+[Unit]
+Description=HomeOS backup of every app
+After=docker.service homeos-box.service network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/root/homeos/server/homeos backup
+# After a failure, again every hour until it works.
+Restart=on-failure
+RestartSec=1h

@@ -1,0 +1,726 @@
+#!/usr/bin/env python3
+"""Runs several HomeOS apps on one server. setup.sh copies this there and calls it; server/README.md explains it.
+
+  check                    refuse wrong settings (needs no Docker; setup.sh runs it on your own computer first)
+  prepare                  everything except starting the apps, for restoring onto a blank server
+  up                       start or update every app in settings.json, and the tunnel
+  backup                   save every app now
+  restore APP [SNAPSHOT]   bring one destroyed app back, leaving the others alone
+  blank APP                start an app that "up" refuses: missing volumes start empty, those that are there stay as they are
+  compose APP ...          docker compose for one app: "compose shelf logs", "compose shelf down"
+  restic ...               look into the backups: "restic snapshots"
+  mounts, reattach         used by box.service: show the apps their files, and restart those that can't see them
+  folders                  used by setup.sh
+"""
+import errno
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from contextlib import closing
+from urllib.parse import quote
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PRIVATE, MADE = HERE + "/private", HERE + "/private/made"   # MADE is written by this program
+SRV, BOX, STATE = "/srv", "/mnt/homeos-box", "/var/lib/homeos"
+UNITS = "/etc/systemd/system"
+CLOUDFLARED, RESTIC = "cloudflare/cloudflared:2026.12.2", "restic/restic:0.20.0"
+SWAP = "512M"   # what one app may use of the server's 2 GB of swap, on top of its own memory limit
+MARK = ".homeos"   # a file in every files folder: if it isn't there, neither are the files
+NAME = r"[a-z][a-z0-9-]*"
+FOLDER = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+
+
+class Refused(Exception):
+    pass
+
+
+def why(e):
+    if isinstance(e, subprocess.CalledProcessError):   # whatever failed has already said so itself
+        words = " ".join(e.cmd)
+        return "This failed: " + (words if len(words) < 160 else words[:60] + " ... " + words[-90:])
+    return str(e)
+
+
+def need(ok, why):
+    if not ok:
+        raise Refused(why)
+
+
+def matches(pattern, value):
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def run(*args, **more):
+    return subprocess.run(args, **{"check": True, **more})
+
+
+def out(*args):
+    return run(*args, stdout=subprocess.PIPE, text=True).stdout
+
+
+def load(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        raise Refused(f"Missing {path} (see server/README.md)")
+    except ValueError as e:
+        raise Refused(f"{path} isn't valid JSON: {e}")
+
+
+def write(path, text, mode=0o600):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(path + ".part", "w") as f:
+        f.write(text)
+    os.chmod(path + ".part", mode)
+    os.replace(path + ".part", path)
+
+
+# --- Settings -------------------------------------------------------------------------------------------------------------
+
+def app_folder(name, private):
+    copied = os.path.join(HERE, "../apps", name)   # on the server, setup.sh puts every app here
+    return os.path.normpath(copied if os.path.isdir(copied) else os.path.join(HERE, "..", private.get("folder", name)))
+
+
+def read_app(name, private):
+    need(matches(NAME, name), f"{name}: an app's name is small letters, digits and dashes")
+    need(name != "server", "server: an app can't have this name, because the tunnel uses it")
+    need(isinstance(private, dict), f"{name}: its settings must be an object")
+    extra = set(private) - {"host", "access_tag", "memory", "folder", "box"}
+    need(not extra, f"{name}: unknown settings: {', '.join(sorted(extra))}")
+    # The one rule that matters most: without its own login tag, an app would be open to everyone.
+    need(matches(r"[0-9a-f]{64}", private.get("access_tag")), f"{name}: REFUSED, no Access application tag (64 letters and digits), so nothing would check the login")
+    need(matches(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}", private.get("host")), f"{name}: needs its own full hostname")
+    need(matches(r"[1-9][0-9]*[MG]", private.get("memory")), f'{name}: needs a memory limit such as "700M"')
+
+    folder = app_folder(name, private)
+    app = load(folder + "/homeos.json")
+    need(isinstance(app, dict), f"{name}: homeos.json must be an object")
+    keys = {"name", "service", "port", "health", "database", "volumes", "files"}
+    need(keys <= set(app) <= keys | {"exclude"}, f"{name}: homeos.json needs exactly {', '.join(sorted(keys))} (and may have exclude)")
+    need(app["name"] == name, f"{name}: homeos.json calls itself {app['name']}")
+    need(matches(FOLDER, app["service"]), f"{name}: service must name a compose service")
+    need(type(app["port"]) is int and 0 < app["port"] < 65536, f"{name}: port must be a number")
+    need(matches(r"/\S*", app["health"]), f"{name}: health must be a path")
+    need(app["files"] is None or matches(FOLDER, app["files"]), f"{name}: files must be one plain folder name, or null")
+    for key in ("volumes", "exclude"):
+        need(isinstance(app.setdefault(key, []), list) and all(isinstance(v, str) and v for v in app[key]), f"{name}: {key} must be a list of names")
+    need(all(matches(FOLDER, v) for v in app["volumes"]), f"{name}: volumes must be a list of volume names")
+    db = app["database"]
+    need(db is None or isinstance(db, dict) and set(db) == {"service", "user", "name"} and all(matches(r"\w[\w-]*", v) for v in db.values()),
+         f"{name}: database must be null, or have service, user and name")
+
+    # Usually the box's folder "shelf" is seen as /srv/shelf. "box" can point somewhere else, for files that were there first.
+    box = private.get("box", {})
+    need(isinstance(box, dict) and set(box) <= {"folder", "at"} and all(matches(FOLDER, v) for v in box.values()), f'{name}: box can only have "folder" and "at", both plain names')
+    return {**app, **private, "folder": folder, "project": "homeos-" + name, "alias": "homeos-" + name,
+            "root": f"{SRV}/{app['files']}", "kept": "/".join(filter(None, [SRV, app["files"], box.get("at")])),
+            "on_box": box.get("folder", app["files"]), "existing": "folder" in box}
+
+
+def settings():
+    s = load(PRIVATE + "/settings.json")
+    need(isinstance(s, dict) and set(s) <= {"tunnel", "team", "box", "apps"}, "settings.json can only have tunnel, team, box and apps")
+    need(matches(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", s.get("tunnel")), "settings.json: tunnel must be the tunnel's ID")
+    need(matches(r"[a-z0-9-]+", s.get("team")), "settings.json: team must be the Cloudflare team name")
+    need(s.setdefault("box", None) is None or matches(r"[\w.-]+@[\w.-]+", s["box"]), "settings.json: box must be user@host, or null to keep files on the server")
+    need(isinstance(s.get("apps"), dict) and s["apps"], "settings.json: no apps chosen")
+    s["apps"] = [read_app(name, private) for name, private in s["apps"].items()]
+    for key, what in (("host", "hostname"), ("access_tag", "Access application tag"), ("files", "files folder"), ("on_box", "Storage Box folder")):
+        seen = [a[key] for a in s["apps"] if a[key]]
+        need(len(seen) == len(set(seen)), f"Two apps share one {what}; each needs its own")
+    return s
+
+
+def backup_folder():
+    """Where the backups go, or None when none are set up."""
+    path = PRIVATE + "/backup.env"
+    if not os.path.exists(path) or not os.path.getsize(path):
+        return None
+    with open(path) as f:
+        env = dict(line.strip().split("=", 1) for line in f if "=" in line and not line.startswith("#"))
+    need(len(env.get("RESTIC_PASSWORD", "")) >= 20, "backup.env needs a RESTIC_PASSWORD of 20+ characters")
+    need(env.get("RESTIC_REPOSITORY"), "backup.env needs a RESTIC_REPOSITORY")
+    need(not any(v[:1] in "'\"" for v in env.values() if v), "backup.env: write the values without quotes, which would become part of them")
+    return env["RESTIC_REPOSITORY"].rsplit(":", 1)[-1].strip("/")
+
+
+def check():
+    s = settings()
+    need(load(PRIVATE + "/credentials.json").get("TunnelID") == s["tunnel"], "credentials.json is for a different tunnel than settings.json")
+    where = backup_folder()
+    if where is None:
+        print("NO BACKUPS: server/private/backup.env is missing", flush=True)
+    else:
+        need(not s["box"] or where.split("/")[0] not in [a["on_box"] for a in s["apps"]], f"The backups and an app would share the Storage Box folder {where}")
+    return s
+
+
+def chosen(name):
+    for app in settings()["apps"]:
+        if app["name"] == name:
+            return app
+    raise Refused(f"{name} isn't in settings.json")
+
+
+# --- What gets written for Docker and the tunnel --------------------------------------------------------------------------
+
+def tunnel_config(s):
+    """JSON is valid YAML, so nothing in a setting can change the meaning of this file."""
+    rules = [{"hostname": a["host"], "service": f"http://{a['alias']}:{a['port']}",
+              "originRequest": {"access": {"required": True, "teamName": s["team"], "audTag": [a["access_tag"]]}}} for a in s["apps"]]
+    return json.dumps({"tunnel": s["tunnel"], "credentials-file": "/etc/cloudflared/credentials.json",
+                       "ingress": rules + [{"service": "http_status:404"}]}, indent=2) + "\n"
+
+
+def slice_name(app):
+    return app["project"].replace("-", "_").replace("_", "-", 1) + ".slice"   # systemd reads a dash as "inside of"
+
+
+def guard(app, c):
+    """Refuses what would let an app reach the server itself or another app. Mostly for compose files that came from elsewhere."""
+    name, own = app["name"], [app["folder"] + "/"] + ([app["root"] + "/"] if app["files"] else [])
+    for key, service in c["services"].items():
+        asks = [k for k in ("privileged", "cap_add", "devices", "device_cgroup_rules", "gpus", "volumes_from", "use_api_socket") if service.get(k)]
+        asks += [k for k in ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup") if str(service.get(k, "")).startswith(("host", "container:"))]
+        asks += [x for x in service.get("security_opt") or [] if not x.startswith("no-new-privileges")]
+        need(not asks, f"{name}: {key} in compose.yaml can't have {', '.join(asks)}: it would reach the server itself or another app")
+        for v in service.get("volumes", []):
+            need(v["type"] != "bind" or (os.path.normpath(v["source"]) + "/").startswith(tuple(own)), f"{name}: {key} in compose.yaml can't use {v.get('source')}, only its own folders")
+    for kind in ("secrets", "configs"):
+        for key, v in (c.get(kind) or {}).items():
+            need(not v.get("file") or os.path.normpath(v["file"]).startswith(tuple(own)), f"{name}: {key} in compose.yaml can't use {v.get('file')}, only its own folders")
+    for kind in ("volumes", "networks"):
+        for key, v in (c.get(kind) or {}).items():
+            need(not v.get("external") and v["name"].startswith(app["project"] + "_") and not (kind == "volumes" and v.get("driver_opts")),
+                 f"{name}: {key} in compose.yaml must be an ordinary one of its own, not one from elsewhere")
+
+
+def build(app):
+    """The app's own compose file as it runs here: no ports, its hostname, its files, its memory limit, and the tunnel's network."""
+    name = app["name"]
+    env = {**os.environ, "PUBLIC_HOST": app["host"], **({"FILES_DIR": app["root"]} if app["files"] else {})}
+    c = json.loads(run("docker", "compose", "-p", app["project"], "-f", app["folder"] + "/compose.yaml", "config", "--format", "json",
+                       stdout=subprocess.PIPE, env=env).stdout)
+    need(app["service"] in c["services"], f"{name}: compose.yaml has no service {app['service']}")
+    need(not app["database"] or app["database"]["service"] in c["services"], f"{name}: compose.yaml has no database service")
+    guard(app, c)
+    for service in c["services"].values():
+        service.pop("ports", None)
+        service["cgroup_parent"] = slice_name(app)
+        for v in service.get("volumes", []):
+            if v["type"] == "bind" and app["files"] and (v["source"] + "/").startswith(app["root"] + "/"):
+                v.setdefault("bind", {})["create_host_path"] = False
+    web = c["services"][app["service"]]
+    web.setdefault("restart", "unless-stopped")
+    web["environment"] = {**(web.get("environment") or {}), "PUBLIC_HOST": app["host"]}
+    web["volumes"] = [v for v in web.get("volumes", []) if v["target"] != "/status"]
+    web["volumes"].append({"type": "bind", "source": f"{STATE}/status/{name}", "target": "/status", "read_only": True})
+    web["networks"] = {**(web.get("networks") or {"default": None}), "homeos-web": {"aliases": [app["alias"]]}}
+    c.setdefault("networks", {})["homeos-web"] = {"name": app["project"] + "-web", "external": True}
+
+    named = {key: v["name"] for key, v in c.get("volumes", {}).items()}
+    for v in app["volumes"]:
+        need(v in named or v in named.values(), f"{name}: homeos.json wants the volume {v} backed up, but compose.yaml doesn't have it")
+    db = c["services"][app["database"]["service"]].get("volumes", []) if app["database"] else []
+    for key in set(named) - set(app["volumes"]) - {v.get("source") for v in db}:
+        if named[key] not in app["volumes"]:
+            print(f"{name}: the volume {key} is NOT backed up, because homeos.json doesn't list it", flush=True)
+    write(f"{MADE}/{name}.json", json.dumps(c, indent=1))
+    os.makedirs(f"{STATE}/status/{name}", exist_ok=True)
+    os.chmod(f"{STATE}/status/{name}", 0o755)   # the app may not run as root
+
+
+def compose(app, *args):
+    return ["docker", "compose", "-p", app["project"], "-f", f"{MADE}/{app['name']}.json", *args]
+
+
+def volumes(app):
+    """The real Docker name of each volume to back up."""
+    named = {key: v["name"] for key, v in load(f"{MADE}/{app['name']}.json").get("volumes", {}).items()}
+    return {v: named.get(v, v) for v in app["volumes"]}
+
+
+def missing(app):
+    """The volumes Docker doesn't have (any more), the database's own one included."""
+    c, there = load(f"{MADE}/{app['name']}.json"), out("docker", "volume", "ls", "-q").split()
+    db = c["services"][app["database"]["service"]].get("volumes", []) if app["database"] else []
+    wanted = [*volumes(app).values(), *(c["volumes"][v["source"]]["name"] for v in db if v["type"] == "volume" and v.get("source"))]
+    return [v for v in wanted if v not in there]
+
+
+def status(app):
+    return f"{STATE}/status/{app['name']}/last-backup"
+
+
+def unfinished(app):
+    """This file is there from a restore's first change until all the data is back."""
+    return f"{STATE}/status/{app['name']}/restoring"
+
+
+def finished(app):
+    need(not os.path.exists(unfinished(app)), f"{app['name']}: its last restore didn't finish. Clear what it left: server/homeos compose {app['name']} down -v, then restore it again")
+
+
+# --- Big files ------------------------------------------------------------------------------------------------------------
+
+def bind(app):
+    """Shows the app's folder on the box as /srv/<files>, if it isn't there already."""
+    at, theirs = app["kept"], f"{BOX}/{app['on_box']}"
+    os.makedirs(app["root"], exist_ok=True) if at != app["root"] else None
+    while True:
+        try:
+            device = os.stat(at).st_dev
+        except FileNotFoundError:
+            os.makedirs(at)
+            continue
+        except OSError as e:
+            if e.errno != errno.ENOTCONN:
+                raise
+            run("umount", "-l", at)   # left over from a connection that died
+            continue
+        break
+    if device == os.stat(BOX).st_dev:
+        return
+    need(not os.path.ismount(at), f"{app['name']}: something else is already mounted at {at} (see server/README.md, moving photos)")
+    need(not os.listdir(at), f"{app['name']}: {at} already holds files: move them to the Storage Box first")
+    run("chattr", "+i", at)
+    need(os.path.isdir(theirs) or not app["existing"], f"{app['name']}: the Storage Box has no folder {app['on_box']}")
+    os.makedirs(theirs, exist_ok=True)
+    run("mount", "--bind", theirs, at)
+
+
+def lost_files(app, box):
+    """Whether this container still has the empty folder or a dead connection, or couldn't start because of one."""
+    c = json.loads(out("docker", "inspect", box))[0]
+    for m in c["Mounts"]:
+        source = m.get("Source", "")
+        if not (source + "/").startswith(app["root"] + "/"):
+            continue
+        if not c["State"]["Running"]:
+            if app["root"] in c["State"]["Error"]:   # one that was stopped on purpose has no such error
+                return True
+            continue
+        at = app["kept"] if (app["kept"] + "/").startswith(source + "/") else source
+        try:
+            if os.stat(f"/proc/{c['State']['Pid']}/root{m['Destination']}{at[len(source):]}").st_dev != os.stat(at).st_dev:
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def mounts():
+    if not settings()["box"]:
+        return
+    for _ in range(30):
+        if os.path.ismount(BOX):
+            break
+        time.sleep(1)
+    need(os.path.ismount(BOX), "The Storage Box did not connect")
+    for app in settings()["apps"]:   # a problem with one app's folder must not take the box away from the others
+        try:
+            if app["files"]:
+                bind(app)
+        except (Refused, OSError, subprocess.CalledProcessError) as e:
+            print(why(e), flush=True)
+
+
+def reattach():
+    """Restarts what can't see its files. A running container never notices a new connection by itself."""
+    if run("systemctl", "is-active", "-q", "docker", check=False).returncode:
+        return
+    for app in settings()["apps"]:
+        try:
+            for box in out("docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + app["project"]).split():
+                if app["files"] and lost_files(app, box):
+                    run("docker", "restart", box, stdout=subprocess.DEVNULL)
+                    print(f"{app['name']}: restarted, its files are back", flush=True)
+        except (OSError, subprocess.CalledProcessError) as e:
+            print(why(e), flush=True)
+
+
+def mounted():
+    """For box.service. Docker waits for that to finish starting, so asking Docker anything here could wait forever: that happens after."""
+    mounts()
+    run("systemd-run", "-q", "--no-block", "--collect", "-p", "After=docker.service", HERE + "/homeos", "reattach")
+
+
+def files_there(app, on_box):
+    """Whether the folder is really the right one, not the empty one under a missing Storage Box."""
+    try:
+        return os.path.isdir(app["kept"]) and (not on_box or os.path.ismount(BOX) and os.stat(app["kept"]).st_dev == os.stat(BOX).st_dev)
+    except OSError:
+        return False
+
+
+def files_ready(app, on_box):
+    if not app["files"]:
+        return
+    if not on_box:
+        os.makedirs(app["kept"], exist_ok=True)
+    need(files_there(app, on_box), f"{app['name']}: its files folder isn't there")
+    need(os.path.exists(f"{app['kept']}/{MARK}") or not os.path.exists(status(app)),
+         f"{app['name']}: its files have gone from {app['kept']}: restore them (see server/README.md)")
+
+
+# --- Starting -------------------------------------------------------------------------------------------------------------
+
+def install(s):
+    """The systemd side: memory limits, the Storage Box and the nightly backup."""
+    for app in s["apps"]:
+        write(f"{UNITS}/{slice_name(app)}", f"[Unit]\nDescription=HomeOS {app['name']}, all of it together\n[Slice]\nMemoryMax={app['memory']}\nMemorySwapMax={SWAP}\n", 0o644)
+    for unit in ("box.service", "backup.service", "backup.timer"):
+        with open(f"{HERE}/{unit}") as f:
+            write(f"{UNITS}/homeos-{unit}", f.read(), 0o644)
+    if s["box"]:
+        write(MADE + "/box.env", f"BOX={s['box']}\n")
+    run("systemctl", "daemon-reload")
+    if s["box"]:
+        run("systemctl", "enable", "-q", "homeos-box")
+        need(not run("systemctl", "start", "homeos-box", check=False).returncode, "The Storage Box did not connect: journalctl -u homeos-box")
+        mounts()
+        reattach()
+    run("systemctl", "enable" if backup_folder() else "disable", "-q", "--now", "homeos-backup.timer")
+
+
+def ask(app, host, path):
+    """The web service's answer to one request, sent the way the tunnel sends it."""
+    try:
+        box = out(*compose(app, "ps", "-q", app["service"])).split()[0]
+        ip = json.loads(out("docker", "inspect", box))[0]["NetworkSettings"]["Networks"][app["project"] + "-web"]["IPAddress"]
+        c = http.client.HTTPConnection(ip, app["port"], timeout=10)
+        with closing(c):
+            c.request("GET", path, headers={"Host": host})
+            return c.getresponse().status
+    except (OSError, http.client.HTTPException, IndexError, KeyError):
+        return None
+
+
+def backed_up(app):
+    """Whether there is a good backup of this app. On a new server, only that can show that it ran before."""
+    if not backup_folder():
+        return False
+    found = restic("snapshots", "--no-lock", "--json", "--host", app["project"], "--tag", "ok", check=False, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    if found.returncode == 10:   # restic's own code for "nothing there yet"
+        return False
+    need(not found.returncode, f"{app['name']}: NOT started, because the backup storage can't be opened to see if it ran before: server/homeos restic snapshots")
+    return bool(json.loads(found.stdout))
+
+
+def start(app, on_box, sure=False):
+    finished(app)
+    files_ready(app, on_box)
+    mark, lost = f"{app['kept']}/{MARK}", missing(app)
+    marked = app["files"] and os.path.exists(mark)
+    if app["files"] and not marked:
+        lost.append(app["kept"])
+    # Started now, it would be empty, and the next backup would save that as the newest good one.
+    need(sure or not lost or not (marked or os.path.exists(status(app)) or backed_up(app)),
+         f"{app['name']}: NOT started, because it ran before and its data is gone ({', '.join(lost)}): restore it (see server/README.md)."
+         f" Only if that is new, or you want to start over without the old data: server/homeos blank {app['name']}")
+    run(*compose(app, "up", "-d", "--build", "--remove-orphans"))
+    if app["files"] and not os.path.exists(mark):   # only now: a first start that failed must not look like lost data
+        with open(mark, "w") as f:
+            f.write("HomeOS checks for this file before a backup. Please leave it here.\n")
+    for _ in range(150):
+        if ask(app, app["host"], app["health"]) == 200:
+            break
+        time.sleep(2)
+    else:
+        raise Refused(f"{app['name']}: {app['health']} never answered: server/homeos compose {app['name']} logs")
+    if (ask(app, "wrong.invalid", "/") or 400) < 400:
+        run(*compose(app, "stop"))
+        raise Refused(f"{app['name']}: stopped, because it answers to any hostname and not only to PUBLIC_HOST")
+    print(f"{app['name']}: running", flush=True)
+
+
+def blank(name):
+    app, on_box = chosen(name), settings()["box"]
+    build(app)
+    with one_at_a_time():
+        need(not app["files"] or files_there(app, on_box), f"{name}: its files folder isn't there")
+        if out("docker", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project=" + app["project"]):
+            finished(app)
+        for path in (unfinished(app), status(app), f"{app['kept']}/{MARK}"):   # what shows that it ran before
+            if os.path.exists(path):
+                os.remove(path)
+        start(app, on_box, sure=True)
+
+
+def get_ready():
+    """Everything up to starting the apps. Returns the settings, and the names of the apps that can't be started."""
+    s, failed = check(), []
+    old = "/root/photos/server/tunnel/config.yml"   # two different tunnels with one ID would each get half of the visits
+    if os.path.exists(old) and out("docker", "ps", "-q", "--filter", "name=^homeos-photos-tunnel-1$"):
+        with open(old) as f:
+            need(s["tunnel"] not in f.read(), "The photo app still runs the old way with this same tunnel: see server/README.md, moving photos")
+    folder = MADE + "/tunnel"
+    config = tunnel_config(s)
+    write(MADE + "/new/config.yml", config, 0o644)
+    os.chmod(MADE + "/new", 0o755)
+    run("docker", "run", "--rm", "-v", f"{MADE}/new:/etc/cloudflared:ro", CLOUDFLARED, "tunnel", "--config", "/etc/cloudflared/config.yml", "ingress", "validate")
+    write(folder + "/config.yml", config, 0o400)
+    with open(PRIVATE + "/credentials.json") as f:
+        credentials = f.read()
+    write(folder + "/credentials.json", credentials, 0o400)
+    for path in (folder, folder + "/config.yml", folder + "/credentials.json"):   # only the tunnel's own user may read its key
+        os.chown(path, 65532, 65532)
+    os.chmod(folder, 0o500)
+    networks = {a["project"]: {"name": a["project"] + "-web", "external": True} for a in s["apps"]}
+    # The apps cannot reach each other: the tunnel joins a separate network for each. A new label makes it start again.
+    write(MADE + "/tunnel.json", json.dumps({"services": {"tunnel": {
+        "image": CLOUDFLARED, "restart": "unless-stopped", "mem_limit": "256m",
+        "command": ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "--config", "/etc/cloudflared/config.yml", "run"],
+        "labels": {"homeos.config": hashlib.sha256((config + credentials).encode()).hexdigest()},
+        "volumes": [folder + ":/etc/cloudflared:ro"], "networks": list(networks)}}, "networks": networks}, indent=1))
+    install(s)
+    for app in s["apps"]:
+        if run("docker", "network", "inspect", app["project"] + "-web", check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            run("docker", "network", "create", app["project"] + "-web", stdout=subprocess.DEVNULL)
+        try:
+            build(app)
+        except (Refused, OSError, subprocess.CalledProcessError) as e:
+            print(why(e), flush=True)
+            failed.append(app["name"])
+    return s, failed
+
+
+def prepare():
+    failed = get_ready()[1]
+    need(not failed, "NOT READY: " + ", ".join(failed))
+
+
+def up():
+    s, failed = get_ready()
+    for app in [a for a in s["apps"] if a["name"] not in failed]:   # one broken app doesn't keep the others from starting
+        try:
+            start(app, s["box"])
+        except (Refused, OSError, subprocess.CalledProcessError) as e:
+            print(why(e), flush=True)
+            failed.append(app["name"])
+    run("docker", "compose", "-p", "homeos-server", "-f", MADE + "/tunnel.json", "up", "-d", "--remove-orphans")
+    if backup_folder() and not all(os.path.exists(status(a)) for a in s["apps"]):
+        run("systemctl", "start", "--no-block", "homeos-backup")   # don't wait until tonight for the first one
+    need(not failed, "NOT STARTED OR UPDATED: " + ", ".join(failed))
+
+
+# --- Backups --------------------------------------------------------------------------------------------------------------
+
+def restic(*args, mount=(), **more):
+    ssh = "-i /root/.ssh/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=30"
+    return run("docker", "run", "--rm", "--memory", "512m", "--env-file", PRIVATE + "/backup.env", "-v", "homeos-restic-cache:/root/.cache/restic",
+               "-v", "/root/backup-ssh:/root/.ssh:ro", *mount, RESTIC, "-o", "sftp.args=" + ssh, *args, **more)
+
+
+def one_at_a_time():
+    os.makedirs(STATE, exist_ok=True)
+    lock = open(STATE + "/lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise Refused("A backup or restore is already running")
+    return lock
+
+
+def fresh_dump():
+    shutil.rmtree(STATE + "/dump", ignore_errors=True)
+    os.makedirs(STATE + "/dump/sqlite", mode=0o700)
+
+
+def data(app, how):
+    """Docker's view of one app's data, the same for saving and restoring."""
+    places = [("bind", STATE + "/dump", "dump")] + [("volume", real, "volumes/" + v) for v, real in volumes(app).items()]
+    places += [("bind", app["root"], "files")] if app["files"] else []
+    return [x for kind, source, to in places for x in ("--mount", f"type={kind},source={source},target=/data/{to}{how}")]
+
+
+def inside(volume):
+    return json.loads(out("docker", "volume", "inspect", volume))[0]["Mountpoint"]
+
+
+def literal(path):
+    return re.sub(r"([\[*?\\])", r"\\\1", path)
+
+
+def copy_sqlite(app):
+    """A SQLite file copied while in use can be useless, so SQLite makes the copy. Returns what restic must leave out."""
+    skip = []
+    for v, real in volumes(app).items():
+        top = inside(real)
+        for folder, _, names in os.walk(top):
+            for path in (os.path.join(folder, n) for n in names):
+                if os.path.islink(path) or not os.path.isfile(path):
+                    continue
+                with open(path, "rb") as f:
+                    if f.read(16) != b"SQLite format 3\0":
+                        continue
+                inner = f"{v}/{os.path.relpath(path, top)}"
+                copy = f"{STATE}/dump/sqlite/{inner}"
+                os.makedirs(os.path.dirname(copy), exist_ok=True)
+                with closing(sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=60)) as live, closing(sqlite3.connect(copy)) as saved:
+                    live.backup(saved)
+                shutil.copystat(path, copy)
+                os.chown(copy, os.stat(path).st_uid, os.stat(path).st_gid)
+                skip += [literal(f"/data/volumes/{inner}{end}") for end in ("", "-wal", "-shm", "-journal")]
+    return skip
+
+
+def save(app, on_box):
+    finished(app)
+    # Without this, a missing Storage Box would be saved as "no files".
+    need(not app["files"] or files_there(app, on_box) and os.path.exists(f"{app['kept']}/{MARK}"), f"{app['name']}: the files folder isn't there, so there is nothing to back up")
+    fresh_dump()
+    # Databases first: anything they mention is then sure to be in the files saved after them.
+    db = app["database"]
+    if db:
+        with open(STATE + "/dump/database.sql", "wb") as f:
+            run(*compose(app, "exec", "-T", db["service"], "pg_dump", "-U", db["user"], "--clean", "--if-exists", db["name"]), stdout=f)
+    skip = copy_sqlite(app)
+    skip += ["!/data/files/" + e[1:] if e[0] == "!" else "/data/files/" + e for e in app["exclude"]]
+    mine = ["--host", app["project"]]
+    # A backup cut short stays "partial": never restored, and cleared away here the next time.
+    restic("forget", *mine, "--tag", "partial", "--unsafe-allow-remove-all")
+    restic("backup", *mine, "--tag", "partial", "--ignore-inode", "--ignore-ctime", *[x for e in skip for x in ("--exclude", e)], "/data", mount=data(app, ",readonly"))
+    restic("tag", *mine, "--tag", "partial", "--set", "ok")
+    restic("forget", *mine, "--tag", "ok", "--group-by", "host", "--keep-daily", "7", "--keep-weekly", "5", "--keep-monthly", "12")
+
+
+def backup():
+    s, failed, saved = settings(), [], []
+    need(backup_folder(), "No backups are set up: server/private/backup.env is missing")
+    with one_at_a_time():
+        found = restic("cat", "config", check=False, stdout=subprocess.DEVNULL).returncode
+        if found == 10:   # restic's own code for "nothing there yet"
+            restic("init")
+        else:
+            need(not found, "The backup storage can't be opened")
+        restic("unlock")   # only removes locks left by a backup that died
+        for app in s["apps"]:   # one app's trouble doesn't cost the others their copy
+            try:
+                save(app, s["box"])
+                saved.append(app)
+            except (Refused, OSError, sqlite3.Error, subprocess.CalledProcessError) as e:
+                print(f"{app['name']}: BACKUP FAILED: {why(e)}", flush=True)
+                failed.append(app["name"])
+        fresh_dump()
+        restic("prune")
+        restic("check", "--read-data-subset=2%")
+        for app in saved:
+            write(status(app), time.strftime("%c\n"), 0o644)
+            print(f"{app['name']}: backup finished", flush=True)
+    need(not failed, "BACKUP FAILED for: " + ", ".join(failed))
+
+
+def only_owner_errors(log):
+    """A Storage Box doesn't let files change owner, which is harmless there. Any other error stops the restore."""
+    count = re.search(r"^Fatal: There were (\d+) errors", log, re.M)
+    owner = re.findall(r"^ignoring error for /data/files.*: lchown .*: permission denied$", log, re.M)
+    return bool(count) and int(count[1]) == len(owner) > 0
+
+
+def restore(name, snapshot="latest"):
+    app, db, on_box = chosen(name), None, settings()["box"]
+    db = app["database"]
+    build(app)
+
+    def sql(*args, **more):
+        return run(*compose(app, "exec", "-T", db["service"], "psql", "-qAt", "-U", db["user"], "-d", db["name"], "-v", "ON_ERROR_STOP=1", *args), **more)
+
+    with one_at_a_time():
+        need(not app["files"] or files_there(app, on_box), f"{name}: its files folder isn't there")
+        gone = missing(app)
+        for v, real in volumes(app).items():
+            need(real in gone or not os.listdir(inside(real)), f"Not restoring: {name} isn't empty (volume {v})")
+        if app["files"] and not app["volumes"] and not db and not os.path.exists(unfinished(app)):
+            need(not set(os.listdir(app["kept"])) - {MARK}, f"Not restoring: {name} isn't empty ({app['kept']})")
+        found = json.loads(restic("snapshots", "--json", "--host", app["project"], "--tag", "ok", snapshot, check=False, stdout=subprocess.PIPE, text=True).stdout or "[]")
+        need(isinstance(found, list) and found and all(x["hostname"] == app["project"] for x in found), f"{name} has no such backup: server/homeos restic snapshots")
+        if db:
+            if set(gone) - set(volumes(app).values()):   # starting the database makes its volume, and an empty one must never pass for data
+                write(unfinished(app), "")
+            run(*compose(app, "up", "-d", "--no-deps", db["service"]))
+            for _ in range(60):   # over TCP, because the first start briefly runs a database that only listens on a socket
+                if not run(*compose(app, "exec", "-T", db["service"], "pg_isready", "-q", "-h", "127.0.0.1"), check=False).returncode:
+                    break
+                time.sleep(2)
+            tables = sql("-c", "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = relnamespace WHERE relkind = 'r' AND nspname NOT IN ('pg_catalog', 'information_schema')"
+                         " AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.objid = c.oid AND deptype = 'e')", stdout=subprocess.PIPE, text=True).stdout.strip()
+            need(tables == "0", f"Not restoring: {name} isn't empty (its database has {tables} tables)")
+        write(unfinished(app), "")
+        for v, real in volumes(app).items():
+            if real in gone:
+                run("docker", "volume", "create", "--label", "com.docker.compose.project=" + app["project"], "--label", "com.docker.compose.volume=" + v, real, stdout=subprocess.DEVNULL)
+        fresh_dump()
+        # Files that are already there and unchanged stay; newer ones that no backup knows are left alone.
+        done = restic("restore", snapshot, "--host", app["project"], "--tag", "ok", "--target", "/", "--overwrite", "if-changed",
+                      mount=data(app, ""), check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        if done.returncode and not only_owner_errors(done.stdout):
+            print("\n".join(done.stdout.splitlines()[-20:]))
+            raise Refused(f"RESTORE FAILED. Before trying again, clear what it left: server/homeos compose {name} down -v")
+        print("\n".join(line for line in done.stdout.splitlines() if line.startswith("Summary")), flush=True)
+        if done.returncode:
+            print("The Storage Box kept its own owner on the files, as it always does", flush=True)
+        for v, real in volumes(app).items():
+            top = f"{STATE}/dump/sqlite/{v}"
+            for folder, _, names in os.walk(top):   # one file at a time: the folders already have their own owners back, which these don't have
+                for path in (os.path.join(folder, n) for n in names):
+                    run("cp", "-a", path, os.path.join(inside(real), os.path.relpath(path, top)))
+        if db:
+            load_database(sql)
+        fresh_dump()
+        os.remove(unfinished(app))
+        start(app, on_box, sure=True)
+    print(f"{name}: restore finished")
+
+
+def load_database(sql):
+    path = [b"SELECT pg_catalog.set_config('search_path', '', false);", b"SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);"]
+    # Immich's indexes can only be rebuilt with this search path. For other databases it changes nothing.
+    fixed = STATE + "/dump/restore.sql"
+    with open(STATE + "/dump/database.sql", "rb") as f, open(fixed, "wb") as to:
+        for line in f:
+            if path and line.strip() == path[0]:
+                line, path = path[1] + b"\n", None
+            to.write(line)
+    with open(fixed, "rb") as f:
+        sql("--single-transaction", stdin=f, stdout=subprocess.DEVNULL)
+
+
+# --------------------------------------------------------------------------------------------------------------------------
+
+def main(what="", *args):
+    simple = {"check": check, "prepare": prepare, "up": up, "backup": backup, "mounts": mounted, "reattach": reattach}
+    if what in simple and not args:
+        simple[what]()
+    elif what == "restore" and len(args) in (1, 2):
+        restore(*args)
+    elif what == "blank" and len(args) == 1:
+        blank(*args)
+    elif what == "folders":
+        for app in settings()["apps"]:
+            print(app["name"], app["folder"], sep="\t")
+    elif what == "compose" and args:
+        sys.exit(run(*compose(chosen(args[0]), *args[1:]), check=False).returncode)
+    elif what == "restic" and args:
+        sys.exit(restic(*args, check=False).returncode)
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    os.environ["BUILDX_NO_DEFAULT_ATTESTATIONS"] = "1"   # they make every build look new, which would restart unchanged apps
+    try:
+        main(*sys.argv[1:])
+    except (Refused, subprocess.CalledProcessError) as problem:
+        sys.exit(why(problem))
