@@ -75,13 +75,14 @@
 <header><h1>Shelf</h1><nav aria-label="Shelf"><button class="tab" id="tabbooks">Books</button><button class="tab" id="tabpodcasts">Podcasts</button></nav><button class="main" id="add">Add books</button></header>
 <main>
   <p class="warn" id="lost" role="alert" hidden>The file drive isn't connected. Your place is safe, but books and episodes won't open until it's back.</p>
-  <section id="books"></section>
+  <section id="books"><div id="bookgrid"></div><div class="carry" id="booksgone"></div></section>
   <section id="podcasts" hidden>
     <p class="soft" id="waiting" role="status" hidden></p>
     <p class="warn" id="failed" hidden><span></span><button id="seen">OK</button></p>
     <div class="carry" id="carry"></div>
     <div id="shows"></div>
     <p class="soft" id="keepline">Keep the newest <select id="keep" aria-label="Episodes to keep of each show"></select> episodes of each show. One you're part-way through is always kept.</p>
+    <div class="carry" id="showsgone"></div>
   </section>
 </main>
 <div id="player" hidden>
@@ -125,15 +126,19 @@ function note(text, { action, run, stay } = {}) {
   if (!stay) noteTimer = setTimeout(() => $("note").hidden = true, 7000);
 }
 
-// Places are sent as they change. If the connection is down the latest one waits here and is tried again.
-const unsent = new Map(); let sending;
-function remember(path, body) { unsent.set(path, body); clearTimeout(sending); sending = setTimeout(flush, 800); }
+// Places are sent as they change. Each waits in the browser's own storage, with its time, until the server has taken it or
+// refused it for good, so neither a lost connection, a login that ran out nor a closed page loses it.
+let sending;
+const unsent = () => Object.keys(localStorage).filter(k => k.startsWith("place:"));
+function remember(path, body) { localStorage["place:" + path] = JSON.stringify({ ...body, time: Date.now() }); clearTimeout(sending); sending = setTimeout(flush, 800); }
 async function flush() {
   clearTimeout(sending);
-  for (const [path, body] of [...unsent]) {
-    try { await api("/api/place/" + path, body, { keepalive: true }); }
-    catch (e) { if (!e.code || e.code >= 500) { clearTimeout(sending); sending = setTimeout(flush, 10000); continue; } }
-    if (unsent.get(path) === body) unsent.delete(path);
+  for (const key of unsent()) {
+    const body = localStorage[key];
+    let over;
+    try { over = (await api("/api/place/" + key.slice(6), body, { keepalive: true })).ok; } catch (e) { over = e.code === 400 || e.code === 404; }
+    if (!over) { clearTimeout(sending); sending = setTimeout(flush, 10000); }
+    else if (localStorage[key] === body) delete localStorage[key];
   }
 }
 
@@ -163,7 +168,10 @@ function draw() {
     if (b.done > 0) { const bar = el("div", { className: "bar" }); bar.style.width = b.done * 100 + "%"; cover.append(bar); }
     return el("button", { className: "book", onclick: () => read(b.id), title: b.title }, cover, el("b", { textContent: b.title }), el("small", { textContent: how || "\u00a0" }));
   }));
-  $("books").replaceChildren(...(shelf.adding ? [el("p", { className: "soft", role: "status", textContent: "Putting new books on the shelf…" })] : []),
+  const deleted = kind => { const gone = shelf.deleted.filter(d => d.kind === kind); return gone.length ? [el("h3", { textContent: "Recently deleted" }), ...gone.map(d => el("div", { className: "episode" },
+    el("div", { className: "two" }, el("b", { textContent: d.title }), el("small", { textContent: "Gone for good after " + day(d.until) })), el("button", { textContent: "Restore", ariaLabel: "Restore " + d.title, onclick: () => restore(d.id) })))] : []; };
+  $("booksgone").replaceChildren(...deleted("books")); $("showsgone").replaceChildren(...deleted("podcasts"));
+  $("bookgrid").replaceChildren(...(shelf.adding ? [el("p", { className: "soft", role: "status", textContent: "Putting new books on the shelf…" })] : []),
     shelf.books.length ? grid : shelf.adding ? "" : empty("No books yet", "Drop EPUB books here, or choose some.", "Choose books", () => $("pick").click()));
   $("waiting").hidden = !shelf.waiting; $("waiting").textContent = `Adding your podcasts: ${shelf.waiting} to go…`;
   $("failed").hidden = !shelf.failed.length; $("failed").firstChild.textContent = "Couldn't add " + shelf.failed.join("; ") + " ";
@@ -192,8 +200,9 @@ async function away(id, text) {
   if (playing && playing.show.id === id) stop();
   try { await api("/api/delete/" + id, {}); } catch (e) { return note(e.message); }
   await load();
-  note(text, { action: "Undo", run: async () => { try { await api("/api/restore/" + id, {}); await load(); note("Put back"); } catch (e) { note(e.message); } } });
+  note(text, { action: "Undo", run: () => restore(id) });
 }
+async function restore(id) { try { await api("/api/restore/" + id, {}); await load(); note("Put back"); } catch (e) { note(e.message); } }
 
 // Adding books
 const PIECE = 48e6;   // Cloudflare refuses anything over 100 MB in one go
@@ -280,32 +289,53 @@ $("box").addEventListener("keydown", e => { if (e.target.id === "contents") retu
 $("bin").onclick = () => { const id = open.id; $("box").close(); away(id, "Book deleted"); };
 
 // Listening. It stops at the end of an episode, and never starts another by itself.
-let playing = null, saved = 0;
+// A place is saved only if it was played or moved to here: a page left open must not put back an old one.
+let playing = null, saved = 0, moved = false;
+const known = (show, id) => shelf.shows.find(s => s.id === show)?.episodes.find(x => x.id === id);
 function listen(show, id) {
-  const e = shelf.shows.find(s => s.id === show.id)?.episodes.find(x => x.id === id);
+  const e = known(show.id, id);
   if (!e) return load();
-  if (playing && playing.id === id) return audio.play();
-  if (playing) keepPlace();
+  if (playing && playing.id === id) return play();
+  keepPlace(); moved = false;
   playing = { show, id, ready: false, start: e.done ? 0 : e.at };
   $("title").textContent = e.title; $("player").hidden = false; document.body.classList.add("playing");
   audio.src = `/audio/${show.id}/${id}`;
   audio.defaultPlaybackRate = audio.playbackRate = +$("speed").value;
   if (playing.start) audio.currentTime = playing.start;
-  audio.play().catch(() => {});
+  play();
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: e.title, artist: show.title, artwork: show.cover ? [{ src: "/cover/" + show.id, sizes: "400x400", type: "image/jpeg" }] : [] });
 }
+// Sound starts at once, as a phone allows it only straight after a tap. Then it moves if another device has got further on.
+function play() {
+  playing.checked = false;
+  catchUp();
+  audio.play().catch(() => {});
+}
+async function catchUp() {
+  const mine = playing;
+  if (mine.ready) mine.start = audio.currentTime;
+  await flush();
+  if (!unsent().length && await load() && mine === playing && !moved) {
+    const e = known(mine.show.id, mine.id), far = at => Math.abs(at - mine.start) > 2;
+    if (e && far(e.at) && far(e.done ? 0 : e.at)) audio.currentTime = mine.start = e.done ? 0 : e.at;
+  }
+  mine.checked = true;
+}
 function keepPlace() {
-  if (!playing || !playing.ready || !isFinite(audio.duration)) return;
+  if (!moved || !playing || !playing.ready || !isFinite(audio.duration)) return;
+  moved = false;
   saved = audio.currentTime;
   remember(`${playing.show.id}/${playing.id}`, { at: Math.min(audio.currentTime, audio.duration), long: audio.duration });
-  const e = shelf.shows.find(s => s.id === playing.show.id)?.episodes.find(x => x.id === playing.id);
+  const e = known(playing.show.id, playing.id);
   if (e) { e.at = audio.currentTime; e.done = audio.duration - audio.currentTime < 10; }
 }
 function stop() { keepPlace(); flush(); playing = null; audio.pause(); audio.removeAttribute("src"); audio.load(); $("player").hidden = true; document.body.classList.remove("playing"); draw(); }
-const skip = by => { audio.currentTime = Math.max(0, Math.min(audio.duration || 0, audio.currentTime + by)); };
+const jump = to => { if (!playing || !playing.ready) return; moved = true; audio.currentTime = Math.max(0, Math.min(audio.duration, to)); };
+const skip = by => jump(audio.currentTime + by);
 audio.onloadedmetadata = () => { if (Math.abs(audio.currentTime - playing.start) > 1) audio.currentTime = playing.start; playing.ready = true; $("seek").max = audio.duration; };
 audio.ontimeupdate = () => {
   if (!playing || !playing.ready) return;
+  if (!audio.paused && playing.checked) moved = true;
   if (!$("seek").matches(":active")) $("seek").value = audio.currentTime;
   $("seek").setAttribute("aria-valuetext", clock(audio.currentTime));
   $("now").textContent = clock(audio.currentTime); $("left").textContent = "−" + clock(audio.duration - audio.currentTime);
@@ -316,20 +346,20 @@ audio.onplay = () => $("play").textContent = "Pause";
 audio.onpause = () => { $("play").textContent = "Play"; keepPlace(); flush(); draw(); };
 audio.onended = () => { keepPlace(); flush(); };
 audio.onerror = () => { if (playing && audio.getAttribute("src")) { note("That episode didn't play. It may have been cleared, or the connection dropped."); playing = null; $("player").hidden = true; document.body.classList.remove("playing"); load(); } };
-$("play").onclick = () => audio.paused ? audio.play() : audio.pause();
+$("play").onclick = () => audio.paused ? play() : audio.pause();
 $("back").onclick = () => skip(-15); $("on").onclick = () => skip(30); $("stop").onclick = stop;
-$("seek").onchange = () => { audio.currentTime = +$("seek").value; };
+$("seek").onchange = () => jump(+$("seek").value);
 $("speed").append(...[0.8, 1, 1.2, 1.4, 1.6, 1.8, 2, 2.5].map(n => new Option(n + "×", n)));
 $("speed").value = localStorage.speed || 1; if (!$("speed").value) $("speed").value = 1;
 $("speed").onchange = () => { localStorage.speed = $("speed").value; audio.defaultPlaybackRate = audio.playbackRate = +$("speed").value; };
-if ("mediaSession" in navigator) for (const [name, run] of Object.entries({ play: () => audio.play(), pause: () => audio.pause(), seekbackward: () => skip(-15), seekforward: () => skip(30), previoustrack: () => skip(-15), nexttrack: () => skip(30), seekto: d => { audio.currentTime = d.seekTime; } })) try { navigator.mediaSession.setActionHandler(name, run); } catch {}
+if ("mediaSession" in navigator) for (const [name, run] of Object.entries({ play: () => playing && play(), pause: () => audio.pause(), seekbackward: () => skip(-15), seekforward: () => skip(30), previoustrack: () => skip(-15), nexttrack: () => skip(30), seekto: d => jump(d.seekTime) })) try { navigator.mediaSession.setActionHandler(name, run); } catch {}
 
 // Coming back to the page: another device may have moved on since
 document.addEventListener("visibilitychange", async () => {
-  if (document.hidden) { if (!audio.paused) keepPlace(); return flush(); }
-  if (unsent.size || !await load()) return;
-  const e = playing && audio.paused && shelf.shows.find(s => s.id === playing.show.id)?.episodes.find(x => x.id === playing.id);
-  if (e && Math.abs(e.at - audio.currentTime) > 2) audio.currentTime = e.at;
+  if (document.hidden) { keepPlace(); return flush(); }
+  if (playing && audio.paused) await catchUp();
+  else { await flush(); if (!unsent().length) await load(); }
+  if (unsent().length) return;
   const place = open && open.frame && !open.data && shelf.books.find(b => b.id === open.id)?.place;
   if (place && place !== open.place) tell({ place });
 });
@@ -370,7 +400,7 @@ addEventListener("dragenter", e => { if (!files(e)) return; e.preventDefault(); 
 addEventListener("dragover", e => { if (files(e)) e.preventDefault(); });
 addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("drop").hidden = true; } });
 addEventListener("drop", e => { if (!files(e)) return; e.preventDefault(); depth = 0; $("drop").hidden = true; upload(e.dataTransfer.files); });
-draw(); load();
+draw(); flush().then(load);   // places kept from last time go first
 </script>
 </body>
 </html>

@@ -633,8 +633,13 @@ class Handler(BaseHTTPRequestHandler):
         return self.rfile.read(size)
 
     def place(self, item, episode):
-        """Remembers where he stopped: seconds into an episode, or chapter and letter in a book."""
-        b = json.loads(self.small())
+        """Remembers where he stopped: seconds into an episode, or chapter and letter in a book. A place sent late, with the
+        time it was reached, never replaces a newer one: the newer one goes back instead."""
+        b, now = json.loads(self.small()), time.time() * 1000
+        when = float(b.get("time", now))
+        if not (math.isfinite(when) and when > 0):
+            raise ValueError("bad time")
+        when = int(min(when, now))
         if episode:
             at, long = float(b["at"]), float(b["long"])
             if not (math.isfinite(at) and math.isfinite(long) and 0 <= at <= long + 1):
@@ -645,8 +650,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("bad place")
             new = {"ebookLocation": b["place"], "ebookProgress": b["done"]}
         with LOCK:
-            engine("PATCH", f"/api/me/progress/{item}" + (f"/{episode}" if episode else ""), new)
-        self.reply(200, {"ok": True})
+            p = progress().get((item, episode))
+            newer = p and "time" in b and p["lastUpdate"] > when
+            if not newer:
+                keep_place(item, episode, new, when, not p)
+        if not newer:
+            return self.reply(200, {"ok": True, "saved": True})
+        self.reply(200, {"ok": True, "saved": False, "time": p["lastUpdate"]} | (
+            {"at": p["currentTime"], "long": p["duration"], "done": p["isFinished"]} if episode else {"place": p["ebookLocation"], "done": p["ebookProgress"]}))
 
     def act(self, path, q):
         m = re.fullmatch(rf"/api/(place|delete|restore)/({UUID})(?:/({UUID}))?", path)
