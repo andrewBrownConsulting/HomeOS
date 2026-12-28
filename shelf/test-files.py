@@ -53,17 +53,21 @@ def lie(name, true, said):
         f.write(data.replace(struct.pack("<I", true), struct.pack("<I", said)))
 
 
-def feed(name, title, episodes, when=lambda n: formatdate(1.79e9 + n * 86400), about=""):
+def feed(name, title, episodes, when=lambda n: formatdate(1.79e9 + n * 86400), about="", called="Episode {}"):
     """episodes: (number, address). A higher number is newer."""
-    rows = "".join(f'<item><title>Episode {n}</title><guid>{name}-{n}</guid><description>&lt;b&gt;About&lt;/b&gt; number {n} &lt;script&gt;bad()&lt;/script&gt;{about}</description><pubDate>{when(n)}</pubDate><enclosure url="{a}" type="audio/mpeg" length="1000"/></item>' for n, a in episodes)
+    rows = "".join(f'<item><title>{called.format(n)}</title><guid>{name}-{n}</guid><description>&lt;b&gt;About&lt;/b&gt; number {n} &lt;script&gt;bad()&lt;/script&gt;{about}</description><pubDate>{when(n)}</pubDate><enclosure url="{a}" type="audio/mpeg" length="1000"/></item>' for n, a in episodes)
     with open(f"{T}/feeds/{name}.part", "w") as f:
         f.write(f'<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>{title}</title><itunes:author>HomeOS Tests</itunes:author><description>Made for testing</description><itunes:image href="http://feeds:8000/cover.png"/>{rows}</channel></rss>')
     os.replace(f"{T}/feeds/{name}.part", f"{T}/feeds/{name}.xml")
 
 
 here = lambda n: (n, f"http://feeds:8000/{n}.mp3")
+news = lambda *all: feed("news", "Daily News", [(n, f"http://feeds:8000/news{n}.mp3") for n in all], called="The News")
 if WHAT == "more":   # two new episodes come out
     feed("garden", "The Test Garden", [here(n) for n in range(1, 8)])
+    news(4, 3, 2, 1)
+elif WHAT == "news":   # the old ones have left the feed
+    news(8, 7, 6)
 elif WHAT == "undated":
     feed("undated", "No Dates", [here(n) for n in range(5, 0, -1)], when=lambda n: "soon")
 else:
@@ -97,6 +101,7 @@ else:
         f.write((b"PK\1\2" + bytes(42)) * 400000 + struct.pack("<4sHHHHIIH", b"PK\5\6", 0, 0, 65535, 65535, 400000 * 46, 0, 0))
     feed("garden", "The Test Garden", [here(n) for n in range(1, 6)])
     feed("second", "Second Show", [here(8)])
+    news(3, 2, 1)
     feed("summer", "Summer Show", [here(n) for n in range(1, 7)], when=lambda n: f"Mon, 0{n} Jul 2024 00:00:00 {'BST' if n > 4 else 'GMT'}")   # the engine can't read BST
     feed("undated", "No Dates", [here(n) for n in range(4, 0, -1)], when=lambda n: "soon")
     feed("huge", "Huge Show", [here(n) for n in range(1, 1001)], about="Very long notes. " * 700)

@@ -7,9 +7,10 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
 
 (async () => {
   const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
-  const visit = async options => {
+  const visit = async (options, slow = 0) => {
     const context = await browser.newContext(options), page = await context.newPage();
     await context.addCookies([{ name: "login", value: "yes", url, sameSite: "Strict", httpOnly: true }]);   // stands in for Cloudflare's
+    await context.addInitScript(slow => { const real = Date.now; Date.now = () => real() - slow; }, slow);
     page.said = []; page.asked = [];
     page.on("console", m => m.type() === "error" && page.said.push(m.text())); page.on("pageerror", e => page.said.push(String(e)));
     page.on("request", r => { if (r.url().endsWith("/reader")) r.allHeaders().then(h => page.login = h.cookie); page.asked.push([r.frame() === page.mainFrame() ? "page" : "reader", r.url().replace(url, "")]); });
@@ -29,7 +30,7 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
     for (let n; (n = w.nextNode());) for (const m of n.data.matchAll(/sentence (\d+)/g)) { r.setStart(n, m.index); r.setEnd(n, m.index + 1); const b = r.getBoundingClientRect(); if (b.left >= 0 && b.left < innerWidth) return +m[1]; }
   });
 
-  const small = await visit(phone), wide = await visit(desk);
+  const small = await visit(phone), wide = await visit(desk, 300000);   // the desktop's clock is five minutes slow
   await small.waitForFunction(() => [...document.querySelectorAll("#books img")].filter(i => i.naturalWidth).length === 3); await shot(small, "phone-books"); await shot(wide, "desktop-books");
   let frame = await openBook(small, "A Plain Book");
   const first = await sentence(frame);
@@ -115,6 +116,7 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   await small.click("#play"); await small.waitForTimeout(1000);
   ok("Play on a page left open goes on from the other device's place", await small.evaluate(() => { const t = document.getElementById("audio").currentTime; return t >= 20 && t < 25; }), true);
   await small.click("#play"); await small.waitForTimeout(500);
+  await small.evaluate(() => jump(audio.currentTime + 5)); await small.waitForTimeout(1200);   // a small move while paused
   await wide.click("#play"); await wide.waitForTimeout(500);
   await wide.evaluate(() => { document.getElementById("audio").currentTime = 59; });
   await wide.waitForFunction(() => document.getElementById("audio").ended); await wide.waitForTimeout(800);
