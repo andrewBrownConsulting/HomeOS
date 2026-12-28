@@ -30,7 +30,7 @@ What an app gets, and has to live with:
   refused: `privileged`, `cap_add`, `devices`, the server's own network, folders, secrets or configs outside its own, or volumes and
   networks from elsewhere.
 - `/status/last-backup` in its web service: a file whose date is the app's last good backup. It isn't there before the first one.
-- Files on the Storage Box always belong to root and can't change owner, so whatever writes them must run as root. Databases,
+- Files on the Storage Box always belong to root and can't change owner, so whatever writes them must run as root (reading them works for anyone). Databases,
   SQLite included, belong in a volume and never in `files`.
 - SQLite files in volumes are found and copied safely while in use. Any other kind of database must be made safe by the app.
 - A file `.homeos` in the files folder must stay there. It proves that the folder is really the app's.
@@ -52,6 +52,8 @@ What an app gets, and has to live with:
      top folder. Without a Storage Box, use `"box": null`.
    - `credentials.json`: the tunnel's credentials
    - `backup.env` from `backup.example.env`. Save `RESTIC_PASSWORD` in a password manager: without it the backups can't be read.
+   - `NAME.env`, only for an app that needs passwords or settings of its own: `KEY=value` lines, without quotes. They fill in
+     `${KEY}` in the app's `compose.yaml`.
 4. `server/setup.sh root@SERVER`. With a new server it stops once, to show the key to add to the Storage Box
    (which needs SSH support switched on). Add it, compare the fingerprint, and run it again.
 
