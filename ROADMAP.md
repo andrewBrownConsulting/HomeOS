@@ -26,8 +26,8 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 1. Way in
    - [ ] **The phone's own key**: a Cloudflare Access service token, checked by every app. Everything below needs it. Waits for Andy: it changes the login rules
 2. Photos
-   - [ ] **Camera**: every photo and video is sent by itself, and the phone says when it is safely stored. Built and tested (PhoneOS branch `photo-sender`); waits for the key, then a test on the phone
-   - [ ] **Gallery**: shows the new photo library
+   - [ ] **Camera**: every photo and video is sent by itself, and the phone says when it is safely stored. Built and tested (PhoneOS branch `photo-sender`); works on a pretend phone; waits for the key, then a test on the real one
+   - [ ] **Gallery**: shows the new photo library next to the home one. Built and tested the same way, same branch; waits for the key
 3. Nothing lost with the phone
    - [ ] **Notes**: sync both ways, with old versions kept
    - [ ] **Clock alarms and Maps places**: a copy, so a lost phone gets them back
