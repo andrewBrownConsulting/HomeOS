@@ -6,7 +6,7 @@ services:
     image: homeos-shelf
     restart: unless-stopped
     ports: ["127.0.0.1:${PORT:-3700}:3700"]
-    environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}" }   # set only on the server, behind the Cloudflare login
+    environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}", BASE_PATH: "${BASE_PATH:-}" }   # set only on the server, behind the Cloudflare login
     depends_on: [shelf-engine]
     networks: [default, shelf-engine]
     volumes:

@@ -8,7 +8,7 @@
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; background: #0f0f14; color: #fff; font: 16px/1.4 system-ui, -apple-system, Roboto, sans-serif; }
-  header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 12px max(16px, env(safe-area-inset-left), calc(50vw - 534px)); background: #0f0f14ee; }
+  header { position: sticky; top: var(--tabs, 0px); z-index: 2; display: flex; align-items: center; gap: 8px; padding: 12px max(16px, env(safe-area-inset-left), calc(50vw - 534px)); background: #0f0f14ee; }
   header nav { flex: 1; display: flex; gap: 4px; }
   h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   h2 { font-size: 20px; margin: 0 0 12px; }
@@ -68,10 +68,12 @@
   #found { margin-top: 12px; } #found .episode { padding: 10px 0; border: 0; }
   #drop { position: fixed; inset: 12px; z-index: 5; border: 3px dashed #3b82f6; border-radius: 20px; background: #0f0f14e6; display: grid; place-items: center; font-size: 24px; font-weight: 600; pointer-events: none; }
   @media (max-width: 520px) { #box nav button { padding: 0 12px; } .tab { font-size: 18px; padding: 0 8px; } #player button, #player select { padding: 0 11px; } }
+  .tabs header nav { visibility: hidden; }   /* the site's own tabs do this */
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
+<!-- tabs -->
 <header><h1>Shelf</h1><nav aria-label="Shelf"><button class="tab" id="tabbooks">Books</button><button class="tab" id="tabpodcasts">Podcasts</button></nav><button class="main" id="add">Add books</button></header>
 <main>
   <p class="warn" id="lost" role="alert" hidden>The file drive isn't connected. Your place is safe, but books and episodes won't open until it's back.</p>
@@ -136,7 +138,7 @@ async function flush() {
   for (const key of unsent()) {
     const body = localStorage[key];
     let over;
-    try { over = (await api("/api/place/" + key.slice(6), { ...JSON.parse(body), now: Date.now() }, { keepalive: true })).ok; } catch (e) { over = e.code === 400 || e.code === 404; }
+    try { over = (await api("api/place/" + key.slice(6), { ...JSON.parse(body), now: Date.now() }, { keepalive: true })).ok; } catch (e) { over = e.code === 400 || e.code === 404; }
     if (!over) { clearTimeout(sending); sending = setTimeout(flush, 10000); }
     else if (localStorage[key] === body) delete localStorage[key];
   }
@@ -146,7 +148,7 @@ const clock = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 36
 const day = t => t ? new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "";
 function art(item, small) {
   const box = el("div", { className: small ? "art small" : "art" }, el("span", { textContent: small ? item.title[0] : item.title }));
-  const src = item.art || (item.cover && "/cover/" + item.id);
+  const src = item.art || (item.cover && "cover/" + item.id);
   if (src) box.append(el("img", { src, alt: "", loading: "lazy", onerror: e => e.target.remove() }));
   return box;
 }
@@ -189,7 +191,7 @@ function draw() {
 async function load() {
   clearTimeout(loadTimer);
   try {
-    const got = await api("/api/shelf"), same = JSON.stringify(got) === JSON.stringify(shelf);
+    const got = await api("api/shelf"), same = JSON.stringify(got) === JSON.stringify(shelf);
     shelf = got;
     if (!same) draw();
     if (shelf.adding || shelf.waiting || shelf.shows.some(s => s.coming)) loadTimer = setTimeout(load, 3000);
@@ -198,20 +200,20 @@ async function load() {
 }
 async function away(id, text) {
   if (playing && playing.show.id === id) stop();
-  try { await api("/api/delete/" + id, {}); } catch (e) { return note(e.message); }
+  try { await api("api/delete/" + id, {}); } catch (e) { return note(e.message); }
   await load();
   note(text, { action: "Undo", run: () => restore(id) });
 }
-async function restore(id) { try { await api("/api/restore/" + id, {}); await load(); note("Put back"); } catch (e) { note(e.message); } }
+async function restore(id) { try { await api("api/restore/" + id, {}); await load(); note("Put back"); } catch (e) { note(e.message); } }
 
 // Adding books
 const PIECE = 48e6;   // Cloudflare refuses anything over 100 MB in one go
 async function send(file, progress) {
   const name = encodeURIComponent(file.name);
-  if (file.size <= PIECE) return post(`/api/upload?name=${name}`, file, progress);
+  if (file.size <= PIECE) return post(`api/upload?name=${name}`, file, progress);
   const id = "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
-  for (let from = 0; from < file.size; from += PIECE) await post(`/api/part?parts=${id}&from=${from}`, file.slice(from, from + PIECE), n => progress(from + n));
-  return post(`/api/upload?name=${name}&parts=${id}`, null, () => {});
+  for (let from = 0; from < file.size; from += PIECE) await post(`api/part?parts=${id}&from=${from}`, file.slice(from, from + PIECE), n => progress(from + n));
+  return post(`api/upload?name=${name}&parts=${id}`, null, () => {});
 }
 function post(path, body, progress) {
   return new Promise((done, fail) => {
@@ -252,9 +254,9 @@ async function read(id) {
   $("box").showModal();
   const mine = open = { id };
   try {
-    const [data] = await Promise.all([fetch("/book/" + id).then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "The book didn't arrive"); return r.arrayBuffer(); }), flush().then(load)]);
+    const [data] = await Promise.all([fetch("book/" + id).then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "The book didn't arrive"); return r.arrayBuffer(); }), flush().then(load)]);
     if (open !== mine) return;
-    const frame = el("iframe", { title: "Book", src: "/reader" });
+    const frame = el("iframe", { title: "Book", src: "reader" });
     frame.setAttribute("sandbox", "allow-scripts");
     Object.assign(open, { data, frame, place: shelf.books.find(b => b.id === id)?.place });
     $("stage").replaceChildren(frame);
@@ -299,11 +301,11 @@ function listen(show, id) {
   keepPlace(); moved = false;
   playing = { show, id, ready: false, start: e.done ? 0 : e.at };
   $("title").textContent = e.title; $("player").hidden = false; document.body.classList.add("playing");
-  audio.src = `/audio/${show.id}/${id}`;
+  audio.src = `audio/${show.id}/${id}`;
   audio.defaultPlaybackRate = audio.playbackRate = +$("speed").value;
   if (playing.start) audio.currentTime = playing.start;
   play();
-  if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: e.title, artist: show.title, artwork: show.cover ? [{ src: "/cover/" + show.id, sizes: "400x400", type: "image/jpeg" }] : [] });
+  if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: e.title, artist: show.title, artwork: show.cover ? [{ src: "cover/" + show.id, sizes: "400x400", type: "image/jpeg" }] : [] });
 }
 // Sound starts at once, as a phone allows it only straight after a tap. Then it moves if another device has got further on.
 function play() {
@@ -370,11 +372,11 @@ $("ask").onsubmit = async e => {
   e.preventDefault();
   $("found").replaceChildren(el("p", { className: "soft", textContent: "Searching…" }));
   try {
-    const got = await api("/api/search?q=" + encodeURIComponent($("words").value));
+    const got = await api("api/search?q=" + encodeURIComponent($("words").value));
     $("found").replaceChildren(...(got.length ? got.map(p => el("div", { className: "episode" }, art(p, true), el("div", { className: "two" }, el("b", { textContent: p.title }), el("small", { textContent: p.author })),
       el("button", { textContent: "Follow", ariaLabel: "Follow " + p.title, onclick: async ev => {
         const button = ev.target; button.disabled = true; button.textContent = "Adding…";
-        try { await api("/api/follow", { feed: p.feed }); button.textContent = "Following"; load(); } catch (err) { button.disabled = false; button.textContent = "Follow"; note(err.message); }
+        try { await api("api/follow", { feed: p.feed }); button.textContent = "Following"; load(); } catch (err) { button.disabled = false; button.textContent = "Follow"; note(err.message); }
       } }))) : [el("p", { className: "soft", textContent: "Nothing found" })]));
   } catch (err) { $("found").replaceChildren(el("p", { className: "soft", textContent: err.message })); }
 };
@@ -383,14 +385,15 @@ $("find").onclose = () => document.body.append($("note"));
 $("opml").onchange = async e => {
   const file = e.target.files[0]; e.target.value = "";
   if (!file) return;
-  try { const r = await api("/api/opml", file); $("find").close(); go("podcasts"); await load(); note(r.found === 1 ? "Adding 1 podcast" : `Adding ${r.found} podcasts`); } catch (err) { note(err.message); }
+  try { const r = await api("api/opml", file); $("find").close(); go("podcasts"); await load(); note(r.found === 1 ? "Adding 1 podcast" : `Adding ${r.found} podcasts`); } catch (err) { note(err.message); }
 };
 $("keep").append(...[1, 2, 3, 5, 10, 20, 50].map(n => new Option(n, n)));
-$("keep").onchange = async () => { try { await api("/api/keep", { keep: +$("keep").value }); note("Saved"); } catch (e) { note(e.message); } load(); };
+$("keep").onchange = async () => { try { await api("api/keep", { keep: +$("keep").value }); note("Saved"); } catch (e) { note(e.message); } load(); };
 
-$("seen").onclick = async () => { try { await api("/api/seen", {}); } catch (e) { note(e.message); } load(); };
+$("seen").onclick = async () => { try { await api("api/seen", {}); } catch (e) { note(e.message); } load(); };
 
-function go(where) { tab = where; history.replaceState(null, "", "#" + where); draw(); }
+function go(where) { history.replaceState(null, "", "#" + where); dispatchEvent(new Event("hashchange")); }
+addEventListener("hashchange", () => { tab = location.hash === "#podcasts" ? "podcasts" : "books"; draw(); });
 $("tabbooks").onclick = () => go("books"); $("tabpodcasts").onclick = () => go("podcasts");
 $("add").onclick = () => tab === "books" ? $("pick").click() : $("find").showModal();
 $("pick").onchange = e => { const files = [...e.target.files]; e.target.value = ""; upload(files); };

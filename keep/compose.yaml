@@ -6,6 +6,7 @@ services:
     image: homeos-keep
     restart: unless-stopped
     ports: ["127.0.0.1:${PORT:-3700}:3700"]
+    environment: { BASE_PATH: "${BASE_PATH:-}" }
     volumes:
       - data:/data
       # Contents over 1 MB. On the server FILES_DIR is a network drive with a marker file on it, and nothing is read or

@@ -15,6 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
 DATA = os.environ.get("DATA", "/data")
+BASE = os.environ.get("BASE_PATH", "")   # such as "/notes", when it shares its site with other apps
+TABS = b'<script src="/tabs.js"></script>' if BASE else b""   # the site's own bar, from its front page
 PUBLIC = os.environ.get("PUBLIC_HOST")   # set only on the server, where the tunnel refuses anyone without a Cloudflare login
 HOSTS = (PUBLIC,) if PUBLIC else ("localhost", "127.0.0.1")
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
@@ -273,6 +275,20 @@ def clean(path):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def parse_request(self):
+        """On a site shared with other apps, our own path comes first in every address."""
+        if not super().parse_request():
+            return False
+        if BASE and self.path.split("?")[0] == BASE:
+            self.send_response(308)
+            self.send_header("Location", BASE + "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+        if BASE and self.path.startswith(BASE + "/"):
+            self.path = self.path[len(BASE):]
+        return True
     timeout = 120   # a phone that lost its connection doesn't say so
     left = 0        # how much of the request's body hasn't been read yet
 
@@ -334,7 +350,7 @@ class Handler(BaseHTTPRequestHandler):
     def get(self, path, q):
         if path == "/":
             with open(PAGE, "rb") as f:
-                return self.reply(200, f.read(), "text/html; charset=utf-8", **{"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"})
+                return self.reply(200, f.read().replace(b"<!-- tabs -->", TABS), "text/html; charset=utf-8", **{"Content-Security-Policy": f"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' {self.headers['Host'] + '/tabs.js' if BASE else ''}; connect-src 'self'; frame-ancestors 'none'"})
         if path == "/api/files":
             return self.reply(200, STORE.files(q.get("under", "")))
         if path == "/api/versions":

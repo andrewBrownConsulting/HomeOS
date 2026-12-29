@@ -95,11 +95,12 @@ def read_app(name, private):
     need(matches(NAME, name), f"{name}: an app's name is small letters, digits and dashes")
     need(name not in ("server", "backup"), f"{name}: an app can't have this name, because the server uses it")
     need(isinstance(private, dict), f"{name}: its settings must be an object")
-    extra = set(private) - {"host", "access_tag", "memory", "folder", "box"}
+    extra = set(private) - {"host", "path", "access_tag", "memory", "folder", "box"}
     need(not extra, f"{name}: unknown settings: {', '.join(sorted(extra))}")
     # The one rule that matters most: without its own login tag, an app would be open to everyone.
     need(matches(r"[0-9a-f]{64}", private.get("access_tag")), f"{name}: REFUSED, no Access application tag (64 letters and digits), so nothing would check the login")
     need(matches(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}", private.get("host")), f"{name}: needs its own full hostname")
+    need("path" not in private or matches(r"/[a-z0-9-]+", private["path"]) and private["path"] != "/api", f'{name}: path must be like "/notes"')
     need(matches(r"[1-9][0-9]*[MG]", private.get("memory")), f'{name}: needs a memory limit such as "700M"')
 
     folder = app_folder(name, private)
@@ -135,7 +136,13 @@ def settings():
     need(s.setdefault("box", None) is None or matches(r"[\w.-]+@[\w.-]+", s["box"]), "settings.json: box must be user@host, or null to keep files on the server")
     need(isinstance(s.get("apps"), dict) and s["apps"], "settings.json: no apps chosen")
     s["apps"] = [read_app(name, private) for name, private in s["apps"].items()]
-    for key, what in (("host", "hostname"), ("access_tag", "Access application tag"), ("files", "files folder"), ("on_box", "Storage Box folder")):
+    # Apps may live on one site, each under its own path. A site has one login, and no other site may share it.
+    sites = {a["host"]: a["access_tag"] for a in s["apps"]}
+    need(all(sites[a["host"]] == a["access_tag"] for a in s["apps"]), "Apps on one hostname need the same Access application tag")
+    need(len(set(sites.values())) == len(sites), "Two hostnames share one Access application tag; each needs its own")
+    for a in s["apps"]:
+        a["at"] = a["host"] + a.get("path", "")
+    for key, what in (("at", "hostname and path"), ("files", "files folder"), ("on_box", "Storage Box folder")):
         seen = [a[key] for a in s["apps"] if a[key]]
         need(len(seen) == len(set(seen)), f"Two apps share one {what}; each needs its own")
     return s
@@ -184,8 +191,9 @@ def chosen(name):
 
 def tunnel_config(s):
     """JSON is valid YAML, so nothing in a setting can change the meaning of this file."""
-    rules = [{"hostname": a["host"], "service": f"http://{a['alias']}:{a['port']}",
-              "originRequest": {"access": {"required": True, "teamName": s["team"], "audTag": [a["access_tag"]]}}} for a in s["apps"]]
+    # The first rule that fits is used, so on each site the app without a path comes last and gets the rest.
+    rules = [{"hostname": a["host"], **({"path": f"^{a['path']}(/|$)"} if a.get("path") else {}), "service": f"http://{a['alias']}:{a['port']}",
+              "originRequest": {"access": {"required": True, "teamName": s["team"], "audTag": [a["access_tag"]]}}} for a in sorted(s["apps"], key=lambda a: not a.get("path"))]
     return json.dumps({"tunnel": s["tunnel"], "credentials-file": "/etc/cloudflared/credentials.json",
                        "ingress": rules + [{"service": "http_status:404"}]}, indent=2) + "\n"
 
@@ -216,7 +224,7 @@ def guard(app, c):
 def build(app):
     """The app's own compose file as it runs here: no ports, its hostname, its files, its memory limit, and the tunnel's network."""
     name = app["name"]
-    env = {**os.environ, **env_file(name), "PUBLIC_HOST": app["host"], **({"FILES_DIR": app["root"]} if app["files"] else {})}
+    env = {**os.environ, **env_file(name), "PUBLIC_HOST": app["host"], "BASE_PATH": app.get("path", ""), **({"FILES_DIR": app["root"]} if app["files"] else {})}
     c = json.loads(run("docker", "compose", "-p", app["project"], "-f", app["folder"] + "/compose.yaml", "config", "--format", "json",
                        stdout=subprocess.PIPE, env=env).stdout)
     need(app["service"] in c["services"], f"{name}: compose.yaml has no service {app['service']}")
@@ -230,7 +238,7 @@ def build(app):
                 v.setdefault("bind", {})["create_host_path"] = False
     web = c["services"][app["service"]]
     web.setdefault("restart", "unless-stopped")
-    web["environment"] = {**(web.get("environment") or {}), "PUBLIC_HOST": app["host"]}
+    web["environment"] = {**(web.get("environment") or {}), "PUBLIC_HOST": app["host"], "BASE_PATH": app.get("path", "")}
     web["volumes"] = [v for v in web.get("volumes", []) if v["target"] != "/status"]
     # The front page may see every app's address and last backup. Any other app sees only its own.
     web["volumes"].append({"type": "bind", "source": f"{STATE}/status" + ("" if name == "hub" else "/" + name), "target": "/status", "read_only": True})
@@ -495,7 +503,7 @@ def get_ready():
         "labels": {"homeos.config": hashlib.sha256((config + credentials).encode()).hexdigest()},
         "volumes": [folder + ":/etc/cloudflared:ro"], "networks": list(networks)}}, "networks": networks}, indent=1))
     install(s)
-    write(STATE + "/status/apps.json", json.dumps({a["name"]: a["host"] for a in s["apps"]}), 0o644)
+    write(STATE + "/status/apps.json", json.dumps({a["name"]: a["at"] for a in s["apps"]}), 0o644)
     for app in s["apps"]:
         if run("docker", "network", "inspect", app["project"] + "-web", check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
             run("docker", "network", "create", app["project"] + "-web", stdout=subprocess.DEVNULL)

@@ -56,7 +56,13 @@ refused("an app with no login tag", "REFUSED", lambda s: s["apps"]["alpha"].pop(
 for tag in ("", None, "ACCESS_APP_AUD", ["a" * 64], "a" * 63, "a" * 64 + "\n"):
     refused(f"the login tag {str(tag)[:20]!r}", "REFUSED", alpha(access_tag=tag))
 refused("a login tag used twice", "share one Access", alpha(access_tag="b" * 64))
-refused("a hostname used twice", "share one hostname", alpha(host="beta.example.com"))
+refused("two apps at one address", "share one hostname", alpha(host="beta.example.com", access_tag="b" * 64))
+refused("one site with two logins", "same Access", alpha(host="beta.example.com", path="/alpha"))
+for path in ("alpha", "/", "/a/b", "/a.*", "/api", None):
+    refused(f"the path {path!r}", "path must", alpha(path=path))
+site = result(alpha(host="beta.example.com", path="/alpha", access_tag="b" * 64))
+ok("one site: the app with a path comes first, and both check the login", [(r.get("path"), r["service"], r["originRequest"]["access"]["required"]) for r in json.loads(homeos.tunnel_config(site))["ingress"][:-1]],
+   [("^/alpha(/|$)", "http://homeos-alpha:8000", True), (None, "http://homeos-beta:8000", True)])
 refused("a wildcard hostname", "hostname", alpha(host="*.example.com"))
 refused("no memory limit", "memory", lambda s: s["apps"]["alpha"].pop("memory"))
 refused("a misspelt setting", "unknown", alpha(acces_tag="a" * 64))

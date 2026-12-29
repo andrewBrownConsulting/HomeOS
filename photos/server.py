@@ -14,6 +14,8 @@ from urllib.parse import parse_qs, urlparse
 
 ENGINE, STATE = os.environ.get("ENGINE", "immich:2283"), "/state/engine.json"
 PUBLIC = os.environ.get("PUBLIC_HOST")  # set only on the server, where the tunnel refuses anyone without a Cloudflare login
+BASE = os.environ.get("BASE_PATH", "")   # such as "/photos", when it shares its site with other apps
+TABS = b'<script src="/tabs.js"></script>' if BASE else b""   # the site's own bar, from its front page
 HOSTS = (PUBLIC,) if PUBLIC else ("localhost", "127.0.0.1")
 BACKUP = "/status/last-backup"
 SPARE = 3 * 2**30  # a full disk would stop the database, so refuse uploads before that
@@ -95,6 +97,20 @@ def have(sums):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def parse_request(self):
+        """On a site shared with other apps, our own path comes first in every address."""
+        if not super().parse_request():
+            return False
+        if BASE and self.path.split("?")[0] == BASE:
+            self.send_response(308)
+            self.send_header("Location", BASE + "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+        if BASE and self.path.startswith(BASE + "/"):
+            self.path = self.path[len(BASE):]
+        return True
 
     def reply(self, code, body, kind="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -226,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         m = re.fullmatch(rf"/(thumb|view|full|video|original)/({UUID})", url.path)
         if url.path == "/":
-            self.reply(200, open("/index.html", "rb").read(), "text/html; charset=utf-8")
+            self.reply(200, open("/index.html", "rb").read().replace(b"<!-- tabs -->", TABS), "text/html; charset=utf-8")
         elif url.path == "/icloud.js":
             self.reply(200, open("/icloud.js", "rb").read(), "text/javascript; charset=utf-8")
         elif url.path == "/api/photos":

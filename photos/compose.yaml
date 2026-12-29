@@ -7,6 +7,7 @@ services:
     restart: unless-stopped
     ports: ["127.0.0.1:${PORT:-3600}:3600"]
     depends_on: [immich]
+    environment: { BASE_PATH: "${BASE_PATH:-}" }
     volumes: ["state:/state", "${FILES_DIR:-library}:/library:ro"]   # the library only to see how much space is left
 
   # Pinned to 3.4, the version PhoneOS's Gallery is written against. Immich upgrades but never downgrades.

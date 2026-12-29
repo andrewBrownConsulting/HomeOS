@@ -16,7 +16,7 @@
   button { font: inherit; font-weight: 600; min-height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; cursor: pointer; }
   .main { background: #3b82f6; color: #0b0b10; }
   :focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
-  #app { display: grid; grid-template-columns: 340px 1fr; height: calc(100dvh - 68px); }
+  #app { display: grid; grid-template-columns: 340px 1fr; height: calc(100dvh - 68px - var(--tabs, 0px)); }
   #side { overflow: auto; padding: 0 8px 40px; }
   #find { width: calc(100% - 16px); margin: 0 8px; min-height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid #3a3a48; background: #1c1c26; color: #fff; font: inherit; }
   .row { display: block; width: 100%; padding: 10px 12px; text-align: left; background: none; font-weight: 400; }
@@ -41,11 +41,13 @@
   dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40dvh; overflow: auto; background: #0f0f14; border-radius: 12px; padding: 12px; font: 15px/1.5 system-ui, sans-serif; }
   dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
   dialog .row:hover { background: #2a2a36; }
-  @media (max-width: 760px) { #app { grid-template-columns: 1fr; } #paper { display: none; border: 0; } .open #paper { display: grid; } .open #side, .open header { display: none; } .open #app { height: 100dvh; padding-top: 10px; } #back { display: block; } }
+  @media (max-width: 760px) { #app { grid-template-columns: 1fr; } #paper { display: none; border: 0; } .open #paper { display: grid; } .open #side, .open header { display: none; } .open #app { height: calc(100dvh - var(--tabs, 0px)); padding-top: 10px; } #back { display: block; } }
+  .tabs header nav { visibility: hidden; }   /* the site's own tabs do this */
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
+<!-- tabs -->
 <header><nav aria-label="Parts"><a href="#" id="tonotes" aria-current="page">Notes</a><a href="#Files/" id="tofiles">Files</a></nav><button class="main" id="new">New note</button></header>
 <div id="app">
   <nav id="side" aria-label="Notes"><input id="find" type="search" placeholder="Search notes" aria-label="Search notes"><div id="crumbs" hidden></div><div id="list"></div></nav>
@@ -70,14 +72,14 @@ async function ask(path, options) {
   if (r.type === "opaqueredirect") { location.reload(); throw Error("Signing in again") }
   return r
 }
-const post = (what, q, body) => ask(`/api/${what}?` + new URLSearchParams({by: "web", ...q}), {method: "POST", headers: {"X-HomeOS": "1"}, body})
+const post = (what, q, body) => ask(`api/${what}?` + new URLSearchParams({by: "web", ...q}), {method: "POST", headers: {"X-HomeOS": "1"}, body})
 async function read(sum) {
-  if (!texts.has(sum)) { const r = await ask("/blob/" + sum); if (!r.ok) throw Error("Couldn't open that"); texts.set(sum, await r.text()) }
+  if (!texts.has(sum)) { const r = await ask("blob/" + sum); if (!r.ok) throw Error("Couldn't open that"); texts.set(sum, await r.text()) }
   return texts.get(sum)
 }
 
 async function names(under) {
-  const r = await ask("/api/files?" + new URLSearchParams({under}))
+  const r = await ask("api/files?" + new URLSearchParams({under}))
   if (!r.ok) throw Error()
   return r.json()
 }
@@ -147,7 +149,7 @@ function drawFiles() {
 }
 
 async function past(path) {
-  const r = await ask("/api/versions?" + new URLSearchParams({path})), name = path.split("/").pop()
+  const r = await ask("api/versions?" + new URLSearchParams({path})), name = path.split("/").pop()
   if (!r.ok) throw Error("Couldn't open that")
   const list = (await r.json()).versions
   $("boxname").textContent = name
@@ -158,10 +160,10 @@ async function past(path) {
   $("peek").hidden = $("use").hidden = true; $("box").showModal()
 }
 async function download(sum, name) {   // asks for one byte first, so that a problem is said here and not saved as a file
-  const r = await ask("/blob/" + sum, {headers: {Range: "bytes=0-0"}})
+  const r = await ask("blob/" + sum, {headers: {Range: "bytes=0-0"}})
   if (!r.ok) throw Error(r.status === 503 ? "The storage for big files isn't connected right now. Try again later." : "Couldn't download that")
   await r.body?.cancel()
-  const a = make("a"); a.href = `/blob/${sum}?` + new URLSearchParams({name}); a.download = name; a.click()
+  const a = make("a"); a.href = `blob/${sum}?` + new URLSearchParams({name}); a.download = name; a.click()
 }
 
 async function turn() {   // which part to show is in the address, so the back button works
@@ -211,7 +213,7 @@ const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, "0");
 
 async function versions(path) {
   await save()
-  const list = (await (await ask("/api/versions?" + new URLSearchParams({path}))).json()).versions
+  const list = (await (await ask("api/versions?" + new URLSearchParams({path}))).json()).versions
   $("olds").replaceChildren(...list.map(v => { const row = make("button", "", "row"); row.append(make("b", when(v.saved)), make("span", v.sum ? `Saved on the ${v.by || "phone"}` : `Deleted on the ${v.by || "phone"}`)); row.disabled = !v.sum
     row.onclick = async () => { $("peek").textContent = await read(v.sum); $("peek").hidden = $("use").hidden = false
       $("use").onclick = async () => { const r = await post("put", {path, base: files[path]?.sum ?? "", at: Date.now() / 1000}, await read(v.sum)); $("box").close(); if (!r.ok) return say("Couldn't bring it back. Try again."); open = null; await load(); await show(path) } }

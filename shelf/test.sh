@@ -8,7 +8,7 @@ was=$(docker compose ps -q 2>/dev/null)
 T=$(mktemp -d "${TMPDIR:-/tmp}/shelf-test.XXXXXX") bad=0
 (
 export COMPOSE_PROJECT_NAME=homeos-shelf-test PORT=${TEST_PORT:-37000} FILES_DIR=$T/files FILES_MOUNT=rprivate COMPOSE_FILE=compose.yaml:$T/test.yaml PUBLIC_HOST=
-U=http://localhost:$PORT
+U=http://localhost:$PORT${BASE_PATH:-}   # run it with BASE_PATH=/shelf too: that is how it lives on a shared site
 trap 'docker compose exec -T shelf sh -c "rm -rf /files/* /files/.[!.]*" >/dev/null 2>&1; docker compose down -v -t 3 >/dev/null 2>&1' EXIT
 mkdir "$T/files"; python3 -W ignore test-files.py "$T" all
 # The feed server is on the private test network, so both guards against private addresses are told of this one name.
@@ -37,7 +37,7 @@ c = ctypes.CDLL(None); dev = os.open("/dev/fuse", os.O_RDWR); os.setns(os.open("
 if sys.argv[1] == "back": sys.exit(c.umount2(b"/files", 2))
 sys.exit(c.mount(b"dead", b"/files", b"fuse", 0, b"fd=%d,rootmode=40000,user_id=0,group_id=0" % dev))' "$1" || echo "couldn't change the drive"; done; }
 dying() (
-  export COMPOSE_PROJECT_NAME=homeos-shelf-dying PORT=$((PORT + 1)) FILES_DIR=$T/dying; U=http://localhost:$PORT
+  export COMPOSE_PROJECT_NAME=homeos-shelf-dying PORT=$((PORT + 1)) FILES_DIR=$T/dying; U=http://localhost:$PORT${BASE_PATH:-}
   trap 'docker compose exec -T shelf sh -c "rm -rf /files/* /files/.[!.]*" >/dev/null 2>&1; docker compose down -v -t 3 >/dev/null 2>&1' EXIT
   mkdir "$FILES_DIR"; docker compose up -d shelf >/dev/null 2>&1; up
   drive dead; dead=$(docker compose exec -T shelf-engine ls /files 2>&1 | grep -c "not connected"); sleep 40

@@ -8,5 +8,6 @@ services:
     ports: ["127.0.0.1:${PORT:-3700}:3700"]
     # On the server this is replaced by the real folder: apps.json (who is where) and each app's last backup.
     volumes: ["${STATUS_DIR:-./status}:/status:ro"]
+    environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}" }
     read_only: true
     mem_limit: 64m
