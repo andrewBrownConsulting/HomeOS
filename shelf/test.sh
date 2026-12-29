@@ -86,6 +86,8 @@ ok "place in a book is saved" "$(do_ place/$A '{"place":"1:1520","done":0.4}') $
 ok "a nonsense place is refused" "$(do_ place/$A '{"place":"<b>","done":0.4}') $(do_ place/$A '{"place":"1:1","done":9}') $(do_ place/$A '{"place":"1:1","done":0.1,"time":"x"}')" "400 400 400"
 # late 'place' seconds-ago slow : sends a place in the hostile book, reached that long ago, from a device that many seconds slow
 late() { curl -s -X POST -H 'X-HomeOS: 1' -d "{\"place\":\"$1\",\"done\":0.1,\"time\":$((($(date +%s) - $2 - ${3:-0}) * 1000))${3:+,\"now\":$((($(date +%s) - $3) * 1000))}}" $U/api/place/$H | python3 -c 'import json,sys;r=json.load(sys.stdin);print(r["saved"],r.get("place"))'; }
+for n in $(seq 20); do t=$((($(date +%s) - 5000 + n) * 1000)); do_ place/$H "{\"place\":\"0:1\",\"done\":0.1,\"time\":$t}" >/dev/null; x="$x$(look "book(\"A Hostile Book\")[\"used\"] - $t") "; done
+ok "the time of a place is kept to the millisecond" "$x" "$(printf '0 %.0s' $(seq 20))"; x=
 ok "a place sent late never replaces a newer one" "$(late 0:20 1000) $(late 0:10 2000) $(late 0:30 500) $(look 'book("A Hostile Book")["place"]')" "True None False 0:20 True None 0:30"
 ok "a clock that runs slow doesn't lose places" "$(late 0:7 0) $(late 0:8 0 300) $(late 0:9 1000 300)" "True None True None False 0:8"
 ok "a clock that runs fast can't block later places" "$(late 0:40 -90000) $(sleep 2; late 0:5 0) $(look 'book("A Hostile Book")["place"]')" "True None True None 0:5"
