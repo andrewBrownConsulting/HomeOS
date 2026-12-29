@@ -966,8 +966,8 @@ def state():
 def new():
     """For the front page: the top of the latest paper."""
     found = db("SELECT day, at, paper FROM editions ORDER BY day DESC LIMIT 1")
-    return [{"title": s["headline"], "from": s["sources"][0]["paper"], "at": e["at"], "picture": "picture/" + s["picture"]["id"] if s["picture"] else None, "open": "#" + e["day"]}
-            for e in found for s in json.loads(e["paper"])["stories"][:8]]
+    return [{"title": s["headline"], "from": s["sources"][0]["paper"], "at": e["at"], "picture": "picture/" + s["picture"]["id"] if s["picture"] else None, "open": f"#{e['day']}/{n}"}
+            for e in found for n, s in enumerate(json.loads(e["paper"])["stories"][:8], 1)]
 
 
 def about_me(q):

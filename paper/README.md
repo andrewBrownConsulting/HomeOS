@@ -19,6 +19,7 @@ Without a Claude key it's a plain paper: the papers' own headlines and first wor
 - **What Claude is sent**: your "about me" and interests, and the items' headlines, papers, times and texts. Nothing else.
 - **What is checked here**: links are made from the item numbers Claude names, never from its text. A story without a source, with a quote (in double or single marks) its sources don't have, with a
   long run of copied words or with a web address is dropped. Numbers and names can't be checked this way, so the page says it may be wrong.
+- **The page** is laid out like a printed one: as many columns as fit, each story in the shortest, then text trimmed, pictures stretched and type enlarged until all columns end level (`fit()` in `index.html`). A story opens whole at `#day/number`.
 - **Without Claude**, or when it fails or the month's money is used up, the plain paper is there, and the page says why.
   It goes by the words you share with a story, how many papers tell it, and which names are suddenly everywhere. One chance word never makes the lead.
 - **Pictures** are the ones in the feeds, with their credit. They come through this server, only from the papers' four picture hosts, and stay as long as the paper they are in, 150 MB at most.
