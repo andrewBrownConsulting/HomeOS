@@ -771,7 +771,7 @@ class Handler(BaseHTTPRequestHandler):
         time it was reached, never replaces a newer one: the newer one goes back instead. "now" is the device's own clock, which
         may be wrong, so what counts is how long before that the place was reached."""
         b, now = json.loads(self.small()), time.time() * 1000
-        when = float(b.get("time", now)) + now - float(b.get("now", now))
+        when = float(b.get("time", now)) + (now - float(b.get("now", now)))   # in this order, or rounding can lose a millisecond
         if not (math.isfinite(when) and when > 0):
             raise ValueError("bad time")
         when = int(min(when, now))
