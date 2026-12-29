@@ -1,5 +1,6 @@
 """HomeOS Shelf: books and podcasts. Audiobookshelf keeps the library and fetches the feeds behind it."""
 import base64
+import contextlib
 import hashlib
 import html
 import ipaddress
@@ -19,7 +20,7 @@ import urllib.request
 import zipfile
 from email.utils import mktime_tz, parsedate_tz
 from html.parser import HTMLParser
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 from xml.etree import ElementTree
@@ -37,6 +38,9 @@ SPARE = int(os.environ.get("SPARE", 3 * 2**30))   # a full disk would stop the d
 PARTS = "/state/parts"   # Cloudflare refuses requests over 100 MB, so the page sends big files in pieces
 BIN_DAYS = {"books": 30, "podcasts": 1}         # how long a deleted book or unfollowed show can come back
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+TIME = r"(?:(\d{1,2}):(?=[0-5]\d:))?(\d{1,3}):([0-5]\d)(?!:?\d)"   # 4:05 or 1:04:05
+CHAPTER = re.compile(rf"\W*{TIME}(?:\s*[-–—]\s*{TIME})?+(?!\s*[ap]\.?m\b)[\s)\]:|–—•.-]*(.*)", re.I)   # a line of notes: "(4:05) - Guest"
+HEADED = re.compile(r"[^\d:]{1,60}?(?::|(?<=[^\W\d])(?=\d)|(?=\W(?:0?0:)?0?0:00\b))")   # what a heading leaves before the first time: "Chapters: 0:00", "Chapters0:00"
 ART = r"is\d(?:-ssl)?\.mzstatic\.com/image/[\w./%-]+\.(?:jpg|png|webp)"   # Apple's own picture store, nowhere else
 SOUND = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".m4b": "audio/mp4", ".mp4": "audio/mp4", ".aac": "audio/aac",
          ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac", ".wav": "audio/wav"}
@@ -161,6 +165,29 @@ def plain(text, most=600):
     return " ".join(html.unescape(re.sub(r"<[^>]*>", " ", text or "")).split())[:most]
 
 
+def noted(notes, long):
+    """The chapters listed in an episode's notes, one to a line, as (seconds, name). Any other times would mislead, so none at
+    all unless every one is later than the last and within the episode."""
+    lines = html.unescape(re.sub(r"<[^>]*>", "", re.sub(r"</?(?:br|p|li|ol|ul)\b[^>]*>", "\n", notes or ""))).splitlines()
+    lines = [line for line in lines if line.strip()]
+    read = lambda line: (m := CHAPTER.match(line)) and re.search(r"\w", m[7]) and (int(m[1] or 0) * 3600 + int(m[2]) * 60 + int(m[3]), " ".join(m[7].split())[:200])
+    found = {i: c for i, line in enumerate(lines) if (c := read(line))}
+    first = min(found, default=0)
+    if first and (head := HEADED.match(lines[first - 1])) and (c := read(lines[first - 1][head.end():])) and c[0] < found[first][0]:
+        found = {first - 1: c, **found}   # the engine runs a heading into the line below it
+    found = list(found.values())
+    times = [at for at, _ in found]
+    return found if len(found) > 1 and times == sorted(set(times)) and times[-1] < long else []
+
+
+def chapters(e):
+    """An episode's chapters: those in its file, else its feed's (see add_chapters), else those in its notes. One is no use."""
+    long = e.get("duration") or 0
+    found = {c["start"]: " ".join(c["title"].split())[:200] for c in e.get("chapters") or [] if 0 <= c["start"] < long}
+    found = sorted((at, name) for at, name in found.items() if name)
+    return [{"at": at, "name": name} for at, name in (found if len(found) > 1 else noted(e.get("description"), long))[:500]]
+
+
 def shelf():
     seen, coming, books, shows, deleted = progress(), downloading() | DUE, [], [], []
 
@@ -192,6 +219,11 @@ def shelf():
             "waiting": len(S["waiting"]) + bool(S.get("trying")), "failed": S["failed"], "drive": drive()}
 
 
+def public(ip):
+    a = ipaddress.ip_address(ip.split("%")[0])
+    return a.is_global and not a.is_multicast
+
+
 def safe(address):
     """Feeds name addresses we then fetch, so allow only web addresses that lead outside. The engine checks again as it connects."""
     try:
@@ -200,8 +232,7 @@ def safe(address):
             return False
         if TEST_FEEDS and u.hostname == TEST_FEEDS:
             return True
-        found = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(u.hostname, u.port or 443, type=socket.SOCK_STREAM)}
-        return all(a.is_global and not a.is_multicast for a in found)
+        return all(public(a[4][0]) for a in socket.getaddrinfo(u.hostname, u.port or 443, type=socket.SOCK_STREAM))
     except (OSError, ValueError):
         return False
 
@@ -216,8 +247,47 @@ def read_feed(address):
         raise Sorry(422, "No podcast found at that address") from None
 
 
-def fetch(address, most):
-    with urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": "HomeOS"}), timeout=15) as r:
+def connect_outside(to, *more):
+    """Checks again once connected, before anything is sent, as a name can lead somewhere else by then. Hangs up after 20 seconds."""
+    s = socket.create_connection(to, *more)
+    if to[0] != TEST_FEEDS and not public(s.getpeername()[0]):
+        s.close()
+        raise OSError("refused address")
+
+    def hang_up(line):
+        with line, contextlib.suppress(OSError):
+            line.shutdown(socket.SHUT_RDWR)
+    late = threading.Timer(20, hang_up, [s.dup()])
+    late.daemon = True
+    late.start()
+    return s
+
+
+class Outside(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+    """For addresses we fetch ourselves because a feed names them: never a private one, even after a redirect."""
+    def visit(self, kind, request):
+        def line(*args, **more):
+            c = kind(*args, **more)
+            c._create_connection = connect_outside
+            return c
+        if not safe(request.full_url):
+            raise OSError("refused address")
+        return self.do_open(line, request)
+
+    def http_open(self, request):
+        return self.visit(HTTPConnection, request)
+
+    def https_open(self, request):
+        return self.visit(HTTPSConnection, request)
+
+
+OUTSIDE = urllib.request.OpenerDirector()   # knows only http and https; the usual one would open files too
+for part in (Outside, urllib.request.HTTPRedirectHandler, urllib.request.HTTPErrorProcessor, urllib.request.HTTPDefaultErrorHandler, urllib.request.UnknownHandler):
+    OUTSIDE.add_handler(part())
+
+
+def fetch(address, most, opened=urllib.request.urlopen):
+    with opened(urllib.request.Request(address, headers={"User-Agent": "HomeOS"}), timeout=15) as r:
         data = r.read(most + 1)
         if len(data) > most:
             raise ValueError("too big")
@@ -340,6 +410,24 @@ def fill(show, wanted):
     return bool(want)
 
 
+def add_chapters(show, feed):
+    """Many feeds keep an episode's chapters in a file of their own. The engine doesn't fetch it, but it can keep what's in it."""
+    until = time.time() + 60
+    for e in show["media"]["episodes"]:
+        link = len(e.get("chapters") or []) < 2 and next((f["chaptersUrl"] for f in feed if f.get("chaptersUrl") and names(f) & names(e)), None)
+        tried = (time.strftime("%j"), "chapters", e["id"])
+        if not link or TRIES.get(tried, 0) > 2 or time.time() > until:
+            continue
+        TRIES[tried] = TRIES.get(tried, 0) + 1
+        try:
+            found = [{"start": float(c["startTime"]), "title": str(c["title"])[:200]} for c in json.loads(fetch(link, 2**20, OUTSIDE.open)[0])["chapters"]
+                     if c.get("title") and c.get("toc") is not False]   # "toc" false: not for the list, only a change of picture
+            if len(found) > 1:
+                engine("PATCH", f"/api/podcasts/{show['id']}/episode/{e['id']}", {"chapters": found[:500]})
+        except Exception as x:   # the episode plays just as well without
+            print("chapters:", show["media"]["metadata"].get("title"), repr(x), flush=True)
+
+
 def part_played(p):
     return bool(p.get("currentTime")) and not p.get("isFinished")
 
@@ -373,6 +461,7 @@ def look_after(item):
         halfway = {x for e in lost(show) if part_played(seen.get((item, e["id"]), {})) for x in names(e)}
         if fill(show, latest + [e for e in feed[S["keep"]:] if names(e) & halfway]):
             return DUE.add(item)   # come back when those have arrived
+        add_chapters(show, feed)
     except Exception as e:
         print("feed:", show["media"]["metadata"].get("title"), getattr(e, "why", repr(e)), flush=True)
     clear(show, latest)
@@ -613,6 +702,12 @@ class Handler(BaseHTTPRequestHandler):
     def book(self, item):
         self.file(engine("GET", f"/api/items/{item}?expanded=1")["media"]["ebookFile"]["metadata"]["path"], "application/epub+zip")
 
+    def chapters(self, item, episode):
+        e = next((e for e in engine("GET", f"/api/items/{item}?expanded=1")["media"]["episodes"] if e["id"] == episode), None)
+        if not e:
+            raise Sorry(404, "That isn't here any more")
+        self.reply(200, chapters(e))
+
     def audio(self, item, episode):
         show = engine("GET", f"/api/items/{item}?expanded=1")
         e = next((e for e in show["media"]["episodes"] if e["id"] == episode), None)
@@ -775,6 +870,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, READER, "text/html; charset=utf-8", rules=READER_RULES)
         elif url.path == "/api/shelf":
             self.handled(lambda: self.reply(200, shelf()))
+        elif part := re.fullmatch(rf"/api/chapters/({UUID})/({UUID})", url.path):
+            self.handled(lambda: self.chapters(part[1], part[2]))
         elif url.path == "/api/search":
             self.handled(lambda: self.reply(200, search(parse_qs(url.query)["q"][0].strip()[:500])))
         elif re.fullmatch("/art/" + ART, url.path):

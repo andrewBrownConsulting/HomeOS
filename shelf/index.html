@@ -14,7 +14,7 @@
   h2 { font-size: 20px; margin: 0 0 12px; }
   h3 { font-size: 16px; font-weight: 600; margin: 24px 0 10px; }
   button, .button, select { font: inherit; font-weight: 600; min-height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; cursor: pointer; }
-  button:disabled { opacity: .4; cursor: default; }
+  button:disabled, [aria-disabled="true"] { opacity: .4; cursor: default; }
   .main { background: #3b82f6; color: #0b0b10; }
   .tab { background: none; color: #b4b4c0; padding: 0 12px; font-size: 20px; }
   .tab[aria-current] { color: #fff; }
@@ -41,18 +41,21 @@
   .episode p { margin: 4px 0 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .episode button { flex: none; }
   .carry .episode { border: 0; border-radius: 14px; background: #1c1c26; margin-bottom: 10px; }
+  .views { display: flex; gap: 8px; margin: 8px 0 14px; } .views button { min-height: 40px; border-radius: 20px; } .views [aria-current] { background: #fff; color: #0b0b10; }
   .foot { padding: 10px 14px; border-top: 1px solid #2a2a36; text-align: right; }
   .empty { display: grid; place-items: center; min-height: 55vh; text-align: center; color: #b4b4c0; } .empty b { font-size: 22px; color: #fff; }
   #keepline { margin: 28px 0; }
   #note { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 6; width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 14px; background: #2a2a36; box-shadow: 0 8px 30px #0009; display: flex; align-items: center; gap: 14px; overflow-wrap: anywhere; }
   #note button { background: #3f3f50; flex: none; } #note progress { width: 120px; }
-  .playing #note { bottom: 170px; }
+  .playing #note { bottom: 170px; } .chaptered #note { bottom: 226px; } .chaptered main { padding-bottom: 236px; }
   #player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 3; padding: 10px max(16px, env(safe-area-inset-left)) calc(10px + env(safe-area-inset-bottom)); background: #1c1c26; box-shadow: 0 -8px 30px #0009; }
   #player > div { max-width: 700px; margin: 0 auto; display: flex; align-items: center; gap: 8px; justify-content: center; }
   #player b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #player button, #player select { padding: 0 14px; }
   #seek { flex: 1; min-width: 0; height: 32px; accent-color: #3b82f6; }
   #player .soft { min-width: 52px; text-align: center; font-variant-numeric: tabular-nums; }
+  #player #chapter { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #player #chapterbar { margin: 6px auto; } #earlier, #later { min-width: 44px; }
   dialog { border: 0; color: #fff; }
   #box { padding: 0; margin: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; background: #0f0f14; }
   #box[open] { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
@@ -61,9 +64,14 @@
   #box iframe { width: min(100%, 760px); height: 100%; margin: 0 auto; border: 0; display: block; background: #fbf8f1; }
   @media (prefers-color-scheme: dark) { #box iframe { background: #16161c; } }
   #stage { min-height: 0; display: grid; } #stage p { place-self: center; padding: 24px; text-align: center; }
-  #find { inset: 0; margin: auto; width: min(560px, calc(100vw - 24px)); height: max-content; max-height: calc(100dvh - 24px); overflow: auto; padding: 20px; border-radius: 20px; background: #1c1c26; }
-  #find::backdrop { background: #000b; }
+  #find, #chapters { inset: 0; margin: auto; width: min(560px, calc(100vw - 24px)); height: max-content; max-height: calc(100dvh - 24px); overflow: auto; padding: 20px; border-radius: 20px; background: #1c1c26; }
+  #find::backdrop, #chapters::backdrop { background: #000b; }
   #find form, #find footer { display: flex; flex-wrap: wrap; gap: 8px; } #find footer { justify-content: flex-end; margin-top: 16px; }
+  #chapters[open] { display: flex; flex-direction: column; overflow: hidden; } #chapters > button { align-self: flex-end; margin-top: 16px; flex: none; }
+  #chapters ol { list-style: none; margin: 0 -8px; padding: 4px 8px; overflow: auto; }
+  #chapters li button { display: flex; gap: 14px; width: 100%; padding: 10px 14px; background: none; text-align: left; font-weight: 400; }
+  #chapters li span { min-width: 0; overflow-wrap: anywhere; } #chapters li .soft { flex: none; min-width: 52px; line-height: 22px; font-variant-numeric: tabular-nums; }
+  #chapters [aria-current] { background: #2a2a36; font-weight: 700; box-shadow: inset 4px 0 #3b82f6; }
   #words { flex: 1; min-width: 0; font: inherit; min-height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid #55556a; background: #0f0f14; color: #fff; }
   #found { margin-top: 12px; } #found .episode { padding: 10px 0; border: 0; }
   #drop { position: fixed; inset: 12px; z-index: 5; border: 3px dashed #3b82f6; border-radius: 20px; background: #0f0f14e6; display: grid; place-items: center; font-size: 24px; font-weight: 600; pointer-events: none; }
@@ -81,7 +89,8 @@
   <section id="podcasts" hidden>
     <p class="soft" id="waiting" role="status" hidden></p>
     <p class="warn" id="failed" hidden><span></span><button id="seen">OK</button></p>
-    <div class="carry" id="carry"></div>
+    <nav class="views" id="views" aria-label="Podcasts"><button id="viewlatest">Latest</button><button id="viewshows">Your shows</button></nav>
+    <div id="latest"><div class="carry" id="carry"></div><div class="carry" id="fresh"></div></div>
     <div id="shows"></div>
     <p class="soft" id="keepline">Keep the newest <select id="keep" aria-label="Episodes to keep of each show"></select> episodes of each show. One you're part-way through is always kept.</p>
     <div class="carry" id="showsgone"></div>
@@ -89,6 +98,7 @@
 </main>
 <div id="player" hidden>
   <div><b id="title"></b><button id="stop" aria-label="Close player">✕</button></div>
+  <div id="chapterbar" hidden><button id="earlier" aria-label="Previous chapter">‹</button><button id="chapter" aria-haspopup="dialog"></button><button id="later" aria-label="Next chapter">›</button></div>
   <div><span class="soft" id="now">0:00</span><input type="range" id="seek" min="0" value="0" step="1" aria-label="Position"><span class="soft" id="left">0:00</span></div>
   <div><button id="back" aria-label="Back 15 seconds">−15</button><button class="main" id="play">Play</button><button id="on" aria-label="Forward 30 seconds">+30</button><select id="speed" aria-label="Speed"></select></div>
 </div>
@@ -108,10 +118,14 @@
   <div id="found" role="status"></div>
   <footer><button id="import">Import OPML file</button><button id="findclose">Close</button></footer>
 </dialog>
+<dialog id="chapters" aria-labelledby="chaptershead"><h2 id="chaptershead">Chapters</h2><ol></ol><button id="chaptersclose">Close</button></dialog>
 <script>
 const $ = id => document.getElementById(id), audio = $("audio");
 const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e; };
-let shelf = null, tab = location.hash === "#podcasts" ? "podcasts" : "books", noteTimer, loadTimer, shown = new Set();
+let shelf = null, tab, view, many = 15, noteTimer, loadTimer, shown = new Set();
+
+const where = () => { tab = location.hash.startsWith("#podcasts") ? "podcasts" : "books"; view = location.hash === "#podcasts/shows" ? "shows" : "latest"; };
+where();
 
 async function api(path, body, options = {}) {
   const r = await fetch(path, { ...(body === undefined ? {} : { method: "POST", body: typeof body === "object" && !(body instanceof Blob) ? JSON.stringify(body) : body }), ...options, headers: { "X-HomeOS": "1" } });
@@ -156,13 +170,14 @@ const empty = (title, text, action, run) => el("div", { className: "empty" }, el
 
 function episodeRow(show, e, full) {
   const minutes = Math.max(1, Math.round((e.long - (e.done ? 0 : e.at)) / 60)), length = e.done ? "Played" : e.at ? `${minutes} min left` : `${minutes} min`;
-  const words = el("div", { className: "two" }, el("b", { textContent: e.title }), el("small", { textContent: [full ? show.title : day(e.when), length].filter(Boolean).join(" · ") }));
+  const words = el("div", { className: "two" }, el("b", { textContent: e.title }), el("small", { textContent: [full && show.title, (!full || !e.at) && day(e.when), length].filter(Boolean).join(" · ") }));
   if (!full && e.about) words.append(el("p", { className: "soft", textContent: e.about }));
-  return el("div", { className: "episode" }, words, el("button", { textContent: e.at && !e.done ? "Carry on" : "Play", onclick: () => listen(show, e.id), ariaLabel: `Play ${e.title}` }));
+  return el("div", { className: "episode" }, ...(full ? [art(show, true)] : []), words, el("button", { textContent: e.at && !e.done ? "Carry on" : "Play", onclick: () => listen(show, e.id), ariaLabel: `Play ${e.title}` }));
 }
 function draw() {
   for (const t of ["books", "podcasts"]) tab === t ? $("tab" + t).setAttribute("aria-current", "page") : $("tab" + t).removeAttribute("aria-current");
-  $("books").hidden = tab !== "books"; $("podcasts").hidden = tab !== "podcasts"; $("add").textContent = tab === "books" ? "Add books" : "Add podcast";
+  $("books").hidden = tab !== "books"; $("podcasts").hidden = tab !== "podcasts"; for (const v of ["latest", "shows"]) view === v ? $("view" + v).setAttribute("aria-current", "page") : $("view" + v).removeAttribute("aria-current");
+  $("add").textContent = tab === "books" ? "Add books" : "Add podcast";
   if (!shelf) return;
   $("lost").hidden = shelf.drive;
   const grid = el("div", { className: "grid" }, ...shelf.books.map(b => {
@@ -178,8 +193,13 @@ function draw() {
   $("waiting").hidden = !shelf.waiting; $("waiting").textContent = `Adding your podcasts: ${shelf.waiting} to go…`;
   $("failed").hidden = !shelf.failed.length; $("failed").firstChild.textContent = "Couldn't add " + shelf.failed.join("; ") + " ";
   const part = shelf.shows.flatMap(s => s.episodes.filter(e => e.at && !e.done).map(e => [s, e])).sort((a, b) => b[1].used - a[1].used);
-  $("carry").replaceChildren(...(part.length ? [el("h3", { textContent: "Carry on" }), ...part.map(([s, e]) => episodeRow(s, e, true)), el("h3", { textContent: "Your shows" })] : []));
-  $("keepline").hidden = !shelf.shows.length; $("keep").value = shelf.keep;
+  const fresh = shelf.shows.flatMap(s => s.episodes.filter(e => !e.at && !e.done).map(e => [s, e])).sort((a, b) => (b[1].when || 0) - (a[1].when || 0));
+  $("carry").replaceChildren(...(part.length ? [el("h3", { textContent: "Listening now" }), ...part.map(([s, e]) => episodeRow(s, e, true))] : []));
+  $("fresh").replaceChildren(el("h3", { textContent: "New episodes" }), ...(fresh.length ? fresh.slice(0, many).map(([s, e]) => episodeRow(s, e, true)) : [el("p", { className: "soft", textContent: shelf.waiting || shelf.shows.some(s => s.coming) ? "Getting the latest episodes…" : "You've heard everything. New ones show up here by themselves." })]),
+    ...(fresh.length > many ? [el("button", { textContent: "Show more", onclick: () => { const at = many; many += 15; draw(); $("fresh").querySelectorAll(".episode button")[at].focus(); } })] : []));
+  const none = !shelf.shows.length;   // then there is nothing to choose between
+  $("views").hidden = none; $("latest").hidden = none || view !== "latest"; $("shows").hidden = $("showsgone").hidden = !none && view !== "shows";
+  $("keepline").hidden = none || view !== "shows"; $("keep").value = shelf.keep;
   $("shows").replaceChildren(...(shelf.shows.length || shelf.waiting ? shelf.shows.map(s => {
     const latest = s.episodes[0], state = s.coming ? "Getting the latest episodes…" : latest ? "Latest " + day(latest.when) : "No episodes yet";
     const box = el("details", { open: shown.has(s.id) }, el("summary", {}, art(s, true), el("div", { className: "two" }, el("b", { textContent: s.title }), el("small", { textContent: state }))),
@@ -298,7 +318,7 @@ function listen(show, id) {
   const e = known(show.id, id);
   if (!e) return load();
   if (playing && playing.id === id) return play();
-  keepPlace(); moved = false;
+  keepPlace(); moved = false; showChapters([]);
   playing = { show, id, ready: false, start: e.done ? 0 : e.at };
   $("title").textContent = e.title; $("player").hidden = false; document.body.classList.add("playing");
   audio.src = `audio/${show.id}/${id}`;
@@ -312,6 +332,7 @@ function play() {
   playing.checked = false;
   catchUp();
   audio.play().catch(() => {});
+  if (!playing.chapters) getChapters(playing);
 }
 async function catchUp() {
   const mine = playing;
@@ -331,9 +352,35 @@ function keepPlace() {
   const e = known(playing.show.id, playing.id);
   if (e) { e.at = audio.currentTime; e.done = audio.duration - audio.currentTime < 10; }
 }
-function stop() { keepPlace(); flush(); playing = null; audio.pause(); audio.removeAttribute("src"); audio.load(); $("player").hidden = true; document.body.classList.remove("playing"); draw(); }
+function stop() { keepPlace(); flush(); playing = null; showChapters([]); audio.pause(); audio.removeAttribute("src"); audio.load(); $("player").hidden = true; document.body.classList.remove("playing"); draw(); }
 const jump = to => { if (!playing || !playing.ready) return; moved = true; audio.currentTime = Math.max(0, Math.min(audio.duration, to)); if (audio.paused) keepPlace(); };
 const skip = by => jump(audio.currentTime + by);
+
+// Chapters. Their names come from strangers, so they are only ever put in as text. Without any, none of this shows.
+let chapters = [], chapter = -1;   // the one playing now; -1 is before the first
+async function getChapters(mine) {
+  try { mine.chapters = await api(`api/chapters/${mine.show.id}/${mine.id}`); } catch { return; }   // Play asks again
+  if (mine === playing) showChapters(mine.chapters);
+}
+function showChapters(list) {
+  chapters = list; $("chapters").close();
+  $("chapterbar").hidden = !list.length; document.body.classList.toggle("chaptered", list.length > 0);
+  $("chapters").querySelector("ol").replaceChildren(...list.map(c => el("li", {}, el("button", { onclick: () => { $("chapters").close(); jump(c.at); } }, el("span", { className: "soft", textContent: clock(c.at) }), el("span", { textContent: c.name })))));
+  markChapter(true);
+}
+function markChapter(fresh) {
+  const now = chapters.findLastIndex(c => c.at <= audio.currentTime + 0.1);
+  if (now === chapter && !fresh) return;
+  chapter = now;
+  $("chapter").textContent = chapters[now]?.name || "Chapters"; $("chapter").ariaLabel = chapters[now] ? `Chapter: ${chapters[now].name}. Show all chapters` : "Show all chapters";
+  $("later").ariaDisabled = now === chapters.length - 1;
+  $("chapters").querySelectorAll("li button").forEach((b, i) => i === now ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current"));
+}
+$("chapter").onclick = () => { $("chapters").showModal(); $("chapters").querySelector("[aria-current]")?.focus(); };
+$("chaptersclose").onclick = () => $("chapters").close();
+$("later").onclick = () => chapters[chapter + 1] && jump(chapters[chapter + 1].at);
+$("earlier").onclick = () => jump(chapters[audio.currentTime - chapters[chapter]?.at < 3 ? chapter - 1 : chapter]?.at || 0);   // first to the start of this one
+
 audio.onloadedmetadata = () => { if (Math.abs(audio.currentTime - playing.start) > 1) audio.currentTime = playing.start; playing.ready = true; $("seek").max = audio.duration; };
 audio.ontimeupdate = () => {
   if (!playing || !playing.ready) return;
@@ -341,13 +388,14 @@ audio.ontimeupdate = () => {
   if (!$("seek").matches(":active")) $("seek").value = audio.currentTime;
   $("seek").setAttribute("aria-valuetext", clock(audio.currentTime));
   $("now").textContent = clock(audio.currentTime); $("left").textContent = "−" + clock(audio.duration - audio.currentTime);
+  markChapter();
   if (Math.abs(audio.currentTime - saved) > 10) keepPlace();
   if (navigator.mediaSession?.setPositionState && isFinite(audio.duration)) try { navigator.mediaSession.setPositionState({ duration: audio.duration, position: Math.min(audio.currentTime, audio.duration), playbackRate: audio.playbackRate }); } catch {}
 };
 audio.onplay = () => $("play").textContent = "Pause";
 audio.onpause = () => { $("play").textContent = "Play"; keepPlace(); flush(); draw(); };
 audio.onended = () => { keepPlace(); flush(); };
-audio.onerror = () => { if (playing && audio.getAttribute("src")) { note("That episode didn't play. It may have been cleared, or the connection dropped."); playing = null; $("player").hidden = true; document.body.classList.remove("playing"); load(); } };
+audio.onerror = () => { if (playing && audio.getAttribute("src")) { note("That episode didn't play. It may have been cleared, or the connection dropped."); playing = null; showChapters([]); $("player").hidden = true; document.body.classList.remove("playing"); load(); } };
 $("play").onclick = () => audio.paused ? play() : audio.pause();
 $("back").onclick = () => skip(-15); $("on").onclick = () => skip(30); $("stop").onclick = stop;
 $("seek").onchange = () => jump(+$("seek").value);
@@ -393,7 +441,8 @@ $("keep").onchange = async () => { try { await api("api/keep", { keep: +$("keep"
 $("seen").onclick = async () => { try { await api("api/seen", {}); } catch (e) { note(e.message); } load(); };
 
 function go(where) { history.replaceState(null, "", "#" + where); dispatchEvent(new Event("hashchange")); }
-addEventListener("hashchange", () => { tab = location.hash === "#podcasts" ? "podcasts" : "books"; draw(); });
+addEventListener("hashchange", () => { where(); draw(); });
+$("viewlatest").onclick = () => go("podcasts"); $("viewshows").onclick = () => go("podcasts/shows");
 $("tabbooks").onclick = () => go("books"); $("tabpodcasts").onclick = () => go("podcasts");
 $("add").onclick = () => tab === "books" ? $("pick").click() : $("find").showModal();
 $("pick").onchange = e => { const files = [...e.target.files]; e.target.value = ""; upload(files); };
