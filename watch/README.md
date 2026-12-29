@@ -27,7 +27,7 @@ YouTube videos picked for you: from the channels you follow, what you write abou
   the pile near its end, or with Watched or Not for me. The last 50 are shown.
 - **Sponsored parts are skipped**, with a way back, where viewers have marked them. Uses SponsorBlock data from https://sponsor.ajay.app/
   (CC BY-NC-SA 4.0). It is sent 4 letters of a scrambled video ID, which many videos share. Only `sponsor` parts, not a channel's own adverts.
-- **Your pace**: videos speed up and slow down so that you hear a set number of words per second, from 1 to 8, up to YouTube's limit of 2×. It counts syllables in
+- **Your pace**: videos speed up and slow down so that you hear a set number of words per second, from 1 to 8, up to YouTube's limit of 2×. With the small Chrome extension in `faster/` it goes to 12, and 4×: open chrome://extensions, turn on Developer mode, press Load unpacked and choose that folder. Only computers can have it. It counts syllables in
   the transcript, which the server asks YouTube for as its "Show transcript" button does, and which can also be read and clicked under the video.
 - **Comments** are under each video, fetched by the server when you scroll to them, the best first. A time in one, such as 3:21, goes there.
 - **Search** at the top looks through all of YouTube, when you ask and not before. Channels that match come first, each with a Follow button.

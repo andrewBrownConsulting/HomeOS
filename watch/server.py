@@ -992,7 +992,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/me":
             return self.reply(200, about_me(q))
         elif path == "/api/pace":
-            set_("pace", {"on": bool(q["on"]), "speed": max(1, min(round(float(q["speed"]), 1), 8))})
+            set_("pace", {"on": bool(q["on"]), "speed": max(1, min(round(float(q["speed"]), 1), 12))})
         elif path == "/api/place":
             return self.reply(200, keep_place(str(q["video"]), q["place"], q["length"]))
         elif path == "/api/mark":

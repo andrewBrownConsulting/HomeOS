@@ -336,13 +336,14 @@ let opened = "", shown = null, state = -1, since = 0, played = 0, skips = []   /
 let spot = 0, long = 0, kept = 0   // where he is in it, how long it is, 0 if it is live, and the place last sent
 function heard(e) {   // the player tells the page around it how it goes, once asked
   if (!$("box").open || e.origin !== "https://www.youtube-nocookie.com" || e.source !== $("screen").firstChild?.contentWindow) return
+  if (e.data?.homeos === "faster") { rate = +e.data.rate || 1; if (most === 2) { most = Math.min(4, +e.data.most || 2); drawPace(); if (now.pace.on) quick(asked) } return }
   let said; try { said = JSON.parse(e.data) } catch { return }
   const is = said.event === "onStateChange" ? said.info : said.info?.playerState
   if (said.info?.videoData?.isLive) long = -1
   if (long >= 0 && said.info?.duration > 0) long = said.info.duration
   if (typeof said.info?.currentTime === "number" && played > 1000) spot = said.info.currentTime   // not before it really plays, as it may first say 0
   if (typeof is === "number") tick(is)
-  if (typeof said.info?.playbackRate === "number") rate = said.info.playbackRate
+  if (most === 2 && typeof said.info?.playbackRate === "number") rate = said.info.playbackRate
   if (typeof said.info?.currentTime === "number") follow_(said.info.currentTime)
   const at = said.info?.currentTime, part = typeof at === "number" && skips.find(([a, b]) => at >= a && at < b - .5)
   if (part) {
@@ -380,6 +381,9 @@ function comment(c) {
 }
 
 // ---- The pace. It follows how fast people talk, from the transcript, so that every video is heard at the same words per second. As in Andy's own browser extension.
+let most = 2   // the fastest it can play. YouTube allows 2; the small extension in faster/, where he has it, 4
+const toFrame = what => $("screen").firstChild?.contentWindow.postMessage(JSON.stringify(what), "https://www.youtube-nocookie.com")
+const quick = r => most > 2 ? toFrame({homeos: "rate", rate: r}) : tell("setPlaybackRate", r)
 let lines = null, times = [], talk = 0, rate = 1, asked = 1, line = -1   // the transcript, when each syllable is said, whether it's mostly talk, the player's speed, the one asked for, and the line being said
 const PER_WORD = 1.5, REACH = 30
 function syllables(word) {
@@ -402,18 +406,18 @@ function learn(got) {
 function follow_(t) {
   const {on, speed} = now.pace, natural = talk ? (before(t + REACH) - before(t - REACH)) / (Math.min(t, REACH) + REACH) : 0
   if (on && talk) {
-    const want = natural ? Math.min(2, Math.max(1, speed * PER_WORD / natural)) : 2, next = Math.round(Math.max(asked - .1, Math.min(asked + .1, want)) * 20) / 20   // 2 is the most YouTube allows. In small steps, so that it is hardly heard
-    if (next !== asked || Math.abs(rate - asked) > .06) tell("setPlaybackRate", asked = next)
+    const want = natural ? Math.min(most, Math.max(1, speed * PER_WORD / natural)) : most, next = Math.round(Math.max(asked - .1, Math.min(asked + .1, want)) * 20) / 20   // in small steps, so that it is hardly heard
+    if (next !== asked || Math.abs(rate - asked) > .06) quick(asked = next)
   }
-  $("pacenow").textContent = !on ? "" : !lines ? "Reading the transcript…" : !talk ? "Too little speech to go by, so it plays as it is." : natural ? `${rate.toFixed(2)}× · you hear ${(natural * rate / PER_WORD).toFixed(1)} words per second${asked >= 2 ? ", as fast as YouTube goes" : asked <= 1 ? ", at normal speed" : ""}` : `${rate.toFixed(2)}× · nobody is talking`
+  $("pacenow").textContent = !on ? "" : !lines ? "Reading the transcript…" : !talk ? "Too little speech to go by, so it plays as it is." : natural ? `${rate.toFixed(2)}× · you hear ${(natural * rate / PER_WORD).toFixed(1)} words per second${asked >= most ? (most > 2 ? ", as fast as it goes" : ", as fast as YouTube goes") : asked <= 1 ? ", at normal speed" : ""}` : `${rate.toFixed(2)}× · nobody is talking`
   if (!$("said").open || !lines) return
   let i = lines.findLastIndex(l => l[0] <= t + .1)
   if (i === line) return
   $("lines").children[line]?.removeAttribute("aria-current"); line = i
   const b = $("lines").children[i]; if (b) { b.setAttribute("aria-current", "true"); if (!$("lines").matches(":hover, :focus-within")) $("lines").scrollTop = b.offsetTop - $("lines").offsetTop - 80 }
 }
-function drawPace() { pressed($("paceon"), now.pace.on); $("words").value = now.pace.speed; showPace() }
-const setPace = change => { Object.assign(now.pace, change); drawPace(); if (!now.pace.on) { tell("setPlaybackRate", asked = 1); $("pacenow").textContent = "" } attempt(() => api("pace", now.pace)) }
+function drawPace() { $("words").max = most > 2 ? 12 : 8; pressed($("paceon"), now.pace.on); $("words").value = now.pace.speed; showPace() }
+const setPace = change => { Object.assign(now.pace, change); drawPace(); if (!now.pace.on) { quick(asked = 1); $("pacenow").textContent = "" } attempt(() => api("pace", now.pace)) }
 $("paceon").onclick = () => setPace({on: !now.pace.on})
 const showPace = () => { $("wordsnow").textContent = `${(+$("words").value).toFixed(1)} words per second` }
 $("words").oninput = showPace
@@ -432,7 +436,7 @@ const redraw = v => document.querySelectorAll(".card").forEach(c => c.video.id =
 addEventListener("pagehide", keep); addEventListener("visibilitychange", () => { if (document.hidden) keep() })
 const shift = async (v, change) => { await set(v, change); redraw(v) }
 addEventListener("message", heard)
-setInterval(() => { if ($("box").open) { tick(); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', "https://www.youtube-nocookie.com") } }, 1000)
+setInterval(() => { if ($("box").open) { tick(); if (most === 2) toFrame({homeos: "hello"}); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', "https://www.youtube-nocookie.com") } }, 1000)
 function play(v) {
   const known = now.channels.some(c => c.id === v.channel), marks = () => { pressed($("boxlike"), v.liked > 0); pressed($("boxno"), v.liked < 0) }
   const change = change => attempt(async () => { await shift(v, change); marks() })
