@@ -112,10 +112,12 @@ else:
     # points to: a good one, and one at a private address, named outright or reached by a redirect.
     page = lambda text: "<![CDATA[" + text + "]]>"
     lists = {2: "<p>Hello</p><p><a href='http://x.example/'>00:00</a> Intro</p><ul><li>(0:20) - <b>Guest</b> &amp; friend, at 10:30</li></ul>[00:00:40] &lt;img src=x onerror=pwned=1&gt; Goodbye<br>",
-             4: "<p>0:05 One</p><p>0:40 Two</p><p>0:20 Three</p>", 5: "<p>0:10 Doors open</p><p>19:30 Music</p>", 6: "<p>Out at 0:10. Back at 0:30.</p><p>0:20 The only one</p><p>0:30 am, somewhere</p>"}
+             4: "<p>0:05 One</p><p>0:40 Two</p><p>0:20 Three</p>", 5: "<p>0:10 Doors open</p><p>19:30 Music</p>", 6: "<p>Out at 0:10. Back at 0:30.</p><p>0:20 The only one</p><p>0:30 am, somewhere</p>",
+             7: "<h3>Timestamps</h3>00:00 Intro<br>00:20 News<br>00:40 End", 8: "<p><strong>Chapters:</strong> 00:05 Intro<br>00:20-00:40 News</p><p>Tickets: 0:30 Friday</p>", 9: "<p>0:10-0:20 am Keynote</p><p>0:20-0:30 am Panel</p>"}
     notes = lambda n: "</description><content:encoded xmlns:content='http://purl.org/rss/1.0/modules/content/'>" + page(lists[n]) + "</content:encoded><description>" if n in lists else ""
     feed("chapters", "Chapter Show", [(3, "http://feeds:8000/marked.mp3"), here(2), here(1)], about=notes)
     feed("wrong", "Wrong Times", [here(n) for n in (6, 5, 4)], about=notes)
+    feed("headed", "Headed Show", [(n, f"http://feeds:8000/{n - 6}.mp3") for n in (9, 8, 7)], about=notes)
     points = {3: "http://feeds:8000/list.json", 2: "http://feeds:8000/away", 1: "http://inside:8000/list.json"}
     feed("points", "Pointing Show", [here(n) for n in (3, 2, 1)], more=lambda n: f'<podcast:chapters url="{points[n]}" type="application/json+chapters"/>')
     json.dump({"version": "1.2.0", "chapters": [{"startTime": 0, "title": "From the feed"}, {"startTime": 5, "title": "A picture", "toc": False}, {"startTime": 30.5, "title": "Later on"}]}, open(T + "/feeds/list.json", "w"))

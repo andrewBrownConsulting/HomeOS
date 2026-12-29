@@ -346,7 +346,7 @@ const skip = by => jump(audio.currentTime + by);
 // Chapters. Their names come from strangers, so they are only ever put in as text. Without any, none of this shows.
 let chapters = [], chapter = -1;   // the one playing now; -1 is before the first
 async function getChapters(mine) {
-  try { mine.chapters = await api(`/api/chapters/${mine.show.id}/${mine.id}`); } catch { return; }   // Play asks again
+  try { mine.chapters = await api(`api/chapters/${mine.show.id}/${mine.id}`); } catch { return; }   // Play asks again
   if (mine === playing) showChapters(mine.chapters);
 }
 function showChapters(list) {

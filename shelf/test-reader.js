@@ -2,6 +2,7 @@
 const { chromium } = require("playwright");
 const [url, plain, hostile, shots] = process.argv.slice(2);
 let bad = 0;
+const strays = [];   // anything a page asks for outside its own path, which a shared site would send to another app
 const ok = (name, got, want) => { got = JSON.stringify(got); want = JSON.stringify(want); console.log(got === want ? `PASS ${name}` : `FAIL ${name}: got ${got}, want ${want}`); if (got !== want) bad = 1; };
 const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, desk = { viewport: { width: 1280, height: 800 } };
 
@@ -13,7 +14,7 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
     await context.addInitScript(slow => { const real = Date.now; Date.now = () => real() - slow; }, slow);
     page.said = []; page.asked = [];
     page.on("console", m => m.type() === "error" && page.said.push(m.text())); page.on("pageerror", e => page.said.push(String(e)));
-    page.on("request", r => { if (r.url().endsWith("/reader")) r.allHeaders().then(h => page.login = h.cookie); page.asked.push([r.frame() === page.mainFrame() ? "page" : "reader", r.url().replace(url, "")]); });
+    page.on("request", r => { if (r.frame() === page.mainFrame() && /^http/.test(r.url()) && !(r.url() + "/").startsWith(url + "/") && !r.url().endsWith("/tabs.js")) strays.push(r.url()); if (r.url().endsWith("/reader")) r.allHeaders().then(h => page.login = h.cookie); page.asked.push([r.frame() === page.mainFrame() ? "page" : "reader", r.url().replace(url, "")]); });
     await page.goto(url); await page.waitForSelector(".book");
     return page;
   };
@@ -122,7 +123,7 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   await wide.waitForFunction(() => document.getElementById("audio").ended); await wide.waitForTimeout(800);
   ok("it stops at the end, and doesn't start another", await wide.evaluate(() => { const a = document.getElementById("audio"); return a.paused && a.ended; }), true);
   await small.click("#stop"); await small.waitForTimeout(500);
-  ok("closing a page left open doesn't put back its old place", await small.evaluate(async () => { const e = (await (await fetch("/api/shelf")).json()).shows.find(s => s.title === "The Test Garden").episodes[2]; return [e.done, e.at > 58]; }), [true, true]);
+  ok("closing a page left open doesn't put back its old place", await small.evaluate(async () => { const e = (await (await fetch("api/shelf")).json()).shows.find(s => s.title === "The Test Garden").episodes[2]; return [e.done, e.at > 58]; }), [true, true]);
 
   // Chapters. Each episode is played by the button beside its title.
   const pick = async (page, n) => { await page.click(`.episode:has(b:text-is("Episode ${n}")) button[aria-label="Play Episode ${n}"]:visible`); await page.waitForFunction(() => playing.ready && playing.chapters && playing.checked); };
@@ -154,16 +155,17 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   await shot(small, "phone-search");
   await small.click("#findclose"); await small.click("#tabbooks");
   // Places that can't be sent, then the page goes: the next visit sends them.
-  await small.evaluate(() => { const real = fetch; window.fetch = (to, ...rest) => to.includes("/api/place/") ? Promise.reject(new TypeError("offline")) : real(to, ...rest); });
+  await small.evaluate(() => { const real = fetch; window.fetch = (to, ...rest) => to.includes("api/place/") ? Promise.reject(new TypeError("offline")) : real(to, ...rest); });
   await openBook(small, "A Plain Book"); await small.click("#next"); await small.click("#next"); await small.waitForTimeout(300);
   const unsentPlace = await small.evaluate(() => open.place);
   await small.reload(); await small.waitForSelector(".book"); await small.waitForTimeout(500);
-  ok("places wait for a connection, even if the page is closed", await small.evaluate(async () => [(await (await fetch("/api/shelf")).json()).books.find(b => b.title === "A Plain Book").place, Object.keys(localStorage).filter(k => k.startsWith("place:")).length]), [unsentPlace, 0]);
+  ok("places wait for a connection, even if the page is closed", await small.evaluate(async () => [(await (await fetch("api/shelf")).json()).books.find(b => b.title === "A Plain Book").place, Object.keys(localStorage).filter(k => k.startsWith("place:")).length]), [unsentPlace, 0]);
   await shot(small, "phone-deleted");
   const books = await small.locator(".book").count();
   await small.click("#booksgone button"); await small.waitForFunction(n => document.querySelectorAll(".book").length === n, books + 1);
   ok("a deleted book can be put back from the list", await small.locator("#booksgone button").count(), 0);
   ok("no errors on either page", [...wide.said, ...small.said].filter(t => !/sandbox|Content Security Policy|canary|ERR_|Unsafe attempt|Blocked/i.test(t)), []);
+  ok("the page asks for nothing outside its own path", strays, []);
   await browser.close();
   process.exit(bad);
 })().catch(e => { console.log("FAIL browser tests stopped:", e.message); process.exit(1); });

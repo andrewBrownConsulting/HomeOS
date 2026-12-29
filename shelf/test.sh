@@ -133,13 +133,14 @@ ok "and takes no other's file with it when it goes" "$(soon 'len(show("Daily New
 ok "a feed too big for us is refused, and we stay up" "$(curl -s -m 60 "$U/api/search?q=http://feeds:8000/huge.xml") $(docker inspect -f '{{.RestartCount}}' $(docker compose ps -q shelf shelf-engine) | tr '\n' ' ')" '{"error": "That podcast'"'"'s feed is too big"} 0 0 '
 ok "unfollow" "$(do_ delete/$G '') $(look 'len(s["shows"])')" "200 4"; ok "undo keeps the episodes" "$(do_ restore/$G '') $(look 'num("The Test Garden")')" "200 7 6 5"
 
-for f in chapters wrong points; do do_ follow "{\"feed\":\"http://feeds:8000/$f.xml\"}" >/dev/null; done
+for f in chapters wrong headed points; do do_ follow "{\"feed\":\"http://feeds:8000/$f.xml\"}" >/dev/null; done
 # chapters 'show' : each of its episodes' chapters, newest first
 chapters() { for e in $(look "\" \".join(show(\"$1\")[\"id\"] + \"/\" + e[\"id\"] for e in show(\"$1\")[\"episodes\"])"); do curl -s -m 20 $U/api/chapters/$e | python3 -c 'import json,sys;print(" ".join("%g:%s" % (c["at"], c["name"][:32]) for c in json.load(sys.stdin)) or "none", end=" | ")'; done; }
-got='all(len(show(t)["episodes"]) == 3 and not show(t)["coming"] for t in ("Chapter Show", "Wrong Times", "Pointing Show"))'
+got='all(len(show(t)["episodes"]) == 3 and not show(t)["coming"] for t in ("Chapter Show", "Wrong Times", "Headed Show", "Pointing Show"))'
 ok "episodes with chapters arrive" "$(soon "$got")" True
 ok "chapters come from the file, or a list in the notes" "$(chapters "Chapter Show")" "2:The start 20.5:<b>The middle</b> of a chapter w 45:The end | 0:Intro 20:Guest & friend, at 10:30 40:<img src=x onerror=pwned=1> Good | none | "
 ok "other times in the notes aren't taken for chapters" "$(chapters "Wrong Times")" "none | none | none | "
+ok "a heading before the first is no trouble, and hours of the day are left out" "$(chapters "Headed Show")" "none | 5:Intro 20:News | 0:Intro 20:News 40:End | "
 for _ in $(seq 30); do chapters "Pointing Show" | grep -q "^0:" && break; sleep 1; done   # these come a moment after the sound
 ok "or from a file the feed points to, never at a private address" "$(chapters "Pointing Show")$(docker compose logs shelf | grep -c 'chapters: Pointing Show.*refused address' | sed 's/^[1-9].*/refused/')" "0:From the feed 30.5:Later on | none | none | refused"
 ok "chapters of an episode that isn't there" "$(code $U/api/chapters/$G/$G)" 404

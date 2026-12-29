@@ -37,7 +37,8 @@ PARTS = "/state/parts"   # Cloudflare refuses requests over 100 MB, so the page 
 BIN_DAYS = {"books": 30, "podcasts": 1}         # how long a deleted book or unfollowed show can come back
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 TIME = r"(?:(\d{1,2}):(?=[0-5]\d:))?(\d{1,3}):([0-5]\d)(?!:?\d)"   # 4:05 or 1:04:05
-CHAPTER = re.compile(rf"\W*{TIME}(?:\s*[-–—]\s*{TIME})?(?!\s*[ap]\.?m\b)[\s)\]:|–—•.-]*(.*)", re.I)   # a line of notes: "(4:05) - Guest"
+CHAPTER = re.compile(rf"\W*{TIME}(?:\s*[-–—]\s*{TIME})?+(?!\s*[ap]\.?m\b)[\s)\]:|–—•.-]*(.*)", re.I)   # a line of notes: "(4:05) - Guest"
+HEADED = re.compile(r"[^\d:]{1,60}?(?::|(?<=[^\W\d])(?=\d)|(?=\W(?:0?0:)?0?0:00\b))")   # what a heading leaves before the first time: "Chapters: 0:00", "Chapters0:00"
 ART = r"is\d(?:-ssl)?\.mzstatic\.com/image/[\w./%-]+\.(?:jpg|png|webp)"   # Apple's own picture store, nowhere else
 SOUND = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".m4b": "audio/mp4", ".mp4": "audio/mp4", ".aac": "audio/aac",
          ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac", ".wav": "audio/wav"}
@@ -166,7 +167,13 @@ def noted(notes, long):
     """The chapters listed in an episode's notes, one to a line, as (seconds, name). Any other times would mislead, so none at
     all unless every one is later than the last and within the episode."""
     lines = html.unescape(re.sub(r"<[^>]*>", "", re.sub(r"</?(?:br|p|li|ol|ul)\b[^>]*>", "\n", notes or ""))).splitlines()
-    found = [(int(m[1] or 0) * 3600 + int(m[2]) * 60 + int(m[3]), " ".join(m[7].split())[:200]) for m in map(CHAPTER.match, lines) if m and re.search(r"\w", m[7])]
+    lines = [line for line in lines if line.strip()]
+    read = lambda line: (m := CHAPTER.match(line)) and re.search(r"\w", m[7]) and (int(m[1] or 0) * 3600 + int(m[2]) * 60 + int(m[3]), " ".join(m[7].split())[:200])
+    found = {i: c for i, line in enumerate(lines) if (c := read(line))}
+    first = min(found, default=0)
+    if first and (head := HEADED.match(lines[first - 1])) and (c := read(lines[first - 1][head.end():])) and c[0] < found[first][0]:
+        found = {first - 1: c, **found}   # the engine runs a heading into the line below it
+    found = list(found.values())
     times = [at for at, _ in found]
     return found if len(found) > 1 and times == sorted(set(times)) and times[-1] < long else []
 
