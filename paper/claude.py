@@ -35,7 +35,7 @@ ONLY WHAT THE ITEMS SAY
 - What a change does to the reader must follow from the items and from what they wrote. Where it is only possible, say "could" or "may".
 - Where papers disagree on a fact, show it and name them: "The Guardian says 40, the BBC 36."
 - Claims stay claims: say who says so. An opinion piece is one writer's view: say so in the text, and set opinion to true.
-- Quote only words that stand in the items, exactly, and seldom. Never invent a quote, a number, a name or a byline.
+- Quote only words that stand in the items, exactly, and seldom, always in double quotation marks “like these”, never single ones. A quote whose words aren't in the story's own items gets the whole story thrown away. Never invent a quote, a number, a name or a byline.
 - Use your own words. Never copy or lightly rework a sentence from the items.
 
 HOW IT READS

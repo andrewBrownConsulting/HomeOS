@@ -6,6 +6,7 @@ import math
 import os
 import random
 import re
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -30,6 +31,7 @@ HOSTS = (PUBLIC,) if PUBLIC else ("localhost", "127.0.0.1")
 HERE = os.path.dirname(os.path.abspath(__file__))
 STAND_IN = os.environ.get("TEST_PAPERS")   # test.py only: "127.0.0.1:port" that plays every paper
 PACE = float(os.environ.get("PACE", 1.5))   # seconds between two requests to the papers
+LONGEST = 25   # seconds one request to them may take
 LONDON, HOUR, DAY = ZoneInfo("Europe/London"), 3600, 86400
 KEPT_DAYS, KEPT_PICTURES, SHOWN, STORIES, BRIEFS = 60, 150 * 2**20, 700, 16, 6   # back issues, bytes of pictures, items Claude sifts, stories and one-liners in a plain paper
 GROUPS, PICKED, PAGES, PAGE_WORDS, ALL_WORDS = 25, 60, 10, 900, 5000   # what the writer gets: groups, items, whole articles a day, words of one, words of all of them
@@ -76,17 +78,28 @@ class Away(Exception):
 
 # ---- The papers
 
+def cut(sock):
+    try:
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)   # wakes whoever is still reading from it
+    except OSError:
+        pass
+
+
 def fetch(url, hosts, limit, **headers):
     """The only way out to the internet: only over https, only to these hosts, also after a redirect, with a limit on size and time,
     also on what comes out when it is unpacked. Returns None for the contents if nothing changed since last time."""
-    end = time.monotonic() + 25
+    end = time.monotonic() + LONGEST
     for _ in range(5):
         u = urlsplit(url)
         if u.scheme != "https" or u.netloc not in hosts:
             raise Away(403)
         path = (u.path or "/") + ("?" + u.query if u.query else "")
         web = http.client.HTTPConnection(STAND_IN, timeout=5) if STAND_IN else http.client.HTTPSConnection(u.netloc, timeout=10)
+        clock = None
         try:
+            web.connect()
+            clock = threading.Timer(max(0, end - time.monotonic()), cut, [web.sock])   # the timeout above only counts the silence between two bytes
+            clock.start()
             web.request("GET", f"/{u.netloc}{path}" if STAND_IN else path, None, {"User-Agent": "HomeOS-Paper/1 (one person's news reader)", "Accept-Encoding": "gzip", "Accept-Language": "en-GB,en", **headers})
             r = web.getresponse()
             if r.status in (301, 302, 303, 307, 308):
@@ -103,20 +116,26 @@ def fetch(url, hosts, limit, **headers):
                 data += unpack.decompress(block, limit + 1 - len(data)) if unpack else block
                 if len(data) > limit or time.monotonic() > end:
                     raise Away(413)
+            if time.monotonic() >= end:
+                raise Away(413)
             if unpack and not unpack.eof:
                 raise Away(422)
             return bytes(data), r.headers
         except (OSError, http.client.HTTPException, ValueError, zlib.error):
             raise Away(None) from None
         finally:
+            if clock:
+                clock.cancel()
             web.close()
     raise Away(310)
 
 
 def plain(text, most):
-    """Only words: no markup, no control or direction-changing characters, on one line."""
-    text = html.unescape(re.sub(r"<[^>]*>", " ", re.sub(r"(?is)<(script|style)\b.*?</\1>|<!--.*?-->", " ", text or "")))
-    return " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]", " ", text).split())[:most].strip()
+    """Only words: no markup, no control or direction-changing characters, on one line. Takes time in step with the length, also when nothing is ever closed."""
+    text = re.sub(r"(?is)<(script|style)\b.*?(</\1>|\Z)|<!--.*?(-->|\Z)", " ", text or "")
+    last = text.rfind(">") + 1   # after it no tag can end, so none is looked for
+    text = html.unescape(re.sub(r"<[^>]*>", " ", text[:last]) + text[last:])
+    return " ".join(re.sub(r"[\ud800-\udfff\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]", " ", text).split())[:most].strip()
 
 
 def when(text):
@@ -244,9 +263,19 @@ def allowed(robots, path, names=("homeos-paper", "claudebot", "claude-user", "an
             fresh = False
             for n in now:
                 groups.setdefault(n, []).append((value, field.lower() == "allow"))
+    def fit(rule):
+        first, *rest = rule.removesuffix("$").split("*")
+        if not path.startswith(first):
+            return False
+        at = len(first)
+        for part in rest:
+            if (found := path.find(part, at)) < 0:
+                return False
+            at = found + len(part)
+        return not rule.endswith("$") or (path.endswith(rest[-1]) if rest else at == len(path))
     def says(name):
         rules = groups.get(name, groups.get("*", []))
-        fits = [(len(v), yes) for v, yes in rules if v and re.match(".*".join(re.escape(p) for p in v.removesuffix("$").split("*")) + ("$" if v.endswith("$") else ""), path)]
+        fits = [(len(v), yes) for v, yes in rules if v and fit(v)]
         return max(fits, default=(0, True))[1]
     return all(says(n) for n in names)
 
@@ -366,16 +395,18 @@ next no not now of off old on one only or other our out over own part people rea
 thing things think this those three through time to today too top two uk under up us use using very want wants was way we week well were what when where which while who why will with work world would year years yet you your
 always come comes run runs running ride rides eat work works working buy cost costs year's month months monday tuesday wednesday thursday friday saturday sunday anything children city company especially enjoy everything family favourite friends fun hand hands happy help home house husband interested job keen kids large learn learning living love married moved place plays quite reading
 small sometimes spare started stories story town try trying usually wife young""".split())
-DULL = re.compile(r"\b(crossword|sudoku|quiz|wordle|connections (hints|answers)|horoscopes?|newsletter|sign up|podcast|in pictures|cartoon|best deals|discount codes?|how to watch|tv tonight|corrections and clarifications)\b|\b(live|as it happened)$", re.I)
+LITTLE = set("a about an and any are as at be but by do for from how i in into is it its me my of on or our out so that the their them then they things this to up we what with you your".split())   # all that is left out of an interest
+DULL = re.compile(r"\b(crossword|sudoku|quiz|wordle|connections (hints|answers)|horoscopes?|newsletter|sign up|podcast|in pictures|cartoon|best deals|discount codes?|how to watch|tv tonight|corrections and clarifications)\b|\b(live|video|as it happened)$", re.I)
 dull = lambda i: DULL.search(i["title"]) or "daily podcast" in i["text"]
 SOFT = {"sport", "culture", "life", "opinion"}
+ALSO = {"tech": "technology", "finance": "money", "economy": "business", "climate": "environment", "arts": "culture", "sports": "sport"}   # other words for a section
 
 
-def words(text):
+def words(text, but=STOP):
     """The telling words in a text by their root, so that "sailing" finds "sail" and "boats" finds "boat"."""
     found = {}
     for w in re.findall(r"\w+", re.sub(r"['’]s?\b", "", text.lower())):
-        if w in STOP or len(w) < 2 or re.fullmatch(r"\d{1,2}|(19|20)\d\d", w):
+        if w in but or len(w) < 2 or re.fullmatch(r"\d{1,2}|(19|20)\d\d", w):
             continue
         root = w
         if w.endswith("ies") and len(w) > 5:
@@ -407,34 +438,100 @@ def todays(day):
     return fresh if len(fresh) >= 40 else [i for i in items if i["at"] > time.time() - 50 * HOUR]
 
 
+def note_usual(day, items):
+    """Keeps how much of the headlines each word usually has, so that a name that is there every day isn't taken for big news, and a sudden one is."""
+    def share(items):
+        n = Counter(w for i in items for w in words(i["title"]))
+        return {w: c / max(50, len(items)) for w, c in n.items() if c > 1}
+    had, now = setting("usual", None), share(items)
+    if not had:   # the first time, from what the feeds still have of the days before
+        before = share(db("SELECT title FROM items WHERE at < ?", time.time() - 26 * HOUR))
+    elif had["day"] == day:
+        before = had["before"]
+    else:
+        before = {w: v for w in had["before"] | had["now"] if (v := .93 * had["before"].get(w, 0) + .07 * had["now"].get(w, 0)) > .001}
+    set_("usual", {"day": day, "before": before, "now": now})
+
+
+def names_in(items):
+    """The words that are names: in the texts they nearly always have a capital, also in the middle of a sentence."""
+    big, small = Counter(), Counter()
+    for i in items:
+        for w in re.findall(r"[^\s.!?:–—”\"]\s+[‘“'\"(]?([^\W\d]\w+)", i["text"]):
+            (big if w[0].isupper() else small).update(list(words(w)))
+    return {w for w in big if big[w] >= 3 * small[w]}
+
+
+def liking(items, me):
+    """For each item: points for what he wrote, and how many different signs of it there are. One word that happens to be the same is a weak sign."""
+    bio = " ".join(s for s in re.split(r"[.!?;\n]+|\bbut\b", me["bio"]) if not re.search(r"n['’]t\b|\b(not|no|never|hate|dislike|bores?|bored|without)\b", s, re.I))
+    about, found = words(bio), []
+    interests = [("-".join(i.lower().split()), words(i, LITTLE) or words(i, ())) for i in me["interests"]]
+    one = lambda w: w.removesuffix("s")
+    for i in items:
+        title, text = words(i["title"], LITTLE), words(f"{i['text'][:400]} {i['about']}", LITTLE)
+        where = {i["section"], *urlsplit(i["url"]).path.lower().split("/")[:-1]}
+        points = signs = 0
+        for name, ws in interests:
+            if ALSO.get(name, name) in where:
+                points, signs = points + 1.5, signs + 1
+            if ws and all(w in title or w in text for w in ws):
+                # "sails through" isn't sailing, and "work" says little
+                sure = not all(w in STOP for w in ws.values()) and all(one(f) in (one(title.get(w, "")), one(text.get(w, ""))) or not (f + title.get(w, text.get(w, ""))).count("ing") for w, f in ws.items())
+                points += (3 if sure else 1) * sum(1 if w in title else .5 for w in ws) / len(ws)
+                signs += len(ws) if sure else 0
+        mine = [1 if w in title else .5 for w in about if w in title or w in text]
+        found.append((min(7, points + min(3, .8 * sum(mine))), signs + len(mine)))
+    return found
+
+
 def rank(items, me, most):
-    """The plain way to choose: words in common with what he wrote, how many papers tell it, and variety. Returns groups of items on the same event, the best first."""
+    """The plain way to choose: words in common with what he wrote, how many papers tell it, and variety. Returns groups of items on the same event, the best first, and as the first one that is fit to lead."""
     if not items:
         return []
+    every = range(len(items))
     has = [{**dict.fromkeys(words(i["about"]), .5), **dict.fromkeys(words(i["text"][:400]), .5), **dict.fromkeys(words(i["title"]), 1)} for i in items]
     known = Counter(w for h in has for w in h)
     rare = {w: math.log(1 + len(items) / n) for w, n in known.items()}
     size = [math.sqrt(sum((v * rare[w]) ** 2 for w, v in h.items())) or 1 for h in has]
     near = lambda a, b: sum(v * has[b][w] * rare[w] ** 2 for w, v in has[a].items() if w in has[b]) / size[a] / size[b]
-    bio = " ".join(s for s in re.split(r"[.!?;\n]+|\bbut\b", me["bio"]) if not re.search(r"n['’]t\b|\b(not|no|never|hate|dislike|bores?|bored|without)\b", s, re.I))
-    interests, about = [words(i) for i in me["interests"]], words(bio)
-    alike = [[b for b in range(len(items)) if a != b and near(a, b) > .27] for a in range(len(items))]
-    told = {}   # the papers that have a word in a headline: one that most of them have today is the day's big news
-    for h, i in zip(has, items):
-        for w, v in h.items():
-            if v == 1:
-                told.setdefault(w, []).append(i["paper"])
-    big = {w: (len(set(p)) - 2) * math.log2(len(p)) * .3 for w, p in told.items() if len(set(p)) > 2 and len(p) < len(items) / 10}   # but not one that is there every day
-    event = [max((w for w, v in h.items() if v == 1 and w in big), key=big.get, default=None) for h in has]
-    score = []
+    names = {w for w in names_in(items) if known[w] <= max(3, .03 * len(items))}   # those that few items have
+    who = [names & h.keys() for h in has]
+    # The same event: much in common, and also a name. Without one it takes more, and not each a name of its own: two murders share every other word
+    same = lambda a, b: a != b and (n := near(a, b)) > .3 and (bool(who[a] & who[b]) or n > .35 and not (who[a] and who[b]))
+    alike = [[b for b in every if same(a, b)] for a in every]
+
+    told = {}   # the items that have a word in the headline: one that most papers have today is the day's big news
+    for a in every:
+        for w in words(items[a]["title"]):
+            told.setdefault(w, set()).add(a)
+    usual, huge = setting("usual", {}).get("before", {}), len(items) / 10
+    told = {w: s for w, s in told.items() if len(s) <= huge or len(s) / len(items) > 3 * (usual.get(w, 0) + .01)}   # but not one that is there every day
+    event, bonus, main, free = [None] * len(items), [0] * len(items), {}, set(every)
+    weight = lambda w: (len({items[a]["paper"] for a in told[w] & free}) - 2) * math.log2(len(told[w] & free) or 1) * .3
+    while told and weight(w := max(told, key=lambda w: (weight(w), w))) > 0:   # the biggest first, and what belongs to it doesn't count for another
+        its, worth, is_huge = told[w] & free, weight(w), len(told[w] & free) > huge
+        if is_huge:   # one story tells what happened, the one most like all the others, and at most two go with it
+            its |= {a for a in free if any(x.startswith(w) for x in has[a])}
+            fit = [a for a in its if w in words(items[a]["title"]) and not items[a]["opinion"] and not dull(items[a])]
+            if fit:
+                main[w] = max(fit, key=lambda a: sum(near(a, b) for b in its) / len(its) * (1.3 if items[a]["place"] < 15 else 1))
+        for a in its:
+            event[a], bonus[a] = w, 6 if main.get(w) == a else 1.5 if is_huge else min(4, worth)
+        free -= its
+        del told[w]
+
+    likes, score = liking(items, me), []
     for a, i in enumerate(items):
-        liked = sum(3 * sum(has[a][w] for w in ws) / len(ws) for ws in interests if ws and all(w in has[a] for w in ws)) + min(3, sum(.8 * has[a][w] for w in about if w in has[a]))
+        liked, signs = likes[a]
         papers = len({items[b]["paper"] for b in alike[a]} - {i["paper"]})
-        score.append(min(liked, 7) + min(4, 1.3 * papers + big.get(event[a], 0)) + (1.5 * (1 - i["place"] / 30) if i["place"] < 30 else 0) + .5 * (i["at"] - time.time()) / DAY - (2 if i["section"] in SOFT and not liked else 0) - (6 if dull(i) else 0) + (.3 if i["picture"] else 0))
-    left, groups, paper, part, close = set(range(len(items))), [], Counter(), Counter(), [0] * len(items)
+        score.append(liked + max(bonus[a], min(4, 1.3 * papers + bonus[a])) + (1.5 * (1 - i["place"] / 30) if i["place"] < 30 else 0) + .5 * (i["at"] - time.time()) / DAY - (2 if i["section"] in SOFT and liked < 1.5 else 0) - (6 if dull(i) else 0) + (.3 if i["picture"] else 0))
+        likes[a] = liked, signs + papers
+    lead = lambda n: (0 if likes[n][1] > 1 else -max(0, likes[n][0] - .8) - (2 if items[n]["section"] in SOFT else 0)) + (1.5 if items[n]["picture"] else 0)   # never by one chance word
+    left, groups, paper, part, close = set(every), [], Counter(), Counter(), [0] * len(items)
     times = Counter()   # stories so far on the same big news
     while left and len(groups) < most:
-        a = max(left, key=lambda n: score[n] - .35 * paper[items[n]["paper"]] - .35 * part[items[n]["section"]] - 6 * close[n] - (.9 * times[event[n]] if event[n] else 0))
+        a = max(left, key=lambda n: score[n] - .35 * paper[items[n]["paper"]] - .35 * part[items[n]["section"]] - 6 * close[n] - (.9 * times[event[n]] if event[n] else 0) + (0 if groups else lead(n)))
         with_it = []
         for b in sorted(alike[a], key=lambda b: -near(a, b)):
             if b in left and items[b]["paper"] not in {items[x]["paper"] for x in (a, *with_it)}:
@@ -444,6 +541,8 @@ def rank(items, me, most):
         paper[items[a]["paper"]] += 1
         part[items[a]["section"]] += 1
         times[event[a]] += 1
+        if event[a] in main and times[event[a]] > 2:
+            left = {n for n in left if event[n] != event[a]}
         for n in left:
             close[n] = max(close[n], near(a, n))
     return groups
@@ -519,11 +618,15 @@ def sift(items, me):
         lines.append(line)
     got = ask_patiently("sift", about_him(me) + ", as number. paper, time, section: headline | start of its text\n" + "\n".join(lines))
     groups, had = [], set()
-    for g in sorted(got["groups"], key=lambda g: -g["weight"]) if got else []:
-        numbers = [n for n in dict.fromkeys(g["items"]) if 0 <= n < len(lines) and n not in had][:5]
-        had.update(numbers)
-        if numbers:
-            groups.append(([items[n] for n in numbers], g["section"], max(1, min(g["weight"], 10))))
+    try:
+        for g in sorted(got["groups"], key=lambda g: -g["weight"]) if got else []:
+            numbers = [n for n in dict.fromkeys(g["items"]) if 0 <= n < len(lines) and n not in had][:5]
+            had.update(numbers)
+            if numbers:
+                groups.append(([items[n] for n in numbers], plain(g["section"], 30), max(1, min(g["weight"], 10))))
+    except (TypeError, KeyError, AttributeError) as e:   # not the shape that was asked for
+        print("sift:", repr(e), flush=True)
+        groups = []
     if len(groups) < 8 and TROUBLE not in ("money", "key", "credit"):
         print("sift: the plain way picks instead", flush=True)
         groups = [(g[:5], LABELS.get(g[0]["section"], g[0]["section"].capitalize()), max(1, 10 - n // 2)) for n, g in enumerate(rank(items, me, GROUPS))]
@@ -568,14 +671,30 @@ def bare(text):
     return " ".join(re.findall(r"\w+", re.sub(r"['’]", "", text.lower())))
 
 
+def quoted(text):
+    """What a text puts in quotation marks. A single mark can also be an apostrophe: one after a letter s may be either, any other that ends a word closes the quote."""
+    found = [[q] for q in re.findall(r'["“]([^"“”]*)["”]', text)]
+    for part in re.split(r"(?:^|(?<=[\s(\[“\"—–-]))(?:‘|'(?!\d0s|em\b|til\b|tis\b|cause\b))(?=\S)", text)[1:]:
+        ends = []
+        for m in re.finditer(r"(?<=\S)['’](?!\w)", part):
+            ends.append(part[:m.start()])
+            if not re.search(r"s$", ends[-1]) or not re.match(r"\s\w", part[m.end():]):
+                break
+        else:
+            ends = ends[:1]   # no sure end, so the first is the likely one
+        if ends:
+            found.append(ends)
+    return found
+
+
 def honest(text, sources):
-    """Whether a text keeps to its sources where that can be checked: no quote that isn't there, no long run of words copied, no web address."""
+    """Whether a text keeps to its sources where that can be checked: no quote of two words or more that isn't there, no long run of words copied, no web address."""
     given = " " + bare(" ".join(f"{i['title']} {i['text']} {i['page'] or ''}" for i in sources)) + " "
-    quotes = r'["“]([^"“”]*)["”]'
-    for q in re.findall(quotes, text):
-        if any(len(bare(p).split()) > 2 and f" {bare(p)} " not in given for p in re.split(r"\.\.\.|…|\[[^\]]*\]", q)):
+    there = lambda q: all(len(bare(p).split()) < 2 or f" {bare(p)} " in given for p in re.split(r"\.\.\.|…|\[[^\]]*\]", q))
+    for ends in quoted(text):
+        if not there(ends[-1]) and not any(there(q) and len(bare(q).split()) > 1 for q in ends):
             return False
-    own = bare(re.sub(quotes, " | ", text)).split()
+    own = bare(re.sub(r'["“]([^"“”]*)["”]', " | ", text)).split()
     return not re.search(r"https?:|www\.", text) and not any(f" {' '.join(own[n:n + 14])} " in given for n in range(len(own) - 13))
 
 
@@ -595,18 +714,22 @@ def compose(groups, me):
             text = " ".join(i["page"].split()[:share]) if i["page"] else i["text"]
             parts.append(f"[{len(items)}] {label(i)}: {i['title']} | {i['text'] + ' | ' if i['page'] else ''}{text or '(no text)'}")
     got = ask_patiently("write", about_him(me) + ", in groups, as [number] paper, time: headline | text\n" + "\n".join(parts))
-    if not got:
+    if got is None:
         return None
-    of = lambda s: [items[n - 1] for n in dict.fromkeys(s["sources"]) if 0 < n <= len(items)]
+    is_story = lambda s, *texts: type(s) is dict and type(s.get("sources")) is list and all(type(s.get(k)) is str for k in texts)
+    told, short = ((got.get(k) if type(got) is dict else None) for k in ("stories", "briefs"))
+    told = [s for s in told if is_story(s, "section", "headline", "text")] if type(told) is list else []
+    short = [b for b in short if is_story(b, "text")] if type(short) is list else []
+    of = lambda s: [items[n - 1] for n in dict.fromkeys(n for n in s["sources"] if type(n) is int) if 0 < n <= len(items)]
     stories, briefs, used = [], [], set()
-    for s in got["stories"][:20]:
+    for s in told[:20]:
         sources, headline, text = of(s), plain(html.escape(s["headline"]), 160), plain(html.escape(s["text"]), 1500)
         if not sources or not headline or not text or not honest(f"{headline} . {text}", sources):
             print("dropped a story:", "no source" if not sources else "a quote or a sentence that isn't right", flush=True)
             continue
         used.update(i["url"] for i in sources)
-        stories.append({"section": plain(html.escape(s["section"]), 30) or "News", "headline": headline, "text": text, "opinion": s["opinion"], "sources": [link(i) for i in sources], "picture": picture_for(sources, not stories, stories)})
-    for b in got["briefs"][:8]:
+        stories.append({"section": plain(html.escape(s["section"]), 30) or "News", "headline": headline, "text": text, "opinion": s.get("opinion") is True, "sources": [link(i) for i in sources], "picture": picture_for(sources, not stories, stories)})
+    for b in short[:8]:
         sources, text = of(b), plain(html.escape(b["text"]), 300)
         if sources and text and honest(text, sources) and not used & {i["url"] for i in sources}:
             briefs.append({"text": text, "sources": [link(i) for i in sources]})
@@ -687,8 +810,6 @@ def plain_paper(items, me):
         w = text.split()
         return " ".join(w[:25]).rstrip(",;:–—-") + "…" if len(w) > 25 else text
     groups, stories = rank(items, me, STORIES + BRIEFS), []
-    lead = next((n for n, g in enumerate(groups[:3]) if g[0]["picture"]), 0)
-    groups.insert(0, groups.pop(lead))
     for g in groups[:STORIES]:
         i = g[0]
         stories.append({"section": LABELS.get(i["section"], i["section"].capitalize()), "headline": i["title"], "text": short(i["text"]), "opinion": i["opinion"], "sources": [link(x) for x in g], "picture": picture_for([i], not stories, stories)})
@@ -714,21 +835,26 @@ def make():
     if len(items) < 5:
         FAILED = "papers"
         return
+    note_usual(day, items)
     had = db("SELECT kind FROM editions WHERE day = ?", day)
     if not (had and had[0]["kind"] == "claude"):
         save(day, "plain", "cut" if CLAUDE else "nokey", plain_paper(items, me))   # "cut" stays only if it is stopped halfway
         had = None
     if CLAUDE:
         before, paper = spent()["sum"], None
-        MAKING = "Choosing the stories"
-        groups = sift(items, me)
-        if groups:
-            MAKING = "Reading further"
-            read_pages(groups)
-            MAKING = "Writing"
-            paper = compose(groups, me)
+        try:
+            MAKING = "Choosing the stories"
+            groups = sift(items, me)
+            if groups:
+                MAKING = "Reading further"
+                read_pages(groups)
+                MAKING = "Writing"
+                if paper := compose(groups, me):
+                    save(day, "claude", "", paper)
+        except Exception as e:   # an answer can hold anything. The plain paper then says why it is there
+            paper, TROUBLE = None, "broken"
+            print("failed:", repr(e), flush=True)
         if paper:
-            save(day, "claude", "", paper)
             set_("cost", spent()["sum"] - before)
         elif had:
             FAILED = TROUBLE or "broken"

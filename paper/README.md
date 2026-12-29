@@ -17,9 +17,10 @@ Without a Claude key it's a plain paper: the papers' own headlines and first wor
 - **With a key** (`CLAUDE_KEY`, from the Claude Console), in `claude.py`: Haiku 5.5 sifts the last day's items, up to 700, and groups them by event. Opus 5.6 writes
   the paper from what was picked, up to 25 events and 60 items. If the sift fails, `rank()` in `server.py` picks instead and Opus still writes.
 - **What Claude is sent**: your "about me" and interests, and the items' headlines, papers, times and texts. Nothing else.
-- **What is checked here**: links are made from the item numbers Claude names, never from its text. A story without a source, with a quote its sources don't have, with a
+- **What is checked here**: links are made from the item numbers Claude names, never from its text. A story without a source, with a quote (in double or single marks) its sources don't have, with a
   long run of copied words or with a web address is dropped. Numbers and names can't be checked this way, so the page says it may be wrong.
 - **Without Claude**, or when it fails or the month's money is used up, the plain paper is there, and the page says why.
+  It goes by the words you share with a story, how many papers tell it, and which names are suddenly everywhere. One chance word never makes the lead.
 - **Pictures** are the ones in the feeds, with their credit. They come through this server, only from the papers' four picture hosts, and stay as long as the paper they are in, 150 MB at most.
 - **Kept**: 60 days of papers, 3 days of news items, all in the volume.
 

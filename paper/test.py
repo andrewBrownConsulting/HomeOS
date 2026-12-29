@@ -51,6 +51,12 @@ def papers():
 class Papers(BaseHTTPRequestHandler):
     def do_GET(self):
         ASKED.append((self.path, self.headers))
+        if self.path.endswith("/drip"):   # one letter of the headers at a time, for ever
+            with contextlib.suppress(OSError):
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nX: ")
+                while True:
+                    self.wfile.write(b"x"), time.sleep(.05)
+            return
         said = next((SAY[k] for k in sorted(SAY, key=len, reverse=True) if self.path.startswith(k)), None)
         if not said and self.path.endswith(("rss", ".xml")):
             said = 200, {}, feed()
@@ -302,6 +308,25 @@ class Written(Running):
             self.start()
             self.assertEqual((self.paper()["kind"], len(Claude.asked)), ("claude", 2))
 
+    def test_the_wrong_shape(self):
+        weights, nothing = {"groups": [{"items": [0], "section": "UK", "weight": "9"}]}, {"groups": [{"items": None, "section": 7, "weight": 3}]}
+        for answer in (weights, nothing):
+            self.stop(), self.db("DELETE FROM editions"), Claude.asked.clear()
+            Claude.say = lambda q: said(answer) if "haiku" in q["model"] else good(q)
+            self.start()
+            self.assertEqual((self.paper()["kind"], len(Claude.asked)), ("claude", 2), answer)
+        def broken(a):
+            a["stories"][0]["text"] = "Half a letter \ud800"
+            a["stories"][1] = {"headline": None, "text": 3}
+            a["briefs"][0] = 5
+            return a
+        for change, kind, why, stories in ((broken, "claude", "", 9), (lambda a: {"stories": 5}, "plain", "nonsense", 12)):
+            self.stop(), self.db("DELETE FROM editions"), self.db("DELETE FROM settings")
+            Claude.say = lambda q: good(q, change)
+            self.start()
+            e = self.paper()
+            self.assertEqual((e["kind"], e["why"], len(e["stories"])), (kind, why, stories))
+
     def test_when_it_goes_wrong(self):
         cut = said({"stories": [], "briefs": []})[1]
         half = cut[:cut.index(b"event: message_delta")] + b'event: error\ndata: {"type": "error", "error": {"type": "overloaded_error", "message": "x"}}\n\n'
@@ -345,6 +370,21 @@ class Parts(unittest.TestCase):
             with self.assertRaises(server.Away):
                 server.fetch(url, {"www.bbc.co.uk"}, 100)
 
+    def test_a_slow_answer_ends(self):
+        with mock.patch.object(server, "LONGEST", .5):
+            start = time.monotonic()
+            with self.assertRaises(server.Away):
+                server.fetch("https://www.bbc.co.uk/drip", {"www.bbc.co.uk"}, 100)
+            self.assertLess(time.monotonic() - start, 3)
+
+    def test_nothing_freezes_it(self):
+        start = time.monotonic()
+        for bit in ("<!--", "<script ", "<", "<style>", "&", "< !--", "<a <!-- "):
+            server.plain(bit * (300_000 // len(bit)), 6000)
+        self.assertFalse(server.allowed("User-agent: *\nDisallow: /" + "*a" * 60 + "b\nDisallow: /a", "/" + "a" * 400))
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertEqual([server.plain(t, 99) for t in ("<b>so</b> 3 < 4", "a<!-- b", "a <script>b</SCRIPT> c")], ["so 3 < 4", "a", "a c"])
+
     def test_odd_feeds(self):
         bomb = b'<!DOCTYPE x [<!ENTITY a "aaaa">]><rss><channel><item><title>&a;</title></item></channel></rss>'
         for raw in (bomb, bomb.decode().encode("utf-16"), b"<rss", b"", b"\xff\xfe"):
@@ -378,6 +418,42 @@ class Parts(unittest.TestCase):
         src = [{"title": "Mayor's bridge opens", "text": "The mayor said “we did it, at last” to a crowd of 400 people who had been waiting since dawn on the river bank.", "page": None}]
         for text, ok in (("It opened. The mayor's words: “we did it”.", True), ("The mayor called it ‘done’ and “We did it, at last”.", True), ("He said “we never did it”.", False), ("See www.x.com", False), ("There was a crowd of 400 people who had been waiting since dawn on the river bank.", False), ("He said \"we did it... to a crowd of 400\".", True)):
             self.assertEqual(server.honest(text, src), ok, text)
+        src = [{"title": "Drivers' pay", "text": "The minister spoke about fares and the drivers' pay. She said: “we did it”.", "page": None}]
+        for text, ok in (("The minister said ‘fares will double by next summer’.", False), ("The minister said 'fares will double by next summer'.", False), ("She said ‘we did it’ to the drivers’ union.", True), ("She called it ‘drivers’ pay from hell’.", False), ("‘We did it’, she said, in the '90s way of the drivers' club.", True),
+                         ("The drivers' pay isn't the dogs' dinner it was.", True), ("She calls it “utterly illegal”.", False), ("A ‘fair’ deal on ‘the drivers’ pay’.", True), ("It's the drivers’ and the ministers’ problem.", True)):
+            self.assertEqual(server.honest(text, src), ok, text)
+
+    def news(self, *told):
+        """Items as they come from the database, in the middle of a hundred others."""
+        others = [("guardian nyt bbc independent economist".split()[n % 5], f"Q{n}x w{n}a w{n}b", f"There v{n}a in Z{n}x v{n}b.", "world") for n in range(100)]
+        return [{"url": f"https://x/{s}/{n}", "paper": p, "title": t, "text": x, "about": "", "section": s, "at": time.time() - 3600, "place": 20, "picture": None, "opinion": False} for n, (p, t, x, s) in enumerate([*told, *others])]
+
+    def test_the_big_story_leads(self):
+        server.db("DELETE FROM settings")
+        sides = "senators divided", "airlines cancel flights", "crowds celebrate", "oil price jumps", "church prays", "cigars sell out", "old crisis remembered", "hotels empty", "students march", "embassy shut", "satellites look", "boxers stuck"
+        items = self.news(*[(p, f"US bombs Cuba in night strike{x}", "The US bombed Cuba in a night strike, the president said in Havana.", "world") for p, x in (("bbc", ""), ("guardian", " on Havana"), ("nyt", ", president says"))],
+                          *[("independent economist bbc".split()[n % 3], f"Cuba: {s}", f"After the strike, {s}.", "world") for n, s in enumerate(sides)])
+        server.note_usual("2026-01-02", items)
+        found = server.rank(items, server.NOBODY, 16)
+        self.assertEqual(({i["paper"] for i in found[0]}, "bombs Cuba" in found[0][0]["title"]), ({"bbc", "guardian", "nyt"}, True))
+        self.assertLessEqual(len([g for g in found if "Cuba" in g[0]["title"]]), 3)
+        for day in range(3, 60):   # weeks later it is a word like any other
+            server.note_usual(f"2026-02-{day}", items)
+        self.assertGreater(server.setting("usual", 0)["before"]["cuba"], .1)
+        server.db("DELETE FROM settings")
+
+    def test_two_murders_stay_apart(self):
+        items = self.news(("bbc", "Man accused of teen's murder appears in court", "A man charged with the murder of Archie Cruxton in Bromley has appeared in court.", "uk"), ("independent", "Man appears in court accused of murdering woman", "A man charged with the murder of a woman in Hartlepool has appeared in court. The court heard Philip Quinn is accused.", "uk"),
+                          ("guardian", "Quinn in court over Hartlepool murder", "A man charged with the murder of a woman in Hartlepool, Philip Quinn, was accused in court.", "uk"))
+        found = [sorted(i["paper"] for i in g) for g in server.rank(items, server.NOBODY, 200) if "court" in g[0]["title"]]
+        self.assertEqual(sorted(found), [["bbc"], ["guardian", "independent"]])
+
+    def test_a_chance_word(self):
+        items = self.news(("guardian", "Gurney stuns Van Veen while Humphries sails through", "A darts match.", "sport"), ("bbc", "Harbour opens a sailing school", "Boats for all.", "uk"), ("nyt", "Fuel prices rise", "Oil.", "business"), ("bbc", "What a house costs now", "House prices fell.", "business"), ("independent", "Pensions", "Savers.", "money"), ("bbc", "Family of five", "They walked.", "uk"))
+        likes = lambda *i: [n for n, (points, _) in enumerate(server.liking(items, {"bio": "", "interests": i})[:6]) if points > 1]
+        self.assertEqual([likes("sailing"), likes("house prices"), likes("money"), likes("Tech"), likes("family")], [[1], [3], [4], [], []])
+        self.assertGreater(server.liking(items, {"bio": "", "interests": ["family"]})[5][0], 0)   # it counts, but not for much
+        self.assertNotIn("Gurney", server.rank(items, {"bio": "", "interests": ["sailing"]}, 5)[0][0]["title"])
 
     def test_when_it_is_time(self):
         class Clock(datetime):
