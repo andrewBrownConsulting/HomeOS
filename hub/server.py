@@ -1,12 +1,15 @@
-"""The HomeOS front page. It only reads: which apps there are, when each was backed up, and how full the server is."""
+"""The HomeOS front page, and the tabs every app shows on top. It only reads: which apps there are, when each was backed up, and
+how full the server is."""
 import json
 import os
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STATUS, HOST = os.environ.get("STATUS", "/status"), os.environ.get("PUBLIC_HOST", "")
-PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
-RULES = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+HERE = os.path.dirname(os.path.abspath(__file__))
+# Each app's tabs: name, and the part of its page. In this order; an app that isn't here still gets one, with its own name.
+TABS = {"photos": [("Photos", "")], "shelf": [("Books", "#books"), ("Podcasts", "#podcasts")], "music": [("Music", "")], "watch": [("Videos", "")], "keep": [("Notes", "#"), ("Files", "#Files/")]}
+RULES = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 
 def memory():
@@ -27,10 +30,24 @@ def backed_up(name):
         return None
 
 
-def hub():
+def apps():
+    """Every app's address: a path on this site, or a whole one elsewhere."""
     with open(STATUS + "/apps.json") as f:
-        apps = json.load(f)
-    return {"apps": [{"name": n, "host": h, "backup": backed_up(n)} for n, h in apps.items() if n != "hub" and re.fullmatch("[a-z0-9-]+", n)],
+        found = json.load(f)
+    order = [*TABS, *found]
+    return {n: at[len(HOST):] + "/" if at.startswith(HOST + "/") else f"https://{at}/" for n, at in sorted(found.items(), key=lambda a: order.index(a[0]))
+            if n != "hub" and re.fullmatch("[a-z0-9-]+", n)}
+
+
+def tabs():
+    """The tabs, written into the script, so they are there from the first moment."""
+    found = [["Home", "/"]] + [[name, at + part] for n, at in apps().items() if at[0] == "/" for name, part in TABS.get(n, [(n.capitalize(), "")])]
+    with open(HERE + "/tabs.js") as f:
+        return f.read().replace("/* tabs */ []", json.dumps(found)).encode()
+
+
+def hub():
+    return {"apps": [{"name": n, "at": at, "backup": backed_up(n)} for n, at in apps().items()],
             "memory": memory(), "disk": disk()}
 
 
@@ -42,11 +59,11 @@ class Handler(BaseHTTPRequestHandler):
         if host != HOST if HOST else not re.fullmatch(r"(localhost|127\.0\.0\.1)(:\d+)?", host):
             return self.reply(403, b'{"error": "Wrong address"}')
         if self.path == "/":
-            with open(PAGE, "rb") as f:
+            with open(HERE + "/index.html", "rb") as f:
                 return self.reply(200, f.read(), "text/html; charset=utf-8")
-        if self.path == "/api/hub":
+        if self.path in ("/api/hub", "/tabs.js"):
             try:
-                return self.reply(200, json.dumps(hub()).encode())
+                return self.reply(200, json.dumps(hub()).encode()) if self.path == "/api/hub" else self.reply(200, tabs(), "text/javascript; charset=utf-8")
             except (OSError, ValueError) as e:
                 print("can't read the server's notes:", e, flush=True)
                 return self.reply(503, b'{"error": "The server\'s notes can\'t be read"}')

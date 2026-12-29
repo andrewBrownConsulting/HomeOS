@@ -3,7 +3,7 @@
 cd "$(dirname "$0")" || exit 1
 docker compose stop -t 5 >/dev/null 2>&1
 export COMPOSE_PROJECT_NAME=homeos-photos-test PORT=${TEST_PORT:-36000}
-U=http://localhost:$PORT T=$(mktemp -d) bad=0
+U=http://localhost:$PORT${BASE_PATH:-} T=$(mktemp -d) bad=0
 trap 'docker compose down -v -t 3 >/dev/null 2>&1; rm -r "$T"; unset COMPOSE_PROJECT_NAME PORT; docker compose up -d >/dev/null 2>&1' EXIT
 docker compose up -d --build --quiet-pull >/dev/null 2>&1
 up() { for _ in $(seq 60); do curl -sf -m 3 $U/api/photos >/dev/null && return; sleep 1; done; echo "FAIL never started"; docker compose logs --tail 15 app immich; exit 1; }

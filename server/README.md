@@ -25,12 +25,15 @@ Any other key is refused, because a misspelt one could mean something is silentl
 What an app gets, and has to live with:
 
 - `PUBLIC_HOST` in its web service. It must answer only to that Host: setup asks for `/` with another one, and stops an app that answers.
+- `BASE_PATH` in its web service, such as `/notes`, when it shares a site with other apps, or else empty. Requests arrive with it in
+  front of their path, so the app takes it off, its page uses addresses that don't start with `/`, and its cookies are for that path only.
+  Its page then starts with `<script src="/tabs.js"></script>`, which puts the site's tabs on top.
 - `FILES_DIR` for its compose file, for example `volumes: ["${FILES_DIR:-./files}:/files"]`.
 - Its published ports are removed, and apps can't reach each other. A compose file that asks for more than an ordinary app needs is
   refused: `privileged`, `cap_add`, `devices`, the server's own network, folders, secrets or configs outside its own, or volumes and
   networks from elsewhere.
 - `/status/last-backup` in its web service: a file whose date is the app's last good backup. It isn't there before the first one.
-- An app called `hub` is the front page. Its `/status` holds `apps.json` (each app's address) and every app's `NAME/last-backup`.
+- An app called `hub` is the front page, and serves `/tabs.js`. Its `/status` holds `apps.json` (each app's address) and every app's `NAME/last-backup`.
 - Files on the Storage Box always belong to root and can't change owner, so whatever writes them must run as root (reading them works for anyone). Databases,
   SQLite included, belong in a volume and never in `files`.
 - SQLite files in volumes are found and copied safely while in use. Any other kind of database must be made safe by the app.
@@ -50,7 +53,8 @@ What an app gets, and has to live with:
    token. The email policy alone refuses the phone.
 3. Fill in `server/private/`, which is kept out of git:
    - `settings.json` from `settings.example.json`. `folder` is only for an app outside this repo, and counts from the repo's
-     top folder. Without a Storage Box, use `"box": null`.
+     top folder. Without a Storage Box, use `"box": null`. Apps on one site have the same `host` and `access_tag`, and each a `path`
+     such as `"/notes"`; `hub` has none. They then share one login, and one page's fault could reach the others.
    - `credentials.json`: the tunnel's credentials
    - `backup.env` from `backup.example.env`. Save `RESTIC_PASSWORD` in a password manager: without it the backups can't be read.
    - `NAME.env`, only for an app that needs passwords or settings of its own: `KEY=value` lines, without quotes. They fill in

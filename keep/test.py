@@ -1,4 +1,4 @@
-"""Runs the real server on a throwaway folder. python3 test.py (the page is checked in a browser)"""
+"""Runs the real server on a throwaway folder. python3 test.py, and with BASE_PATH=/notes, as on a shared site (the page is checked in a browser)"""
 import hashlib
 import http.client
 import json
@@ -12,14 +12,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-HERE, PORT = Path(__file__).parent, 37000
+HERE, PORT, BASE = Path(__file__).parent, int(os.environ.get("TEST_PORT", 37000)), os.environ.get("BASE_PATH", "")
 sha = lambda b: hashlib.sha256(b).hexdigest()
 BIG = os.urandom(3 * 10**6)   # over 1 MB, so it goes to the folder for big files
 
 
 def call(method, path, body=None, headers=None):
     c = http.client.HTTPConnection("localhost", PORT, timeout=10)
-    c.request(method, path, body, {"X-HomeOS": "1"} if headers is None else headers)
+    c.request(method, BASE + path, body, {"X-HomeOS": "1"} if headers is None else headers)
     r = c.getresponse()
     data = r.read()
     c.close()

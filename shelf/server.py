@@ -26,6 +26,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from xml.etree import ElementTree
 
 ENGINE, STATE = os.environ.get("ENGINE", "shelf-engine:80"), "/state/shelf.json"
+BASE = os.environ.get("BASE_PATH", "")   # such as "/shelf", when it shares its site with other apps
+TABS = b'<script src="/tabs.js"></script>' if BASE else b""   # the site's own bar, from its front page
 PUBLIC = os.environ.get("PUBLIC_HOST")  # set only on the server, where the tunnel refuses anyone without a Cloudflare login
 HOSTS = (PUBLIC,) if PUBLIC else ("localhost", "127.0.0.1")
 SEARCH = os.environ.get("SEARCH", "https://itunes.apple.com/search")
@@ -302,7 +304,7 @@ def search(words):
         raise Sorry(503, "Apple's podcast search is busy. Try again in a minute, or paste the feed address") from None
     art = lambda p: re.fullmatch("https://(" + ART + ")", p.get("artworkUrl100") or "")
     return [{"title": p.get("collectionName") or "Untitled", "author": p.get("artistName") or "", "feed": p["feedUrl"],
-             "art": "/art/" + art(p)[1] if art(p) else None} for p in found if p.get("feedUrl")]
+             "art": "art/" + art(p)[1] if art(p) else None} for p in found if p.get("feedUrl")]
 
 
 def clean(name):
@@ -612,6 +614,8 @@ def page(path):
 
 
 PAGE, OURS = page("/index.html")
+if BASE:
+    PAGE, OURS = PAGE.replace(b"<!-- tabs -->", TABS), f"{OURS} {PUBLIC or 'localhost:*'}/tabs.js"
 READER, THEIRS = page("/reader.html")
 CLOSED = "default-src 'none'; base-uri 'none'; form-action 'none'; "
 PAGE_RULES = CLOSED + f"script-src {OURS}; style-src 'unsafe-inline'; img-src 'self'; media-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'"
@@ -622,6 +626,20 @@ READER_RULES = CLOSED + f"sandbox allow-scripts; script-src {THEIRS}; style-src 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def parse_request(self):
+        """On a site shared with other apps, our own path comes first in every address."""
+        if not super().parse_request():
+            return False
+        if BASE and self.path.split("?")[0] == BASE:
+            self.send_response(308)
+            self.send_header("Location", BASE + "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+        if BASE and self.path.startswith(BASE + "/"):
+            self.path = self.path[len(BASE):]
+        return True
 
     def head(self, code, kind, size, keep="no-store", rules=CLOSED + "sandbox", **more):
         self.send_response(code)

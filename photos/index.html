@@ -8,7 +8,7 @@
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; background: #0f0f14; color: #fff; font: 16px/1.4 system-ui, -apple-system, Roboto, sans-serif; }
-  header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 16px; padding: 12px max(16px, env(safe-area-inset-left)); background: #0f0f14ee; }
+  header { position: sticky; top: var(--tabs, 0px); z-index: 2; display: flex; align-items: center; gap: 16px; padding: 12px max(16px, env(safe-area-inset-left)); background: #0f0f14ee; }
   h1 { font-size: 22px; margin: 0; flex: 1; }
   h2 { font-size: 16px; font-weight: 600; margin: 24px 0 10px; }
   button, .button { font: inherit; font-weight: 600; min-height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
@@ -41,10 +41,12 @@
   #apple a:not(.button) { color: #93c5fd; }
   #apple footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
   @media (max-width: 420px) { header { gap: 8px; } header button { padding: 0 12px; font-size: 15px; } }
+  .tabs h1 { visibility: hidden; }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
+<!-- tabs -->
 <header><h1>Photos</h1><button id="cloud">Import iCloud</button><button class="main" id="add">Upload</button></header>
 <input type="file" id="pick" multiple accept="image/*,video/*,.heic,.heif,.dng" hidden>
 <main>
@@ -69,7 +71,7 @@
   </ol>
   <footer><button id="appleclose">Close</button><button id="pickfolder">Choose folder</button><button class="main" id="pickzips">Choose zip files</button></footer>
 </dialog>
-<script src="/icloud.js"></script>
+<script src="icloud.js"></script>
 <script>
 const $ = id => document.getElementById(id), el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
 let items = [], nextPage = 1, loading = false, at = -1, noteTimer;
@@ -88,8 +90,8 @@ function note(text, { action, run, stay } = {}) {
   if (!stay) noteTimer = setTimeout(() => $("note").hidden = true, 7000);
 }
 function picture(item, size, tries = 40) {   // a new photo's thumbnail takes a moment
-  const img = el("img", { alt: item.name, loading: size === "thumb" ? "lazy" : "eager", src: `/${size}/${item.id}` });
-  img.onerror = () => { if (tries-- > 0) setTimeout(() => img.src = `/${size}/${item.id}?${tries}`, 1500); };
+  const img = el("img", { alt: item.name, loading: size === "thumb" ? "lazy" : "eager", src: `${size}/${item.id}` });
+  img.onerror = () => { if (tries-- > 0) setTimeout(() => img.src = `${size}/${item.id}?${tries}`, 1500); };
   return img;
 }
 function draw() {
@@ -109,7 +111,7 @@ async function load(fresh) {
   if (loading || (!fresh && nextPage === null)) return;
   loading = true;
   try {
-    const got = await api("/api/photos?page=" + (fresh ? 1 : nextPage));
+    const got = await api("api/photos?page=" + (fresh ? 1 : nextPage));
     const seen = new Set(fresh ? [] : items.map(i => i.id));
     items = (fresh ? [] : items).concat(got.items.filter(i => !seen.has(i.id)));
     nextPage = got.next;
@@ -124,10 +126,10 @@ const PIECE = 48e6;   // Cloudflare refuses anything over 100 MB in one go
 async function send(file, progress) {
   const at = file.lastModified, name = encodeURIComponent(file.name);
   if (file.open) file = await file.open();   // a photo still inside a zip
-  if (file.size <= PIECE) return post(`/api/upload?name=${name}&at=${at}`, file, progress);
+  if (file.size <= PIECE) return post(`api/upload?name=${name}&at=${at}`, file, progress);
   const id = "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
-  for (let from = 0; from < file.size; from += PIECE) await post(`/api/part?parts=${id}&from=${from}`, file.slice(from, from + PIECE), n => progress(from + n));
-  return post(`/api/upload?name=${name}&at=${at}&parts=${id}`, null, () => {});
+  for (let from = 0; from < file.size; from += PIECE) await post(`api/part?parts=${id}&from=${from}`, file.slice(from, from + PIECE), n => progress(from + n));
+  return post(`api/upload?name=${name}&at=${at}&parts=${id}`, null, () => {});
 }
 function post(path, body, progress) {
   return new Promise((done, fail) => {
@@ -170,8 +172,8 @@ async function upload(files) {
 }
 function show(i) {
   at = i; const item = items[i];
-  $("stage").replaceChildren(item.video ? el("video", { src: "/video/" + item.id, controls: true, autoplay: true, playsInline: true }) : picture(item, "view"));
-  $("name").textContent = item.name; $("save").href = "/original/" + item.id;
+  $("stage").replaceChildren(item.video ? el("video", { src: "video/" + item.id, controls: true, autoplay: true, playsInline: true }) : picture(item, "view"));
+  $("name").textContent = item.name; $("save").href = "original/" + item.id;
   $("prev").disabled = i === 0; $("next").disabled = i === items.length - 1;
   if (!$("box").open) $("box").showModal();
   if (i > items.length - 10) load();
@@ -179,10 +181,10 @@ function show(i) {
 const step = by => { if (items[at + by]) show(at + by); };
 $("bin").onclick = async () => {
   const item = items[at];
-  try { await api("/api/delete/" + item.id, { method: "POST" }); } catch (e) { $("box").close(); return note(e.message); }
+  try { await api("api/delete/" + item.id, { method: "POST" }); } catch (e) { $("box").close(); return note(e.message); }
   items.splice(at, 1); draw(); $("box").close();
   note("Photo moved to the bin", { action: "Undo", run: async () => {
-    try { await api("/api/restore/" + item.id, { method: "POST" }); await load(true); note("Photo restored"); } catch (e) { note(e.message); }
+    try { await api("api/restore/" + item.id, { method: "POST" }); await load(true); note("Photo restored"); } catch (e) { note(e.message); }
   } });
 };
 $("close").onclick = () => $("box").close();
