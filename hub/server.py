@@ -3,13 +3,15 @@ how full the server is."""
 import json
 import os
 import re
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STATUS, HOST = os.environ.get("STATUS", "/status"), os.environ.get("PUBLIC_HOST", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Each app's tabs: name, and the part of its page. In this order; an app that isn't here still gets one, with its own name.
 TABS = {"photos": [("Photos", "")], "shelf": [("Books", "#books"), ("Podcasts", "#podcasts")], "music": [("Music", "")], "watch": [("Videos", "")], "keep": [("Notes", "#"), ("Files", "#Files/")]}
-RULES = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+FEEDS = {"paper", "watch", "shelf"}   # the apps with new things to show, as in index.html
+RULES = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 
 def memory():
@@ -21,6 +23,15 @@ def memory():
 def disk():
     d = os.statvfs(STATUS)
     return {"used": (d.f_blocks - d.f_bfree) * d.f_frsize, "total": (d.f_blocks - d.f_bfree + d.f_bavail) * d.f_frsize}
+
+
+def box():
+    """How full the Storage Box is, as the server last noted it. Nothing without a box, or when the note is old: then it can't be reached."""
+    try:
+        with open(STATUS + "/box.json") as f:
+            return {**json.load(f), "old": time.time() - os.fstat(f.fileno()).st_mtime > 1800}
+    except (OSError, ValueError):
+        return None
 
 
 def backed_up(name):
@@ -41,14 +52,15 @@ def apps():
 
 def tabs():
     """The tabs, written into the script, so they are there from the first moment."""
-    found = [["Home", "/"]] + [[name, at + part] for n, at in apps().items() if at[0] == "/" for name, part in TABS.get(n, [(n.capitalize(), "")])]
+    here = {n: at for n, at in apps().items() if at[0] == "/"}
+    found = [["Home", "/"]] + ([["What's new", "/#whats-new"]] if FEEDS & {*here} else []) + [[name, at + part] for n, at in here.items() for name, part in TABS.get(n, [(n.capitalize(), "")])]
     with open(HERE + "/tabs.js") as f:
         return f.read().replace("/* tabs */ []", json.dumps(found)).encode()
 
 
 def hub():
     return {"apps": [{"name": n, "at": at, "backup": backed_up(n)} for n, at in apps().items()],
-            "memory": memory(), "disk": disk()}
+            "memory": memory(), "disk": disk(), "box": box()}
 
 
 class Handler(BaseHTTPRequestHandler):

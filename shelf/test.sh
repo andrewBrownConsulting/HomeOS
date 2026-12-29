@@ -16,7 +16,7 @@ cat > "$T/test.yaml" <<Y
 services:
   shelf: { environment: { TEST_FEEDS: feeds, SEARCH: "http://feeds:8000/search", CHECK_EVERY: 4, SPARE: 300000000 } }
   shelf-engine: { environment: { SSRF_REQUEST_FILTER_WHITELIST: feeds } }
-  feeds: { image: homeos-shelf, command: python -m http.server -d /feeds 8000, volumes: ["$T/feeds:/feeds:ro"], networks: [default, shelf-engine], stop_signal: SIGKILL }
+  feeds: { image: homeos-shelf, command: python /feeds/serve.py, volumes: ["$T/feeds:/feeds:ro"], networks: { default: { aliases: [inside] }, shelf-engine: }, stop_signal: SIGKILL }
 Y
 docker compose build -q >/dev/null 2>&1; docker compose up -d --quiet-pull >/dev/null 2>&1
 up() { for _ in $(seq 90); do curl -sf -m 3 $U/api/health >/dev/null && return; sleep 1; done; echo "FAIL never started"; docker compose logs --tail 15 shelf shelf-engine; exit 1; }
@@ -48,6 +48,7 @@ dying() (
 dying > "$T/dying.log" 2>&1 & D=$!
 docker compose exec -T shelf-engine ffmpeg -loglevel error -f lavfi -i sine=duration=60 -b:a 64k -f mp3 - > "$T/feeds/1.mp3"
 for n in 2 3 4 5 6 7 8; do cp "$T/feeds/1.mp3" "$T/feeds/$n.mp3"; done
+docker compose exec -T shelf-engine ffmpeg -loglevel error -f lavfi -i sine=duration=60 -f ffmetadata -i - -map_chapters 1 -b:a 64k -f mp3 - < "$T/marks.txt" > "$T/feeds/marked.mp3"
 for n in 1 2 3 4 6 7 8; do docker compose exec -T shelf-engine ffmpeg -loglevel error -f lavfi -i sine=duration=${n}0 -b:a 64k -f mp3 - > "$T/feeds/news$n.mp3"; done
 
 ok "starts empty" "$(look 'len(s["books"]), len(s["shows"])')" "(0, 0)"
@@ -119,7 +120,7 @@ ok "adds new shows once, and says what it refused" "$(soon '[x["title"] for x in
 W='show("Second Show")' Y=$((($(date +%s) - 86400) * 1000))
 E8=$(look "$W[\"id\"]")/$(look "$W[\"episodes\"][0][\"id\"]"); do_ place/$E8 "{\"at\":12,\"long\":60,\"time\":$Y}" >/dev/null
 docker compose exec -T shelf sh -c 'rm /files/podcasts/Second*/*.mp3'; losenews
-ok "a lost episode is downloaded again, with its place and time" "$(soon "[e[\"id\"] == \"${E8#*/}\" for e in $W[\"episodes\"]]" "[False]") $(look "[(e[\"at\"], e[\"used\"] == $Y) for e in $W[\"episodes\"]]") $(code $U/audio/${E8%/*}/"$(look "$W[\"episodes\"][0][\"id\"]")")" "[False] [(12, True)] 200"
+ok "a lost episode is downloaded again, with its place and time" "$(soon "[e[\"id\"] == \"${E8#*/}\" for e in $W[\"episodes\"]]" "[False]") $(soon "[(e[\"at\"], e[\"used\"] == $Y) for e in $W[\"episodes\"]]" "[(12, True)]") $(code $U/audio/${E8%/*}/"$(look "$W[\"episodes\"][0][\"id\"]")")" "[False] [(12, True)] 200"
 ok "and still do when they were lost and downloaded again" "$(soonnews "4:4 3:3 2:2 ")" "4:4 3:3 2:2 "
 E4=$(look 'show("Daily News")["id"] + "/" + show("Daily News")["episodes"][0]["id"]'); do_ place/$E4 '{"at":20,"long":40}' >/dev/null; python3 test-files.py "$T" news; losenews
 do_ follow '{"feed":"http://feeds:8000/summer.xml"}' >/dev/null; do_ follow '{"feed":"http://feeds:8000/undated.xml"}' >/dev/null
@@ -131,6 +132,19 @@ ok "one that can't come back doesn't play another's" "$(soonnews "8:8 7:7 6:6 4:
 ok "and takes no other's file with it when it goes" "$(soon 'len(show("Daily News")["episodes"])' 3) $(news)" "3 8:8 7:7 6:6 "
 ok "a feed too big for us is refused, and we stay up" "$(curl -s -m 60 "$U/api/search?q=http://feeds:8000/huge.xml") $(docker inspect -f '{{.RestartCount}}' $(docker compose ps -q shelf shelf-engine) | tr '\n' ' ')" '{"error": "That podcast'"'"'s feed is too big"} 0 0 '
 ok "unfollow" "$(do_ delete/$G '') $(look 'len(s["shows"])')" "200 4"; ok "undo keeps the episodes" "$(do_ restore/$G '') $(look 'num("The Test Garden")')" "200 7 6 5"
+
+for f in chapters wrong headed points; do do_ follow "{\"feed\":\"http://feeds:8000/$f.xml\"}" >/dev/null; done
+# chapters 'show' : each of its episodes' chapters, newest first
+chapters() { for e in $(look "\" \".join(show(\"$1\")[\"id\"] + \"/\" + e[\"id\"] for e in show(\"$1\")[\"episodes\"])"); do curl -s -m 20 $U/api/chapters/$e | python3 -c 'import json,sys;print(" ".join("%g:%s" % (c["at"], c["name"][:32]) for c in json.load(sys.stdin)) or "none", end=" | ")'; done; }
+got='all(len(show(t)["episodes"]) == 3 and not show(t)["coming"] for t in ("Chapter Show", "Wrong Times", "Headed Show", "Pointing Show"))'
+soon "$got" True >/dev/null   # a dozen downloads, one at a time, can take over a minute on a busy machine
+ok "episodes with chapters arrive" "$(soon "$got")" True
+ok "chapters come from the file, or a list in the notes" "$(chapters "Chapter Show")" "2:The start 20.5:<b>The middle</b> of a chapter w 45:The end | 0:Intro 20:Guest & friend, at 10:30 40:<img src=x onerror=pwned=1> Good | none | "
+ok "other times in the notes aren't taken for chapters" "$(chapters "Wrong Times")" "none | none | none | "
+ok "a heading before the first is no trouble, and hours of the day are left out" "$(chapters "Headed Show")" "none | 5:Intro 20:News | 0:Intro 20:News 40:End | "
+for _ in $(seq 30); do chapters "Pointing Show" | grep -q "^0:" && break; sleep 1; done   # these come a moment after the sound
+ok "or from a file the feed points to, never at a private address" "$(chapters "Pointing Show")$(docker compose logs shelf | grep -c 'chapters: Pointing Show.*refused address' | sed 's/^[1-9].*/refused/')" "0:From the feed 30.5:Later on | none | none | refused"
+ok "chapters of an episode that isn't there" "$(code $U/api/chapters/$G/$G)" 404
 
 for a in http://127.0.0.1/ http://[::1]/ http://2130706433/ http://169.254.169.254/latest http://shelf-engine/ http://shelf:3700/ http://10.0.0.1/ file:///etc/passwd gopher://feeds/; do x="$x$(do_ follow "{\"feed\":\"$a\"}") "; done
 ok "feeds at private addresses are refused" "$x" "400 400 400 400 400 400 400 400 400 "
