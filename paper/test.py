@@ -222,6 +222,13 @@ class Plain(Running):
         call("GET", "/picture/" + pictures[0]["id"])
         self.assertEqual(len(ASKED), before)   # from the disk
 
+    def test_front_page(self):
+        self.assertEqual(call("GET", "/api/new")[0], 200)   # also before there is a paper
+        e = self.paper()
+        got = call("GET", "/api/new")[1]
+        self.assertEqual(([i["title"] for i in got], {i["open"] for i in got}, {i["at"] for i in got}), ([s["headline"] for s in e["stories"][:8]], {"#" + e["day"]}, {e["at"]}))
+        self.assertEqual(call("GET", "/" + next(i["picture"] for i in got if i["picture"]))[0], 200)
+
     def test_choices(self):
         self.paper()
         ok, me = post("/api/me", bio=" I like glaciers. ", interests=["Railway", "railway", " "], version=0)

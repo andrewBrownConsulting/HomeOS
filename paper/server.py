@@ -915,6 +915,13 @@ def state():
             "papers": [{"id": p, "name": name, "on": p not in off, "sections": [{"id": f"{p}/{s}", "name": label, "on": f"{p}/{s}" not in off, "trouble": feeds.get(f"{p}/{s}", {}).get("fails", 0) > 2} for s, (label, _) in sections.items()]} for p, (name, _, sections) in PAPERS.items()]}
 
 
+def new():
+    """For the front page: the top of the latest paper."""
+    found = db("SELECT day, at, paper FROM editions ORDER BY day DESC LIMIT 1")
+    return [{"title": s["headline"], "from": s["sources"][0]["paper"], "at": e["at"], "picture": "picture/" + s["picture"]["id"] if s["picture"] else None, "open": "#" + e["day"]}
+            for e in found for s in json.loads(e["paper"])["stories"][:8]]
+
+
 def about_me(q):
     """Saves the whole form, unless it was changed on another device in the meantime."""
     if type(q["bio"]) is not str or type(q["interests"]) is not list or any(type(i) is not str for i in q["interests"]):
@@ -991,6 +998,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True})
         if path == "/api/state":
             return self.reply(200, state())
+        if path == "/api/new":
+            return self.reply(200, new())
         if m := re.fullmatch(r"/api/edition/(\d{4}-\d\d-\d\d)", path):
             if found := db("SELECT * FROM editions WHERE day = ?", m[1]):
                 return self.reply(200, {**found[0], **json.loads(found[0]["paper"]), "paper": None})
