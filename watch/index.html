@@ -33,6 +33,7 @@
   .play small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .why { margin: 4px 0 0; color: #93c5fd; font-size: 14px; overflow-wrap: anywhere; }
   .acts { display: flex; gap: 8px; margin-top: auto; padding-top: 10px; } .acts button { padding: 0 14px; font-size: 15px; }
+  .done { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; aspect-ratio: 16 / 9; padding: 16px; border: 1px dashed #55556a; border-radius: 12px; color: #b4b4c0; text-align: center; }
   .more { display: flex; justify-content: center; margin-top: 32px; }
   .hello { max-width: 560px; margin: 8vh auto 0; text-align: center; } .hello h2 { font-size: 24px; } .hello .line { justify-content: center; }
   .narrow { max-width: 640px; margin: 0 auto; }
@@ -42,11 +43,13 @@
   .row { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-top: 1px solid #22222c; } .row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; } .row small { display: block; }
   .face { flex: none; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; overflow: hidden; background: #2a2a36; color: #b4b4c0; font-weight: 700; font-size: 20px; } .face img { width: 100%; height: 100%; }
   #chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 28px; padding: 0; list-style: none; } #chips button { border-radius: 22px; } #chips span { margin-left: 8px; color: #b4b4c0; }
+  #unmatched { margin: -16px 0 28px; } summary { min-height: 44px; display: flex; align-items: center; font-weight: 600; cursor: pointer; } summary::before { content: "▸"; margin-right: 10px; color: #b4b4c0; } [open] > summary::before { content: "▾"; }
+  #saved q { display: block; margin: 8px 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #fff; }
   #outcome p { margin: 6px 0; overflow-wrap: anywhere; } #outcome .bad { color: #fca5a5; }
   progress { flex: 1; height: 6px; border: 0; border-radius: 3px; overflow: hidden; background: #2a2a36; } progress::-webkit-progress-bar { background: #2a2a36; } progress::-webkit-progress-value { background: #3b82f6; } progress::-moz-progress-bar { background: #3b82f6; }
   .deal { margin: 12px 0; } .deal b { font-size: 20px; -webkit-line-clamp: 3; } .deal h2 { min-height: 100px; }
   .choose { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; } .choose button { min-height: 56px; padding: 0 6px; }
-  #note { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 6; width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 14px; background: #2a2a36; box-shadow: 0 8px 30px #0009; display: flex; align-items: center; gap: 14px; overflow-wrap: anywhere; } #note button { background: #3f3f50; flex: none; }
+  #note { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 6; width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 14px; background: #2a2a36; box-shadow: 0 8px 30px #0009; overflow-wrap: anywhere; }
   dialog { border: 0; border-radius: 20px; padding: 16px; width: min(1000px, calc(100vw - 16px), calc((100dvh - 200px) * 16 / 9 + 32px)); min-width: min(100vw - 16px, 480px); max-width: none; background: #1c1c26; color: #fff; } dialog::backdrop { background: #000c; }
   dialog iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 12px; background: #000; }
   dialog h2 { margin: 12px 0 2px; font-size: 18px; } dialog .line { margin-top: 12px; } #shut { margin-left: auto; }
@@ -68,10 +71,11 @@
     <h2 id="howmany"></h2><div id="follows"></div>
   </section>
   <section id="me" class="narrow" hidden aria-label="About me">
-    <form id="wish"><label for="interest">What I'm interested in now</label><div class="line"><input id="interest" maxlength="60" placeholder="Sailing" autocomplete="off"><button>Add</button></div><ul id="chips"></ul></form>
+    <form id="wish"><label for="interest">What I'm interested in now</label><div class="line"><input id="interest" maxlength="60" placeholder="Sailing" autocomplete="off"><button>Add</button></div><ul id="chips"></ul><p class="soft" id="unmatched" role="status" hidden></p></form>
     <form id="who"><label for="bio">About me</label><p class="soft" id="biohelp">A few sentences: what you do, what you enjoy, what you'd like to learn. It stays on this server.</p>
-      <textarea id="bio" aria-describedby="biohelp" rows="7" maxlength="4000"></textarea><p class="soft" id="saved" role="status"></p></form>
+      <textarea id="bio" aria-describedby="biohelp" rows="7" maxlength="4000" autocomplete="off" disabled></textarea><div class="soft" id="saved" role="status"></div></form>
     <h2>Taste test</h2><p class="soft">Twenty quick videos: like it, or not for you. It takes about two minutes.</p><a class="button" href="#taste" id="totaste">Start</a>
+    <details id="past" style="margin-top: 28px"><summary>What you watched or refused</summary><div id="gone"></div></details>
   </section>
   <section id="taste" class="narrow" hidden aria-label="Taste test"></section>
 </main>
@@ -81,22 +85,23 @@
 <script>
 const $ = id => document.getElementById(id), PARTS = ["foryou", "newest", "channels", "me", "taste"], STEP = 48
 const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
-let now = null, part = "foryou", count = STEP, noteTimer = 0, bioTimer = 0, watchTimer = 0, card = null   // now: the server's last answer. card: which one of the taste test is shown
+let now = null, part = "foryou", count = STEP, noteTimer = 0, card = null, changes = 0   // now: the server's last answer. card: which one of the taste test is shown. changes: how many were sent
 
 async function api(path, body) {
-  const r = await fetch("api/" + path, {redirect: "manual", ...body && {method: "POST", headers: {"X-HomeOS": "1"}, body: JSON.stringify(body)}}).catch(() => { throw Error("No connection. Try again.") })
+  const r = await fetch("api/" + path, {redirect: "manual", ...body && {method: "POST", headers: {"X-HomeOS": "1"}, body: JSON.stringify(body)}}).catch(() => { changes++; throw Error("No connection. Try again.") })
   if (r.type === "opaqueredirect") { location.reload(); throw Error("Signing in again") }
   const got = await r.json().catch(() => ({}))
-  if (!r.ok) throw Error(got.error || "Something went wrong. Try again.")
+  if (body) changes++
+  if (!r.ok) throw Object.assign(Error(got.error || "Something went wrong. Try again."), {code: r.status})
   return got
 }
-function say(text, undo) {
-  clearTimeout(noteTimer)
-  $("note").replaceChildren(el("span", {textContent: text}))
-  if (undo) $("note").append(el("button", {textContent: "Undo", onclick: () => { $("note").hidden = true; undo().catch(e => say(e.message)) }}))
+function say(text) {
+  clearTimeout(noteTimer); $("note").textContent = text
   ;($("box").open ? $("box") : document.body).append($("note"))   // an open dialog covers everything outside it
   $("note").hidden = false; noteTimer = setTimeout(() => $("note").hidden = true, 8000)
 }
+// What stands where something was, with a way back that waits. It stays until the page is drawn again
+const undone = (text, what, undo) => [el("span", {textContent: text}), el("button", {className: "undo", textContent: "Undo", ariaLabel: `${text} Undo: ${what}`, onclick: () => attempt(undo)})]
 const attempt = work => work().catch(e => say(e.message))
 const ago = at => { const s = Date.now() / 1000 - at, f = new Intl.RelativeTimeFormat("en", {numeric: "auto"}); for (const [n, unit] of [[31536000, "year"], [2592000, "month"], [604800, "week"], [86400, "day"], [3600, "hour"]]) if (s >= n) return f.format(-Math.floor(s / n), unit); return "just now" }
 const pic = (kind, id) => el("img", {src: `picture/${kind}/${id}`, alt: "", loading: "lazy", onerror() { this.remove() }})
@@ -115,32 +120,38 @@ function videoCard(v, leaves) {   // leaves: in "For you", what is watched or re
   const like = el("button", {textContent: "Like"}), no = el("button", {textContent: "Not for me"}), seen = el("button", {textContent: "Watched"})
   const c = el("article", {className: "card"}, el("button", {className: "play", onclick: () => play(v)}, art, el("b", {textContent: v.title}), el("small", {textContent: about})),
     ...leaves && v.reason ? [el("p", {className: "why", textContent: v.reason})] : [], el("div", {className: "acts"}, like, no, seen))
-  c.draw = () => { pressed(like, v.liked > 0); pressed(no, v.liked < 0); pressed(seen, v.watched); c.hidden = !!leaves && (v.liked < 0 || !!v.watched) }
-  const change = (change, text) => attempt(async () => {
-    const before = {liked: v.liked, watched: v.watched}, next = [...c.parentNode.children].slice([...c.parentNode.children].indexOf(c) + 1).find(o => !o.hidden)
-    await set(v, change); c.draw()
-    if (c.hidden) { next?.querySelector(".play").focus({preventScroll: true}); say(text, async () => { await set(v, before); c.draw(); c.querySelector(".play").focus() }) }
-  })
+  const body = [...c.childNodes]
+  c.draw = () => {
+    pressed(like, v.liked > 0); pressed(no, v.liked < 0); pressed(seen, v.watched)
+    const gone = !!leaves && (v.liked < 0 || !!v.watched)
+    if (!gone) c.before = {liked: v.liked, watched: v.watched}
+    if (gone === !!c.gone) return
+    c.gone = gone
+    c.replaceChildren(...gone ? [el("div", {className: "done"}, ...undone(v.liked < 0 ? "You'll see less like that." : "Marked as watched.", v.title, async () => { await set(v, c.before); c.draw(); body[0].focus() }))] : body)
+  }
+  const change = change => attempt(async () => { await set(v, change); c.draw(); if (c.gone) c.querySelector(".undo").focus({preventScroll: true}) })
   like.onclick = () => change({liked: v.liked > 0 ? 0 : 1})
-  no.onclick = () => change({liked: v.liked < 0 ? 0 : -1}, "You'll see less like that.")
-  seen.onclick = () => change({watched: v.watched ? 0 : 1}, "Marked as watched.")
+  no.onclick = () => change({liked: v.liked < 0 ? 0 : -1})
+  seen.onclick = () => change({watched: v.watched ? 0 : 1})
   for (const [b, what] of [[like, "Like"], [no, "Not for me"], [seen, "Watched"]]) b.ariaLabel = `${what}: ${v.title}`
   c.video = v; c.draw(); return c
 }
 function grid(at, list, leaves, more) {
   at.append(el("div", {className: "grid"}, ...list.map(v => videoCard(v, leaves))))
-  if (more) at.append(el("div", {className: "more"}, el("button", {textContent: "Show more", onclick: () => attempt(async () => { const had = at.querySelectorAll(".card").length; count += STEP; await load(); at.querySelectorAll(".play")[had]?.focus() })})))
+  if (more) at.append(el("div", {className: "more"}, el("button", {textContent: "Show more", onclick: () => attempt(async () => { const had = [...at.querySelectorAll(".card")].filter(c => !c.gone).length; count += STEP; await load(); at.querySelectorAll(".play")[had]?.focus() })})))
 }
+const unmatched = () => now.unmatched.length ? `Nothing here is clearly about ${new Intl.ListFormat("en", {type: "disjunction"}).format(now.unmatched)} yet. Try another word, or add a channel about it. ` : ""
 const link = (text, href, main) => el("a", {className: main ? "button main" : "button", href, textContent: text})
 const answered = () => now.taste.filter(c => c.answer).length, halfway = () => now.taste.length && answered() < now.taste.length
 
 function drawForYou() {
   const at = $("foryou"); at.replaceChildren()
   if (halfway()) at.append(el("p", {className: "line"}, link(`Carry on with the taste test (${answered()} of ${now.taste.length})`, "#taste")))
-  if (now.best.length) return grid(at, now.best, true, now.more.best)
+  const best = now.best.filter(v => v.liked >= 0 && !v.watched)
+  if (best.length) return grid(at, best, true, now.more.best)
   const blank = !now.channels.length && !now.me.bio && !now.me.interests.length && !answered()
   at.append(el("div", {className: "hello"}, el("h2", {textContent: blank ? "What do you like to watch?" : "Nothing new for you right now"}),
-    el("p", {className: "soft", textContent: blank ? "Start with a quick taste test, or say it yourself. It then picks videos for you, and learns from what you like." : now.loading ? "The first videos are still on their way from YouTube." : "More channels, interests or answers will bring more."}),
+    el("p", {className: "soft", textContent: blank ? "Start with a quick taste test, or say it yourself. It then picks videos for you, and learns from what you like." : now.loading ? "The first videos are still on their way from YouTube." : unmatched() + "More channels, interests or answers will bring more."}),
     el("div", {className: "line"}, link(now.taste.length ? "Taste test" : "Start the taste test", "#taste", true), link("Add channels", "#channels"), link("About me", "#me"))))
 }
 function drawNewest() {
@@ -150,11 +161,15 @@ function drawNewest() {
 }
 
 // ---- Channels
-const follow = async (c, to = true) => { await api(to ? "follow" : "unfollow", to ? {what: c.id} : {id: c.id}); await load(part === "channels") }
+const follow = async c => { await api("follow", {what: c.id}); await load(part === "channels") }
+const following = () => now.channels.length ? `You follow ${now.channels.length} ${now.channels.length === 1 ? "channel" : "channels"}` : "You don't follow any channels yet"
 function drawChannels() {
-  $("howmany").textContent = now.channels.length ? `You follow ${now.channels.length} ${now.channels.length === 1 ? "channel" : "channels"}` : "You don't follow any channels yet"
-  $("follows").replaceChildren(...now.channels.map(c => el("div", {className: "row"}, face(c), el("div", {}, el("b", {textContent: c.name}), ...c.fails > 2 ? [el("small", {textContent: `Its videos can't be read right now. Last time: ${ago(c.good)}.`})] : []),
-    el("button", {textContent: "Remove", ariaLabel: `Remove ${c.name}`, onclick: () => attempt(async () => { await follow(c, false); $("howmany").tabIndex = -1; $("howmany").focus(); say(`${c.name} is removed.`, () => follow(c)) })}))))
+  $("howmany").textContent = following()
+  $("follows").replaceChildren(...now.channels.map(c => { const row = el("div", {className: "row"}, face(c), el("div", {}, el("b", {textContent: c.name}), ...c.fails > 2 ? [el("small", {textContent: `Its videos can't be read right now. Last time: ${ago(c.good)}.`})] : []),
+    el("button", {textContent: "Remove", ariaLabel: `Remove ${c.name}`, onclick: () => attempt(async () => {
+      await api("unfollow", {id: c.id}); const [text, undo] = undone(`${c.name} is removed.`, c.name, async () => { await follow(c); $("howmany").tabIndex = -1; $("howmany").focus() })
+      row.replaceChildren(el("div", {}, text), undo); undo.focus(); await load(false); $("howmany").textContent = following()
+    })})); return row }))
 }
 $("add").onsubmit = async e => {
   e.preventDefault()
@@ -169,22 +184,55 @@ $("add").onsubmit = async e => {
   await load().catch(() => {})
 }
 
-// ---- About me
+// ---- About me. Only what changed is sent, as another page may have changed the rest
+let waiting = [], base = "", sent = null, saving = false, saveTimer = 0   // waiting: interests added or removed but not saved yet. base: the saved bio that the text here was made from
+const unsaved = () => waiting.length || $("bio").value !== base
 function drawMe() {
-  $("chips").replaceChildren(...now.me.interests.map(i => el("li", {}, el("button", {type: "button", ariaLabel: `Remove ${i}`, onclick: () => { now.me.interests = now.me.interests.filter(o => o !== i); keepMe(); $("interest").focus() }}, i, el("span", {textContent: "✕"})))))
-  if (document.activeElement !== $("bio") && !bioTimer) $("bio").value = now.me.bio
+  if (!now) return
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase()
+  const interests = waiting.reduce((all, w) => w.add ? [...all, ...w.add.filter(i => !all.some(o => same(o, i)))] : all.filter(o => !same(o, w.remove)), now.me.interests)
+  $("chips").replaceChildren(...interests.map(i => el("li", {}, el("button", {type: "button", ariaLabel: `Remove ${i}`, onclick: () => { waiting.push({remove: i}); save(); $("interest").focus() }}, i, el("span", {textContent: "✕"})))))
+  if ($("bio").value === base && base !== now.me.bio) $("bio").value = base = now.me.bio
+  $("bio").disabled = false
+  $("unmatched").textContent = unmatched(); $("unmatched").hidden = !now.unmatched.length || !!waiting.length
   $("totaste").textContent = halfway() ? `Carry on (${answered()} of ${now.taste.length})` : now.lesson ? "See what it learnt, or run it again" : "Start"
+  $("past").hidden = !now.gone.length
+  $("gone").replaceChildren(...now.gone.map(v => el("div", {className: "row"}, el("div", {}, el("b", {textContent: v.title}), el("small", {textContent: v.liked < 0 ? "Not for me" : "Watched"})),
+    el("button", {textContent: "Bring back", ariaLabel: `Bring back ${v.title}`, onclick: () => attempt(async () => { await api("mark", {video: v.id, watched: 0, liked: Math.max(0, v.liked)}); await load(part === "me"); $("past").querySelector("summary").focus(); say("It can come up again.") })}))))
 }
-async function keepMe() {
-  clearTimeout(bioTimer); now.me.bio = $("bio").value
-  const sent = now.me
-  drawMe()
-  try { await api("me", sent); if (sent.bio === $("bio").value) bioTimer = 0; $("saved").textContent = "Saved" } catch (e) { $("saved").textContent = "Not saved. " + e.message; bioTimer = setTimeout(keepMe, 10000) }
+async function save() {
+  clearTimeout(saveTimer)
+  if (saving) return saveTimer = setTimeout(save, 300)
+  saving = true; drawMe()
+  let changed = false
+  try {
+    while (waiting.length) {
+      const got = await api("me", waiting[0]).catch(e => { if (e.code >= 400 && e.code < 500) waiting.shift(); throw e })   // refused for good, so no use trying again
+      waiting.shift(); changed = true
+      if (now) now.me = got
+    }
+    const bio = $("bio").value
+    if (bio !== base) {
+      const before = sent; sent = bio
+      let got = await api("me", {bio, was: base})
+      if (got.bio !== bio && got.bio === before) got = await api("me", {bio, was: base = before})   // an earlier try did arrive, only its answer didn't
+      if (now) now.me = got
+      if (got.bio !== bio) return choose(got.bio)
+      base = bio
+    }
+    $("saved").textContent = unsaved() ? "" : "Saved"
+  } catch (e) { $("saved").textContent = "Not saved. " + e.message; if (unsaved()) saveTimer = setTimeout(save, 10000) }
+  finally { saving = false; drawMe() }
+  if (changed) load(false).then(() => part === "me" && drawMe()).catch(() => {})   // whether anything matches them
 }
-$("wish").onsubmit = e => { e.preventDefault(); const i = $("interest").value.split(",").map(s => s.trim()).filter(Boolean); $("interest").value = ""; now.me.interests = [...new Set([...now.me.interests, ...i])]; if (i.length) keepMe() }
+function choose(other) {   // both texts are kept until he says which
+  $("saved").replaceChildren("Not saved. It now says something else, written on another page or device:", el("q", {textContent: other}),
+    el("span", {className: "line"}, el("button", {type: "button", textContent: "Keep mine", onclick: () => { base = other; $("bio").focus(); save() }}), el("button", {type: "button", textContent: "Use that one", onclick: () => { $("bio").value = base = other; $("saved").textContent = ""; $("bio").focus() }})))
+}
+$("wish").onsubmit = e => { e.preventDefault(); const add = $("interest").value.split(",").map(s => s.trim()).filter(Boolean); $("interest").value = ""; if (add.length) { waiting.push({add}); save() } }
 $("who").onsubmit = e => e.preventDefault()
-$("bio").oninput = () => { $("saved").textContent = ""; clearTimeout(bioTimer); bioTimer = setTimeout(keepMe, 800) }
-addEventListener("beforeunload", e => { if (bioTimer) { keepMe(); e.preventDefault() } })
+$("bio").oninput = () => { $("saved").textContent = ""; clearTimeout(saveTimer); saveTimer = setTimeout(save, 800) }
+addEventListener("beforeunload", e => { if (unsaved()) { save(); e.preventDefault() } })
 
 // ---- Taste test
 const start = () => attempt(async () => { await api("taste/start", {}); card = null; await load(); $("taste").querySelector("h2")?.focus() })
@@ -202,10 +250,11 @@ function drawTaste(moved) {
   }
   card ??= cards.findIndex(c => !c.answer)
   const c = cards[card], choice = (textContent, said) => { const b = el("button", {textContent, onclick: () => attempt(async () => {
-    const n = card; at.querySelectorAll(".choose button").forEach(b => b.disabled = true)
-    try { await api("taste/answer", {card: n, answer: said}) } catch (e) { drawTaste(); throw e }
-    c.answer = said; card = n + 1
-    if (card >= cards.length || cards.every(c => c.answer)) { card = null; await load(false) }
+    at.querySelectorAll(".choose button").forEach(b => b.disabled = true)
+    try { await api("taste/answer", {video: c.id, answer: said}) } catch (e) { if (e.code === 409) { card = null; await load() } else drawTaste(); throw e }
+    for (const o of now.taste) if (o.id === c.id) o.answer = said
+    card++
+    if (card >= now.taste.length || now.taste.every(c => c.answer)) { card = null; await load(false) }
     drawTaste(true)
   })}); if (c.answer) pressed(b, c.answer === said); return b }
   at.replaceChildren(el("div", {className: "line"}, el("small", {textContent: `${card + 1} of ${cards.length}`}), el("progress", {max: cards.length, value: card, ariaHidden: "true"})),
@@ -218,24 +267,41 @@ function drawTaste(moved) {
 }
 
 // ---- Watching. Only here does anything come from YouTube, and it learns which site asks, not which page
+let opened = "", shown = null, state = -1, since = 0, played = 0   // the video in the player, what the player last said it was doing, since when, and how long it has really played
+function heard(e) {   // the player tells the page around it how it goes, once asked
+  if (!shown || e.origin !== "https://www.youtube-nocookie.com" || e.source !== $("screen").firstChild?.contentWindow) return
+  let said; try { said = JSON.parse(e.data) } catch { return }
+  const is = said.event === "onStateChange" ? said.info : said.info?.playerState
+  if (typeof is === "number") tick(is)
+}
+function tick(is = state) {
+  const t = Date.now(); if (state === 1) played += t - since
+  since = t; state = is
+  if (shown && !shown.watched && (played >= 60000 || state === 0)) { const v = shown; shown = null; shift(v, {watched: 1}).then(() => say("Marked as watched.")).catch(() => {}) }   // a minute in, or at its end
+}
+const shift = async (v, change) => { await set(v, change); document.querySelectorAll(".card").forEach(c => c.video.id === v.id && c.draw()) }
+addEventListener("message", heard)
+setInterval(() => { if (shown) { tick(); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', "https://www.youtube-nocookie.com") } }, 1000)
 function play(v) {
   const known = now.channels.some(c => c.id === v.channel), marks = () => { pressed($("boxlike"), v.liked > 0); pressed($("boxno"), v.liked < 0) }
-  const change = change => attempt(async () => { await set(v, change); marks(); document.querySelectorAll(".card").forEach(c => c.video.id === v.id && c.draw()) })
-  $("screen").replaceChildren(el("iframe", {title: v.title, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0`}))
+  const change = change => attempt(async () => { await shift(v, change); marks() })
+  $("screen").replaceChildren(el("iframe", {title: v.title, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`}))
   $("boxname").textContent = v.title; $("boxabout").textContent = `${v.name} · ${ago(v.at)}`; $("there").href = "https://www.youtube.com/watch?v=" + v.id
   $("boxlike").hidden = $("boxno").hidden = part === "taste"; $("boxlike").onclick = () => change({liked: v.liked > 0 ? 0 : 1}); $("boxno").onclick = () => change({liked: v.liked < 0 ? 0 : -1}); marks()
   $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { await follow({id: v.channel}); $("boxfollow").hidden = true; $("shut").focus(); say(`You follow ${v.name} now.`) })
-  if (part !== "taste") watchTimer = setTimeout(() => v.watched || change({watched: 1}), 60000)   // a minute in, it counts as watched
+  opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0
   $("box").showModal(); $("shut").focus()
 }
-$("box").onclose = () => { clearTimeout(watchTimer); $("screen").replaceChildren(); document.body.append($("note")) }
+$("box").onclose = () => { shown = null; $("screen").replaceChildren(); document.body.append($("note")); [...document.querySelectorAll(".card")].find(c => c.gone && c.video.id === opened)?.querySelector(".undo").focus() }
 $("shut").onclick = () => $("box").close()
 $("box").onclick = e => { if (e.target === $("box")) $("box").close() }
 
 // ---- The page
 function draw() { ({foryou: drawForYou, newest: drawNewest, channels: drawChannels, me: drawMe, taste: drawTaste})[part]() }
 async function load(show = true) {   // without show, the page stays as it is, so nothing moves under his hand
-  now = await api("state?count=" + count)
+  let at, got
+  do { at = changes; got = await api("state?count=" + count) } while (at !== changes)   // something was sent meanwhile, so this may be from before it
+  now = got
   $("away").hidden = !now.away
   if (now.away) $("away").textContent = `YouTube can't be reached right now${now.away.since ? `, last time was ${ago(now.away.since)}` : ""}. What's here still works, and it keeps trying.`
   if (show) draw()
@@ -252,7 +318,8 @@ async function turn() {   // which part to show is in the address, so the back b
 addEventListener("hashchange", turn)
 document.querySelector("header a").onclick = e => { e.preventDefault(); if (location.hash.length > 1) location.hash = ""; else turn() }
 setInterval(() => { if (!document.hidden && !$("box").open && (!now || part === "foryou" && !now.best.length)) load(!now).then(() => part === "foryou" && now.best.length && draw()).catch(() => {}) }, 5000)
-setInterval(() => { if (!document.hidden && !$("box").open) load(false).catch(() => {}) }, 300000)
+const renew = () => { if (!document.hidden && !$("box").open) load(false).then(() => part === "me" && !$("gone").contains(document.activeElement) && drawMe()).catch(() => {}) }
+setInterval(renew, 300000); addEventListener("visibilitychange", renew)   // also on coming back to it, as another device may have changed something
 turn()
 </script>
 </body>

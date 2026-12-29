@@ -121,8 +121,8 @@ class Running(unittest.TestCase):
         for path in (b'src="/', b'href="/', b'fetch("/'):
             self.assertNotIn(path, page.replace(b'src="/tabs.js"', b""))
         self.assertEqual(call("GET", "/", headers={"Host": "evil.example"})[0], 403)
-        self.assertEqual(call("POST", "/api/me", {"bio": "", "interests": []}, {})[0], 403)
-        self.assertEqual([post("/api/me", bio=1, interests=[])[0], post("/api/me")[0], post("/api/nothing")[0], post("/api/mark", video="nope", liked=1)[0], post("/api/me", bio="x" * 70000, interests=[])[0]], [400, 400, 404, 404, 413])
+        self.assertEqual(call("POST", "/api/me", {"add": []}, {})[0], 403)
+        self.assertEqual([post("/api/me", bio=1, was="")[0], post("/api/me", bio="no was")[0], post("/api/me", add="abc")[0], post("/api/me")[0], post("/api/nothing")[0], post("/api/mark", video="nope", liked=1)[0], post("/api/me", bio="x" * 70000, was="")[0]], [400, 400, 400, 400, 404, 404, 413])
         if BASE:
             c = http.client.HTTPConnection("localhost", PORT)
             c.request("GET", BASE)
@@ -144,6 +144,10 @@ class Running(unittest.TestCase):
         for bad in ("some words", "https://evil.example/@some.one", "https://youtube.com.evil.example/@some.one", "youtube.com", "file:///etc/passwd", "http://[", ""):
             self.assertEqual(follow(bad)[0], 422, bad)
         self.assertEqual(follow("@nobody"), (422, {"error": "YouTube has no channel or video at that address."}))
+        for page in (b"Sign in to confirm you're not a bot", b"<html>"):   # it may still be a channel
+            SAY["/www.youtube.com/@bot.check"] = 200, "text/html", page
+            code, reply = follow("@bot.check")
+            self.assertTrue(code == 422 and "paste its ID" in reply["error"], reply)
         self.assertEqual({v["channel"] for v in state()["newest"]}, {a, b, c})
         post("/api/unfollow", id=a)
         self.assertNotIn(a, [x["id"] for x in state()["channels"]] + [v["channel"] for v in state()["newest"]])
@@ -157,7 +161,7 @@ class Running(unittest.TestCase):
         for said in ((302, "https://consent.youtube.com/m?continue=x", b""), (429, "text/html", b""), (302, "https://evil.example/", b""), (302, "http://www.youtube.com/@x", b"")):
             SAY["/www.youtube.com/@x"], SAY["/consent.youtube.com/"] = said, (200, "text/html", b"Before you continue")
             code, reply = follow("@xy")
-            self.assertTrue(code in (422, 503) and "Paste the channel's ID" in reply["error"], (said, code, reply))
+            self.assertTrue(code in (422, 503) and "paste its ID" in reply["error"], (said, code, reply))
         self.assertFalse([p for p in ASKED if "evil" in p])
         SAY["/www.youtube.com/channel/"] = 429, "text/html", b""
         self.assertEqual((follow(a)[0], [(c["id"], c["picture"]) for c in state()["channels"]]), (200, [(a, 0)]))
@@ -210,6 +214,42 @@ class Running(unittest.TestCase):
         self.assertLess(len(ASKED), 12)   # slower after each failure
         self.assertGreater(float(self.db(f"SELECT due - {time.time()} FROM channels WHERE id = '{a}'")[0]), 300)
 
+    def test_missing_channels_are_not_youtube_being_away(self):
+        until(lambda: state()["loading"] == 0)
+        for n in range(4):
+            SAY["/www.youtube.com/feeds/videos.xml?channel_id=" + chan(f"gone{n}")] = 404, "text/html", b""
+            self.assertEqual(follow(chan(f"gone{n}"))[0], 503)
+        self.assertIsNone(state()["away"])
+
+    def test_a_full_disk_doesnt_hammer_youtube(self):
+        until(lambda: state()["loading"] == 0)
+        self.stop()
+        some = self.db("SELECT id FROM channels ORDER BY id LIMIT 2")
+        self.db(f"UPDATE channels SET due = 0 WHERE id = '{some[0]}'")
+        self.db("CREATE TRIGGER full BEFORE UPDATE ON channels WHEN new.good != old.good BEGIN SELECT raise(ABORT, 'database or disk is full'); END"), ASKED.clear()
+        self.start()   # read, but the result can't be saved
+        until(lambda: ASKED)
+        self.db(f"UPDATE channels SET due = 0 WHERE id = '{some[1]}'")
+        until(lambda: len(ASKED) > 1)   # the others still get their turn
+        time.sleep(1)
+        self.assertEqual([p.split("=")[1] for p in ASKED], some)
+        self.stop()
+        self.db("DROP TRIGGER full"), self.db("UPDATE channels SET due = 0"), ASKED.clear()
+        self.db("CREATE TRIGGER full BEFORE UPDATE OF due ON channels BEGIN SELECT raise(ABORT, 'database or disk is full'); END")
+        self.start()   # nothing can be saved at all
+        time.sleep(1)
+        self.assertEqual(ASKED, [])
+
+    def test_about_me_from_two_places(self):
+        me = lambda **q: post("/api/me", **q)[1]
+        self.assertEqual(me(bio="Long, from the laptop", was="")["bio"], "Long, from the laptop")
+        self.assertEqual(me(add=["sailing"]), {"bio": "Long, from the laptop", "interests": ["sailing"]})   # an old page adds one
+        self.assertEqual(me(bio="Short, from the phone", was="")["bio"], "Long, from the laptop")   # and can't replace what it never saw
+        self.assertEqual(me(bio="Short", was="Long, from the laptop")["bio"], "Short")
+        me(add=["Chess"])
+        self.assertEqual(me(remove="chess"), {"bio": "Short", "interests": ["sailing"]})
+        self.assertEqual((post("/api/me", add=[f"i{n}" for n in range(60)])[0], state()["me"]["interests"]), (422, ["sailing"]))
+
     def test_old_things_go(self):
         a = chan("a")
         SAY["/www.youtube.com/feeds/videos.xml?channel_id=" + a] = 200, "text/xml", feed(a, "A", [(vid(i), f"T{i}", "", i, False) for i in range(60)])
@@ -227,26 +267,30 @@ class Running(unittest.TestCase):
 
     def test_taste_test(self):
         until(lambda: state()["loading"] == 0)
-        post("/api/me", bio="I love gardening", interests=["Chess", "chess", " sailing  boats "])
+        post("/api/me", bio="I love gardening", was=""), post("/api/me", add=["Chess", "chess", " sailing  boats ", "Falconry"])
+        self.assertEqual(state()["unmatched"], ["Falconry"])
+        post("/api/me", remove="falconry")
         self.assertEqual(state()["me"], {"bio": "I love gardening", "interests": ["chess", "sailing boats"]})
         self.assertEqual(post("/api/taste/start")[0], 200)
         cards = state()["taste"]
         self.assertEqual((len(cards), len({c["channel"] for c in cards})), (20, 20))
         dealt = {s for c in cards for s in server.subjects(c["channel"])}
         self.assertTrue({"chess", "sailing", "gardening"} <= dealt and len(dealt) > 15, dealt)
+        self.assertEqual(post("/api/taste/answer", video=vid("an older test"), answer="like")[0], 409)
+        self.assertFalse(any(c["answer"] for c in state()["taste"]))
         for i, c in enumerate(cards):
             if i == 10:   # left half-way, and the server restarted
                 self.stop(), self.start()
                 self.assertEqual([bool(c["answer"]) for c in state()["taste"]], [True] * 10 + [False] * 10)
                 self.assertIsNone(state()["lesson"])
             about = server.subjects(c["channel"])
-            post("/api/taste/answer", card=i, answer="like" if "chess" in about else "no" if "gardening" in about else "skip")
+            post("/api/taste/answer", video=c["id"], answer="like" if "chess" in about else "no" if "gardening" in about else "skip")
         s = state()
         chess = next(c for c in cards if "chess" in server.subjects(c["channel"]))
         self.assertEqual(s["lesson"], {"said": ["You liked 1 of 20, and 1 was not for you.", "You'll see more about chess.", "You'll see less about gardening."], "offer": [{"id": chess["channel"], "name": chess["name"]}]})
         follow(chess["channel"])
         self.assertEqual(state()["lesson"]["offer"], [])
-        self.assertEqual((post("/api/taste/answer", card=20, answer="like")[0], post("/api/taste/answer", card=0, answer="maybe")[0]), (400, 400))
+        self.assertEqual((post("/api/taste/answer", video=cards[0]["id"], answer="maybe")[0], post("/api/taste/answer", answer="like")[0]), (400, 400))
         post("/api/taste/start")   # again: other videos than those judged
         judged = {c["id"] for c in cards if server.subjects(c["channel"])[0] in ("chess", "gardening")}
         self.assertFalse(judged & {c["id"] for c in state()["taste"]})
@@ -259,6 +303,7 @@ class Running(unittest.TestCase):
         post("/api/mark", video=one, liked=-1), post("/api/mark", video=two, watched=1), post("/api/mark", video=three, liked=1)
         self.assertEqual((one in ids(), two in ids(), three in ids()), (False, False, True))
         self.assertEqual({v["id"]: (v["liked"], v["watched"]) for v in state()["newest"]}[one], (-1, 0))   # Newest shows all
+        self.assertEqual({(v["id"], v["liked"], v["watched"]) for v in state()["gone"]}, {(one, -1, 0), (two, 0, 1)})   # the way back
         post("/api/mark", video=one, liked=0)
         self.assertIn(one, ids())
         self.assertEqual(post("/api/mark", video=one, liked=5)[0], 400)
@@ -289,6 +334,8 @@ class Ranking(unittest.TestCase):
         same = lambda a, b: self.assertEqual(list(server.words(a)), list(server.words(b)))
         for a, b in (("Sailing", "sail"), ("boats", "BOAT"), ("biking", "bike"), ("running", "runs"), ("hobbies", "hobby"), ("cycling", "cycle"), ("watches", "watches")):
             same(a, b)
+        same("movies", "movie"), same("cookies", "cookie")
+        self.assertFalse(server.words("Training rides").keys() & server.words("trains").keys())
         self.assertNotEqual(list(server.words("wine")), list(server.words("win")))
         self.assertEqual(list(server.words("Why I don't make THE best video of 2026")), [])
 
@@ -301,6 +348,43 @@ class Ranking(unittest.TestCase):
         self.assertNotEqual(ranked(self.PLAIN + [old])[0]["title"], old["title"])
         self.assertNotEqual(ranked(self.PLAIN + [old], bio="I like tea. I don't like sailing.")[0]["title"], old["title"])
         self.assertNotIn("Matches", ranked([video("Machine shop tour", A)], ["machine learning"])[0]["reason"])   # half an interest is none
+
+    STARTERS = [video(f"Upload {i}", id_) | {"id": id_, "name": c["name"]} for i, (id_, c) in enumerate(server.STARTERS.items())]
+
+    def test_everyday_words_find_the_starter_channels(self):
+        for said, name in {"Space travel": "PBS Space Time", "Baking bread": "Tasting History with Max Miller", "Soccer": "Tifo Football", "Computer science": "Jeff Geerling", "Personal finance": "Economics Explained",
+                           "Ancient Rome": "Fall of Civilizations", "Investing": "Economics Explained", "Movies": "Thomas Flight", "Tech": "Marques Brownlee", "Bikes": "Global Cycling Network", "Food": "J. Kenji López-Alt",
+                           "Trains": "Wendover Productions", "Machine learning": "Fireship", "Photos": "PetaPixel"}.items():
+            found = {v["name"]: v["reason"] for v in ranked(self.STARTERS, [said], followed=())}
+            self.assertIn(name, found, said)
+            self.assertTrue(all(r.startswith("Matches: ") for r in found.values()), found)
+        self.assertEqual({v["reason"] for v in ranked(self.STARTERS, ["Personal finance"], followed=())}, {"Matches: finance"})   # only what is true
+        self.assertEqual(ranked([video("These pros' training rides", next(iter(server.STARTERS)))], ["Trains"], followed=()), [])
+
+    def test_ordinary_words_in_the_bio_find_nothing(self):
+        videos = [video(t, next(iter(server.STARTERS))) for t in ("A small boat cockpit", "All hands up", "Learn how to count", "Play this", "Home tour", "Good stories")]
+        for bio in ("I like small businesses and people who make things by hand", "I used to play piano", "I'd like to learn more at home", "I like good stories"):
+            self.assertEqual(ranked(videos, bio=bio, followed=()), [], bio)
+        found = {v["name"] for v in ranked(self.STARTERS, bio="I'm a nurse who likes gardening, baking and history.", followed=())}
+        self.assertEqual(found, {"Epic Gardening", "Fall of Civilizations", "Tasting History with Max Miller", "J. Kenji López-Alt"} & found)
+        self.assertTrue({"Epic Gardening", "Fall of Civilizations", "Tasting History with Max Miller"} <= found, found)
+
+    def test_many_channels_stay_quick(self):
+        server.add_starters()
+        try:
+            for c in range(300):
+                server.db("INSERT INTO channels (id, name, followed) VALUES (?, ?, 1)", f"many{c}", f"Many {c}")
+                with server.DB:
+                    server.DB.execute("BEGIN")
+                    server.DB.executemany("INSERT INTO videos VALUES (?, ?, ?, '', ?, 0)", [(f"{c}-{i}", f"many{c}", f"Video {c} {i}", NOW - i * DAY) for i in range(40)])
+            server.state(48)
+            missed = server.telling.cache_info().misses
+            self.assertEqual(len(server.state(48)["best"]), 48)
+            self.assertEqual(server.telling.cache_info().misses, missed)   # no words worked out again
+            videos = server.candidates()
+            self.assertTrue(len(videos) <= server.CHOICE and len({v["channel"] for v in videos}) == 300)
+        finally:
+            server.db("DELETE FROM channels"), server.db("DELETE FROM videos")
 
     def test_learns_from_likes_and_refusals(self):
         rockets, knitting = video("Rocket engine explained", A, 6), video("Knitting a jumper", B, 5)

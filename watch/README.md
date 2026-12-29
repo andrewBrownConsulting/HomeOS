@@ -11,12 +11,13 @@ YouTube videos picked for you: from the channels you follow, what you write abou
 - **Videos** come from YouTube's public channel feeds, which hold about the newest 15 of each channel. Followed channels are read about
   hourly and the starter ones twice a day, one at a time, and ever slower while YouTube refuses. The newest 40 of each are kept.
 - **Starter channels** are in `starters.json`: 46 well-known ones over many subjects, for the taste test and for "New to you". Each was
-  checked against its live feed.
+  checked against its live feed. `about` is what a channel is about; `also` holds other everyday words that should find it.
 - **Picking** is `rank()` in `server.py`, one function with plain rules: words in common with your interests, bio, likes and refusals, the
   channel, how new it is, and variety. `candidates()`, just below it, is where other sources of videos would go.
+- **About me** saves only what changed, so two open devices don't undo each other. If the bio changed on both, it asks which one to keep.
 - **Pictures** come through this server, only from YouTube's picture hosts, and the newest few hundred stay in memory.
 - **Nothing from Google loads until you play something.** Then YouTube's own player opens. YouTube refuses to play without knowing which site
-  asks, so that one frame sends the site's address, without the page. A minute of playing counts as watched.
+  asks, so that one frame sends the site's address, without the page. A minute of real playing, or reaching the end, counts as watched.
 - **Everything kept** is in one SQLite file in the volume.
 
 ## When YouTube says no

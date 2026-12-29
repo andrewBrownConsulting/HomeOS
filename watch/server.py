@@ -6,6 +6,7 @@ import os
 import random
 import re
 import sqlite3
+import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -27,7 +28,8 @@ PAGES = {"www.youtube.com", "consent.youtube.com"}   # in Europe YouTube sends v
 PICTURES = {"i.ytimg.com", "yt3.googleusercontent.com", "yt3.ggpht.com"}
 HOUR, DAY = 3600, 86400
 KEPT, MARKS, FOLLOWS, CARDS = 40, 3000, 300, 20   # videos kept of each channel, marks kept, channels at most, cards in a taste test
-BY_ID = "YouTube wouldn't show this server that page. Paste the channel's ID instead: on YouTube open the channel, tap its description, then Share channel, then Copy channel ID. It starts with UC."
+CHOICE = 4000   # videos to choose from at most, over all channels, so that choosing stays quick
+BY_ID = "YouTube wouldn't show this server a channel there. If it is one, paste its ID instead: on YouTube open the channel, tap its description, then Share channel, then Copy channel ID. It starts with UC."
 AWAY = "YouTube can't be reached right now. Try again later."
 
 with open(HERE + "/starters.json") as f:
@@ -92,7 +94,7 @@ def read_feed(id_):
                 found.append((video, title[:200], " ".join(about.split())[:400], min(time.time(), datetime.fromisoformat(e.findtext("a:published", "", ns)).timestamp()),
                               link is not None and "/shorts/" in link.get("href", "")))
         return " ".join(root.findtext("a:title", "", ns).split())[:100], found
-    except (ET.ParseError, ValueError, AttributeError):
+    except Exception:   # whatever is wrong with it, it's this feed
         raise Away(422) from None
 
 
@@ -125,20 +127,20 @@ def look_up(line):
         return id_, STARTERS[id_]["picture"]
     try:
         if page and page.startswith("watch?v="):
-            data, at, _ = fetch("https://www.youtube.com/" + page, PAGES, 2**22, rb'"externalChannelId":"UC[\w-]{22}"')
+            data, _, _ = fetch("https://www.youtube.com/" + page, PAGES, 2**22, rb'"externalChannelId":"UC[\w-]{22}"')
             m = re.search(rb'"externalChannelId":"(UC[\w-]{22})"', data)
             if not m:
                 raise Refused(422, BY_ID)
             id_, page = m[1].decode(), None
         try:
-            data, at, _ = fetch("https://www.youtube.com/" + (quote(page, safe="/@") if page else "channel/" + id_), PAGES, 2**22, rb'property="og:image" content="[^"]+"')
+            data, _, _ = fetch("https://www.youtube.com/" + (quote(page, safe="/@") if page else "channel/" + id_), PAGES, 2**22, rb'property="og:image" content="[^"]+"')
         except Away:
             if page:
                 raise
             return id_, None   # only the picture is missing then
         m = re.search(rb'<link rel="canonical" href="https://www\.youtube\.com/channel/(UC[\w-]{22})"', data)
         if not m and page:
-            raise Refused(422, BY_ID if urlsplit(at).netloc != "www.youtube.com" else "There is no channel on that page.")
+            raise Refused(422, BY_ID)   # a cookie page, a check for bots, or really no channel
         picture = re.search(rb'property="og:image" content="(https://[^"]+)"', data) if m else None
         return id_ or m[1].decode(), re.sub(r"=s\d+", "=s176", picture[1].decode()) if picture else None
     except Away as e:
@@ -187,10 +189,11 @@ def update(id_):
     """Reads one channel's feed. After a failure it waits longer each time."""
     global MISSED
     now = time.time()
+    db("UPDATE channels SET due = ? WHERE id = ?", now + HOUR, id_)   # first, so that whatever goes wrong, and if nothing can be saved, YouTube isn't asked again and again
     try:
         name, found = read_feed(id_)
     except Away as e:
-        MISSED += 1
+        MISSED += e.args[0] not in (404, 410)   # there YouTube did answer: the channel is gone
         db("UPDATE channels SET fails = fails + 1, due = ? + min(?, 600 * (1 << min(fails, 8))) WHERE id = ?", now, DAY if e.args[0] else HOUR, id_)
         raise
     MISSED = 0
@@ -223,6 +226,7 @@ def keep_up():
             print("feed:", c["id"], e.args[0] or "can't be reached", flush=True)
         except Exception as e:   # this must outlive anything a feed throws at it
             print("failed:", repr(e), flush=True)
+            time.sleep(PACE * 30)
         time.sleep(PACE * 2 ** min(MISSED, 7) if MISSED > 2 else PACE)
 
 
@@ -234,6 +238,13 @@ liked likes little live ll long look lot lots love loved loves made make makes m
 our out over own part people really s season see she should so some someone something still stuff such t take than that thats the their them then there these they thing things think this those three
 through time to today too top trailer try two up us use using ve very video videos want wants was watch watching way we week well were what whats when where which while who whole why will with work
 world would year years you your youre youtube""".split())
+# Ordinary in what someone writes about himself, so they say nothing about what to watch. As an interest of its own each still counts
+PLAIN = set("""always anything big book books born build builds built busy buy children city company cool country currently curious daughter different documentary documentaries easy enjoy enjoyed enjoying especially
+evening everything explain explained explaining family fan father favourite favorite free friend friends fun good hand hands happy hard help helping hobby hobbies home house husband idea ideas interest interesting interests
+job keen kid kids large lately learn learning learnt live lives living mainly married month months morning mostly mother move moved near nice night often place places play played playing plays quick quiet read
+reading reads recently relax retired run runs save share short show shows simple sit small sometimes son spare spend start started stories story talk talking teach think tired town try trying understand usually
+used using walk weekend weekends wife wish young""".split())
+WHOLE = {"bowling", "boxing", "dating", "housing", "training", "wedding"}   # not about bowls, boxes, dates, houses or trains
 
 
 def words(text):
@@ -243,7 +254,9 @@ def words(text):
         if w in STOP or len(w) < 2 and not w.isdigit() or re.fullmatch(r"(19|20)\d\d", w):
             continue
         root = w
-        if w.endswith("ing") and len(w) > 5 and re.search("[aeiouy]", w[:-3]):
+        if w in WHOLE:
+            pass
+        elif w.endswith("ing") and len(w) > 5 and re.search("[aeiouy]", w[:-3]):
             root = w[:-3]
             if root[-1] == root[-2] and root[-1] not in "ls":
                 root = root[:-1]
@@ -251,6 +264,8 @@ def words(text):
                 root += "e"
         elif w.endswith("ies") and len(w) > 5:
             root = w[:-3] + "y"
+        elif w.endswith("ie") and len(w) > 4:
+            root = w[:-2] + "y"   # as "movies" becomes too
         elif re.search(r"(ch|sh|x|ss)es$", w):
             root = w[:-2]
         elif re.search(r"[^sui]s$", w) and len(w) > 3:
@@ -259,12 +274,12 @@ def words(text):
     return found
 
 
-@lru_cache(4000)
+@lru_cache(CHOICE + MARKS + 1000)   # room for all that rank() goes through, or it would never find anything here
 def telling(title, about, subjects):
     """{root: (how much it says about the video, the word)}"""
     found = {}
     for text, weight in ((about, .4), (" ".join(subjects), .6), (title, 1)):
-        found.update({root: (weight, w) for root, w in words(text).items()})
+        found.update({sys.intern(root): (weight, sys.intern(w)) for root, w in words(text).items()})
     return found
 
 
@@ -272,10 +287,28 @@ def subjects(channel):
     return tuple(STARTERS.get(channel, {}).get("about", ()))
 
 
+ALSO = {id_: (*c["about"], *c["also"]) for id_, c in STARTERS.items()}   # with other everyday words for the same, only to find it by
+TOPICS = {id_: set(words(" ".join(also))) for id_, also in ALSO.items()}
+
+
+def tells(v):
+    return telling(v["title"], v["about"], ALSO.get(v["channel"], ()))
+
+
 def wishes(me):
-    """What he wrote: his interests, each with all its roots, and the roots in his bio, without the sentences on what he doesn't like."""
+    """What he wrote: his interests, each with its words by root, and the roots in his bio, without ordinary words and the sentences on what he doesn't like."""
     bio = " ".join(s for s in re.split(r"[.!?;\n]+|\bbut\b", me["bio"]) if not re.search(r"n['’]t\b|\b(not|no|never|hate|dislike|bored|without)\b", s, re.I))
-    return [(i, tuple(words(i)) or (i.lower(),)) for i in me["interests"]], set(words(bio))
+    return [(i, words(i) or {i.lower(): i}) for i in me["interests"]], {root for root, w in words(bio).items() if w not in PLAIN}
+
+
+def suits(interest, roots, has, channel):
+    """How one interest fits a video: the words that do, how well, and whether that is clear enough to say.
+    All its words may be anywhere. If some are missing, the others count only if they are what the channel is about: "space travel" finds space, but "machine learning" no machine shop."""
+    if all(r in has for r in roots):
+        n = 3 * sum(has[r][0] for r in roots) / len(roots)
+        return interest, n, n > 1.5
+    part = [r for r in roots if r in TOPICS.get(channel, ())]
+    return ", ".join(roots[r] for r in part), 3 * sum(has[r][0] for r in part) / len(roots), bool(part)
 
 
 def rank(videos, me, marks, followed, now, count):
@@ -283,7 +316,7 @@ def rank(videos, me, marks, followed, now, count):
     what he wrote, what he liked and refused, whether he follows the channel, how new it is, and variety.
     videos have id, channel, name, title, about, at, short. marks have video, channel, title, liked, watched."""
     interests, bio = wishes(me)
-    in_how_many = Counter(root for v in videos for root in telling(v["title"], v["about"], subjects(v["channel"])))
+    in_how_many = Counter(root for v in videos for root in tells(v))
     rare = lambda root: 1 - math.log(in_how_many[root] + 1) / math.log(len(videos) + 2)   # a word that is everywhere says little
     learnt, channels, liked = Counter(), Counter(), set()   # likes minus refusals
     for m in marks:
@@ -295,18 +328,20 @@ def rank(videos, me, marks, followed, now, count):
     for v in videos:
         if v["id"] in done:
             continue
-        has, channel = telling(v["title"], v["about"], subjects(v["channel"])), v["channel"]
-        hits = {i: 3 * sum(has[r][0] for r in roots) / len(roots) for i, roots in interests if all(r in has for r in roots)}
-        said = {has[r][1]: 2.5 * has[r][0] * rare(r) for r in bio & has.keys()}
+        has, channel, follows = tells(v), v["channel"], v["channel"] in followed
+        topics = TOPICS.get(channel, set())
+        fits = [f for i, roots in interests if (f := suits(i, roots, has, channel))[1]]
+        hits = {i: n for i, n, _ in fits}
+        wrote = bio & (has.keys() if follows else topics)   # one word in a title is too little for a new channel, it has to be about that
+        said = {has[r][1]: 2.5 * has[r][0] * max(rare(r), .5 * (r in topics)) for r in wrote}
         own = v["id"] in liked   # what a video taught mustn't come back to itself
         others = {r: n for r in has if has[r][0] > .5 and (n := learnt[r] - own)}
         taught = {has[r][1]: 1.5 * pull(n) * has[r][0] * rare(r) for r, n in others.items()}
         fit = min(5, sum(hits.values())) + min(3, sum(said.values())) + max(-4, min(3, sum(taught.values()))) + 2 * pull(channels[channel] - own) + own
-        follows = channel in followed
         if not follows and fit < .5:
             continue
         why = [f"Because you follow {v['name']}"] if follows else []
-        clear = [i for i, n in hits.items() if n > 1.5] + sorted((has[r][1] for r in bio & has.keys() if has[r][0] > .5), key=said.get, reverse=True)
+        clear = [i for i, _, sure in fits if sure] + sorted((has[r][1] for r in wrote if has[r][0] > .5), key=said.get, reverse=True)
         if clear:
             why.append("Matches: " + ", ".join(list(dict.fromkeys(clear))[:3]))
         elif follows and (about := [*hits, *said][:2]):   # only in the description, which is too little for a new channel
@@ -336,7 +371,9 @@ def rank(videos, me, marks, followed, now, count):
 
 def candidates():
     """The videos to choose from. This is the place to add more, such as a search by topic; a better way of choosing would take the place of rank()."""
-    return db("SELECT v.*, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE c.followed OR c.starter")
+    channels = db("SELECT count(*) AS n FROM channels WHERE followed OR starter")[0]["n"]
+    return db("""SELECT * FROM (SELECT v.*, c.name, row_number() OVER (PARTITION BY v.channel ORDER BY v.at DESC) AS place FROM videos v JOIN channels c ON c.id = v.channel
+        WHERE c.followed OR c.starter) WHERE place <= ?""", CHOICE // max(1, channels))
 
 
 # ---- The taste test
@@ -352,11 +389,11 @@ def deal():
         raise Refused(503, AWAY if MISSED > 2 else "The first videos are still on their way. Try again in a minute.")
     cards, used = [], Counter()
     while by_channel and len(cards) < CARDS:
-        def suits(c):
-            has = telling(by_channel[c][0]["title"], "", subjects(c))
-            wanted = sum(all(r in has for r in roots) for _, roots in interests) + .5 * len(bio & has.keys())
+        def wanted_now(c):
+            has = tells({**by_channel[c][0], "about": ""})
+            wanted = sum(suits(*i, has, c)[2] for i in interests) + .5 * len(bio & TOPICS[c])
             return min(wanted, 2) - .8 * sum(used[s] for s in subjects(c)) - 3 * used[c] + random.random()
-        channel = max(by_channel, key=suits)
+        channel = max(by_channel, key=wanted_now)
         some = by_channel[channel]
         v = some.pop(random.randrange(min(3, sum(not v["short"] for v in some) or 1, len(some))))
         cards.append({"id": v["id"], "title": v["title"], "channel": channel, "name": v["name"], "at": v["at"], "answer": None})
@@ -395,12 +432,14 @@ def state(count):
     followed, marks, me, cards = {c["id"] for c in channels}, db("SELECT * FROM marks"), setting("me", NOBODY), setting("taste", [])
     marked = {m["video"]: m for m in marks}
     show = lambda v: {**{k: v.get(k) for k in ("id", "title", "channel", "name", "at", "short", "reason", "new")}, "liked": marked.get(v["id"], {}).get("liked", 0), "watched": marked.get(v["id"], {}).get("watched", 0)}
-    best = rank(candidates(), me, marks, followed, time.time(), count + 1)
+    videos, gone = candidates(), sorted((m for m in marks if m["watched"] or m["liked"] < 0), key=lambda m: -m["at"])[:30]
+    best = rank(videos, me, marks, followed, time.time(), count + 1)
     newest = db("SELECT v.*, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE c.followed ORDER BY v.at DESC LIMIT ?", count + 1)
     loading = db("SELECT count(*) AS n FROM channels WHERE starter AND NOT good AND NOT fails")[0]["n"]
+    unmatched = [] if loading else [i for i, roots in wishes(me)[0] if not any(suits(i, roots, tells(v), v["channel"])[2] for v in videos)]
     good = db("SELECT max(good) AS at FROM channels")[0]["at"]
     return {"me": me, "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
-            "taste": cards, "lesson": lesson(cards, followed), "loading": loading, "away": {"since": good} if MISSED > 2 else None}
+            "gone": [{"id": m["video"], "title": m["title"], "liked": m["liked"], "watched": m["watched"]} for m in gone], "unmatched": unmatched, "taste": cards, "lesson": lesson(cards, followed), "loading": loading, "away": {"since": good} if MISSED > 2 else None}
 
 
 def follow(what):
@@ -432,23 +471,41 @@ def mark(video, liked=None, watched=None):
         db("DELETE FROM marks WHERE video = ? AND NOT liked AND NOT watched", video)
 
 
-def answer(n, said):
+def answer(video, said):
     likes = {"like": 1, "no": -1, "skip": 0}[said]
     with LOCK:
         cards = setting("taste", [])
-        if type(n) is not int or not 0 <= n < len(cards):
-            raise ValueError("no such card")
-        db("INSERT INTO marks (video, channel, title, at) VALUES (?, ?, ?, ?) ON CONFLICT (video) DO NOTHING", cards[n]["id"], cards[n]["channel"], cards[n]["title"], time.time())
-        mark(cards[n]["id"], liked=likes)
-        cards[n]["answer"] = said
+        card = next((c for c in cards if c["id"] == video), None)
+        if not card:
+            raise Refused(409, "The test was started again somewhere else. These are the new videos.")
+        db("INSERT INTO marks (video, channel, title, at) VALUES (?, ?, ?, ?) ON CONFLICT (video) DO NOTHING", card["id"], card["channel"], card["title"], time.time())
+        mark(card["id"], liked=likes)
+        card["answer"] = said
         set_("taste", cards)
 
 
-def about_me(bio, interests):
-    if type(bio) is not str or type(interests) is not list or any(type(i) is not str for i in interests):
-        raise ValueError("bad words")
-    kept = {i.lower(): i for i in (" ".join(i.split())[:60] for i in interests) if i}
-    set_("me", {"bio": bio[:4000], "interests": list(kept.values())[:60]})
+def about_me(q):
+    """One change at a time, so that an old page can't undo what was written on another: interests to add, one to remove, or a new bio
+    with the one it was made from. If that isn't the bio here any more, nothing changes. Answers with what is here now."""
+    with LOCK:
+        me = setting("me", NOBODY)
+        kept = {i.lower(): i for i in me["interests"]}
+        if "bio" in q:
+            if type(q["bio"]) is not str or type(q["was"]) is not str:
+                raise ValueError("bad words")
+            if q["was"] == me["bio"]:
+                me["bio"] = q["bio"][:4000]
+        elif "add" in q:
+            if type(q["add"]) is not list or any(type(i) is not str for i in q["add"]):
+                raise ValueError("bad words")
+            kept.update({i.lower(): i for i in (" ".join(i.split())[:60] for i in q["add"]) if i})
+            if len(kept) > 60:
+                raise Refused(422, "That's more than 60 interests, the most it can keep.")
+        else:
+            kept.pop(str(q["remove"]).lower(), None)
+        me = {"bio": me["bio"], "interests": list(kept.values())}
+        set_("me", me)
+        return me
 
 
 # Pictures come through here, so that nothing of Google's loads until he plays something. The newest few hundred stay in memory.
@@ -560,13 +617,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/unfollow":
             db("UPDATE channels SET followed = 0, since = ? WHERE id = ?", time.time(), str(q["id"]))
         elif path == "/api/me":
-            about_me(q["bio"], q["interests"])
+            return self.reply(200, about_me(q))
         elif path == "/api/mark":
             mark(str(q["video"]), q.get("liked"), q.get("watched"))
         elif path == "/api/taste/start":
             deal()
         elif path == "/api/taste/answer":
-            answer(q["card"], q["answer"])
+            answer(str(q["video"]), q["answer"])
         else:
             return self.reply(404, {"error": "Not found"})
         self.reply(200, {"ok": True})
