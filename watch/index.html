@@ -53,6 +53,11 @@
   dialog { border: 0; border-radius: 20px; padding: 16px; width: min(1000px, calc(100vw - 16px), calc((100dvh - 200px) * 16 / 9 + 32px)); min-width: min(100vw - 16px, 480px); max-width: none; background: #1c1c26; color: #fff; } dialog::backdrop { background: #000c; }
   dialog iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 12px; background: #000; }
   dialog h2 { margin: 12px 0 2px; font-size: 18px; } dialog .line { margin-top: 12px; } #shut { margin-left: auto; }
+  #screen:fullscreen { background: #000; } #screen:fullscreen iframe { width: 100%; height: 100%; border-radius: 0; }
+  #screen:-webkit-full-screen { width: 100%; height: 100%; background: #000; } #screen:-webkit-full-screen iframe { width: 100%; height: 100%; border-radius: 0; }
+  dialog.fill { width: 100vw; height: 100dvh; max-height: none; min-width: 0; margin: 0; padding: 0; border-radius: 0; background: #000; overflow: hidden; }
+  dialog.fill iframe { height: 100dvh; aspect-ratio: auto; border-radius: 0; } dialog.fill > :not(#screen, .line), dialog.fill .line > :not(#full) { display: none; }
+  dialog.fill .line { position: absolute; top: env(safe-area-inset-top); left: env(safe-area-inset-left); margin: 8px; }
   @media (max-width: 420px) { header nav { gap: 0 16px; } header a { font-size: 18px; } }
   [hidden] { display: none !important; }
 </style>
@@ -81,7 +86,7 @@
 </main>
 <div id="note" role="status" hidden></div>
 <dialog id="box" aria-labelledby="boxname"><div id="screen"></div><h2 id="boxname"></h2><small id="boxabout"></small>
-  <div class="line"><button id="boxlike">Like</button><button id="boxno">Not for me</button><button id="boxfollow">Follow</button><a class="button" id="there" target="_blank" rel="noopener noreferrer">Open on YouTube</a><button id="shut">Close</button></div></dialog>
+  <div class="line"><button id="full" class="main">Full screen</button><button id="boxlike">Like</button><button id="boxno">Not for me</button><button id="boxfollow">Follow</button><a class="button" id="there" target="_blank" rel="noopener noreferrer">Open on YouTube</a><button id="shut">Close</button></div></dialog>
 <script>
 const $ = id => document.getElementById(id), PARTS = ["foryou", "newest", "channels", "me", "taste"], STEP = 48
 const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
@@ -285,14 +290,22 @@ setInterval(() => { if (shown) { tick(); if (state < 0) $("screen").firstChild?.
 function play(v) {
   const known = now.channels.some(c => c.id === v.channel), marks = () => { pressed($("boxlike"), v.liked > 0); pressed($("boxno"), v.liked < 0) }
   const change = change => attempt(async () => { await shift(v, change); marks() })
-  $("screen").replaceChildren(el("iframe", {title: v.title, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`}))
+  $("screen").replaceChildren(el("iframe", {title: v.title, allowFullscreen: true, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`}))
   $("boxname").textContent = v.title; $("boxabout").textContent = `${v.name} · ${ago(v.at)}`; $("there").href = "https://www.youtube.com/watch?v=" + v.id
   $("boxlike").hidden = $("boxno").hidden = part === "taste"; $("boxlike").onclick = () => change({liked: v.liked > 0 ? 0 : 1}); $("boxno").onclick = () => change({liked: v.liked < 0 ? 0 : -1}); marks()
   $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { await follow({id: v.channel}); $("boxfollow").hidden = true; $("shut").focus(); say(`You follow ${v.name} now.`) })
   opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0
   $("box").showModal(); $("shut").focus()
 }
-$("box").onclose = () => { shown = null; $("screen").replaceChildren(); document.body.append($("note")); [...document.querySelectorAll(".card")].find(c => c.gone && c.video.id === opened)?.querySelector(".undo").focus() }
+// A phone may only let the player itself fill the screen, so there the player fills the page instead
+const fill = on => { $("box").classList.toggle("fill", on); $("full").textContent = on ? "Exit full screen" : "Full screen" }
+$("full").onclick = async () => {
+  if ($("box").classList.contains("fill")) return fill(false)
+  const s = $("screen"), go = s.requestFullscreen || s.webkitRequestFullscreen
+  try { if (!go) throw 0; await go.call(s); s.firstChild?.focus() } catch { fill(true) }
+}
+$("box").oncancel = e => { if ($("box").classList.contains("fill")) { e.preventDefault(); fill(false) } }
+$("box").onclose = () => { fill(false);  shown = null; $("screen").replaceChildren(); document.body.append($("note")); [...document.querySelectorAll(".card")].find(c => c.gone && c.video.id === opened)?.querySelector(".undo").focus() }
 $("shut").onclick = () => $("box").close()
 $("box").onclick = e => { if (e.target === $("box")) $("box").close() }
 
