@@ -132,17 +132,24 @@ def write_row(card, name, new, old):
 
 
 def change(text, new):
-    """Only what is in new changes."""
+    """Only what is in new changes. Of the rows it has only those that changed, are new, or are "gone". What isn't in the card any more,
+    because another device changed it too, is added, so that neither side's is lost."""
     card = one(text, "VCARD")
     was = full(text)
     for k, name in ROWS.items():
         if k not in new:
             continue
-        old = {i.raw: i for i in card.lines(name)}
-        kept = [r for r in new[k] if (any(str(v).strip() for v in r["value"].values()) if name == "ADR" else r["value"].strip())]
-        stay = {r["line"] for r in kept if r.get("line") in old}
-        for r in kept:
-            line = old.get(r.get("line"))
+        old = card.lines(name)
+        for r in new[k]:
+            line = next((i for i in old if i.raw == r.get("line")), None)
+            if line:
+                old.remove(line)
+            if r.get("gone") or not (any(str(v).strip() for v in r["value"].values()) if name == "ADR" else r["value"].strip()):
+                if line:   # with the label that belongs to it
+                    card.inside = [i for i in card.inside if i is not line and not (line.group and isinstance(i, Line) and i.group == line.group and i.name.startswith("X-AB"))]
+                continue
+            if not line and any((i["label"], i["value"]) == (r.get("label", ""), {**i["value"], **r["value"]} if name == "ADR" else r["value"]) for i in (row(card, o) for o in card.lines(name))):
+                continue   # there already, as after a lost answer
             made = write_row(card, name, r, line)
             if line:
                 at = card.inside.index(line)
@@ -150,9 +157,6 @@ def change(text, new):
             else:
                 for m in made:
                     card.add(m)
-        for raw, line in old.items():
-            if raw not in stay:   # with the label that belongs to it
-                card.inside = [i for i in card.inside if i is not line and not (line.group and isinstance(i, Line) and i.group == line.group and i.name.startswith("X-AB"))]
     if "first" in new or "last" in new:
         got = fields(card, "N", 5)
         old_name = [plain(got[n]) for n in (3, 1, 2, 0, 4)]
@@ -174,9 +178,12 @@ def change(text, new):
         card.drop("BDAY")
         if new["birthday"]:
             y, m, d = new["birthday"]
-            date(y or 2000, m, d)
+            try:
+                date(y or 2000, m, d)
+            except ValueError:
+                raise ValueError("There is no such day. Check the birthday.") from None
             if y and not 1000 <= y <= 9999:
-                raise ValueError("bad year")
+                raise ValueError("Write the year of the birthday with four digits.")
             four = card.line("VERSION") and card.line("VERSION").value.startswith("4")
             card.add(Line(f"BDAY:{y:04}{m:02}{d:02}" if four and y else f"BDAY:--{m:02}{d:02}" if four else f"BDAY;VALUE=date:{y:04}-{m:02}-{d:02}" if y
                           else f"BDAY;VALUE=date;X-APPLE-OMIT-YEAR={OLD}:{OLD}-{m:02}-{d:02}"))
@@ -194,8 +201,8 @@ def put_value(card, name, value):
         card.drop(name)
 
 
-def new(fields_):
-    uid = secrets.token_hex(16)
+def new(fields_, uid=None):
+    uid = uid or secrets.token_hex(16)
     return uid, change(f"BEGIN:VCARD\r\nVERSION:3.0\r\nPRODID:-//HomeOS//Agenda//EN\r\nUID:{uid}\r\nN:;;;;\r\nFN:\r\nEND:VCARD\r\n", fields_)
 
 
@@ -226,13 +233,14 @@ def modern(card):
 
 
 def split(text):
-    """A file of cards as one for each: (its UID, the card)."""
+    """A file of cards as one for each: (its UID, the card, if all of it could be read)."""
     text = re.sub(r"(?im)^([^:\r\n]*QUOTED-PRINTABLE[^:\r\n]*:(?:[^\r\n]*=\r?\n)+)", lambda m: re.sub(r"=\r?\n", "", m[1]), text)
-    for card in read(text):
+    for card in read(text, strict=False):
         if card.name != "VCARD":
             continue
         if card.line("VERSION") and card.line("VERSION").value.strip() == "2.1":
-            card = modern(card)
+            odd, card = card.odd, modern(card)
+            card.odd = odd
         uid = card.line("UID")
         if not uid or not uid.value.strip():
             card.drop("UID")
@@ -245,4 +253,4 @@ def split(text):
             card.add(Line("FN:" + safe(shown(card))))
         if not card.line("N") and card.line("VERSION").value.startswith("3"):
             card.add(Line(f"N:;{safe(shown(card))};;;"))
-        yield uid.value, str(card)
+        yield uid.value, str(card), not card.odd

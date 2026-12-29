@@ -205,6 +205,49 @@ class Test(unittest.TestCase):
         self.assertEqual(edit(e, repeat=None)[0], 200)
         self.assertEqual(starts("2026-03-23", "2026-04-23"), ["2026-03-25T12:00"])
 
+    def series(self, *lines):
+        dav("PUT", "/me/calendar/s.ics", vevent("s", "SUMMARY:Class", *lines))
+        return {"calendar": "calendar", "name": "s.ics"}
+
+    def test_moving_a_series_keeps_its_exceptions_on_their_days(self):
+        days = lambda: [i["start"][5:] for i in events("2026-03-01", "2026-05-01") if i["title"] == "Class"]
+        e = add("Class", "2026-03-02T10:00", "2026-03-02T11:00", {"every": "week", "days": ["MO", "WE", "FR"], "count": 18})
+        at = {i["start"][5:10]: i["at"] for i in events("2026-03-01", "2026-05-01")}
+        post("event/delete", calendar="calendar", name=e["name"], etag=read(e)["etag"], at=at["03-25"])
+        edit(e, at["03-27"], time=when("2026-03-27T15:00", "2026-03-27T16:00"))
+        edit(e, at["03-04"], title="Before the new start")
+        self.assertEqual(edit(e, time=when("2026-03-09T10:00", "2026-03-09T11:00"))[0], 200)   # the same days, from a week later on
+        now = days()
+        self.assertEqual((now[0], [d for d in now if "03-23" <= d < "04-02"], len(events("2026-03-01", "2026-05-01"))), ("03-09T10:00", ["03-23T10:00", "03-27T15:00", "03-30T10:00", "04-01T10:00"], 17))
+        post("event/delete", calendar="calendar", name=e["name"], etag=read(e)["etag"])
+        # A rule the form has no words for stays, and so do its days, but the one that starts it
+        e = self.series("DTSTART;TZID=Europe/London:20260303T100000", "DURATION:PT1H", "RRULE:FREQ=WEEKLY;WKST=SU;INTERVAL=2;BYDAY=TU", "EXDATE;TZID=Europe/London:20260317T100000")
+        self.assertEqual(edit(e, time=when("2026-03-04T10:00", "2026-03-04T11:00"))[0], 200)
+        self.assertEqual(days(), ["03-04T10:00", "03-31T10:00", "04-14T10:00", "04-28T10:00"])
+        post("event/delete", calendar="calendar", name="s.ics", etag=read(e)["etag"])
+        # The second Tuesday, moved to the second Wednesday, which in April is six days earlier
+        e = add("Class", "2026-03-10", "2026-03-10", {"every": "month", "by": "weekday"})
+        april = events("2026-04-01", "2026-05-01")[0]
+        post("event/delete", calendar="calendar", name=e["name"], etag=read(e)["etag"], at=april["at"])
+        self.assertEqual(edit(e, time=when("2026-03-11", "2026-03-11"), repeat={"every": "month", "by": "weekday"})[0], 200)
+        self.assertEqual((days(), starts("2026-05-01", "2026-06-01")), (["03-11"], ["2026-05-13"]))
+
+    def test_moving_a_series_keeps_its_last_date(self):
+        all_ = lambda: starts("2026-01-01", "2026-12-01")
+        e = self.series("DTSTART;TZID=Europe/London:20260302T100000", "DURATION:PT1H", "RRULE:FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1;UNTIL=20260601T090000Z")
+        self.assertEqual(all_(), [d + "T10:00" for d in ("2026-03-02", "2026-04-06", "2026-05-04", "2026-06-01")])
+        self.assertEqual(edit(e, time=when("2026-03-02T15:00", "2026-03-02T16:00"))[0], 200)
+        self.assertEqual(all_(), [d + "T15:00" for d in ("2026-03-02", "2026-04-06", "2026-05-04", "2026-06-01")])
+        self.assertEqual(edit(e, time=when("2026-03-02", "2026-03-02"))[0], 200)
+        self.assertEqual(all_(), ["2026-03-02", "2026-04-06", "2026-05-04", "2026-06-01"])
+        self.assertEqual(edit(e, time=when("2026-03-02T09:00", "2026-03-02T10:00"))[0], 200)
+        self.assertEqual(all_(), [d + "T09:00" for d in ("2026-03-02", "2026-04-06", "2026-05-04", "2026-06-01")])
+        post("event/delete", calendar="calendar", name="s.ics", etag=read(e)["etag"])
+        e = self.series("DTSTART;TZID=Europe/London:20260113T100000", "DURATION:PT1H", "RRULE:FREQ=MONTHLY;UNTIL=20260313T090000Z")   # it ends before the one at ten in the morning, English winter time
+        self.assertEqual(read(e)["repeat"]["until"], "2026-03-12")
+        self.assertEqual(edit(e, time=when("2026-01-14T10:00", "2026-01-14T11:00"))[0], 200)
+        self.assertEqual(all_(), ["2026-01-14T10:00", "2026-02-14T10:00"])
+
     def test_every_kind_of_repeat(self):
         for start, repeat, want in [
                 ("2026-01-30", {"every": "day", "step": 2, "count": 3}, ["2026-01-30", "2026-02-01", "2026-02-03"]),
@@ -285,7 +328,7 @@ END:VCARD
         self.assertEqual((r.headers["Content-Type"], data), ("image/png", PNG))
         self.assertEqual([(e["title"], e["start"]) for y in (2027, 2028) for e in events(f"{y}-02-01", f"{y}-03-02")], [("Dr Ann Q Roe PhD’s birthday", "2027-02-28"), ("Dr Ann Q Roe PhD’s birthday", "2028-02-29")])
         p = get()
-        post("person", book="contacts", name="ann.vcf", etag=p["etag"], changes={"phones": p["phones"][1:]})
+        post("person", book="contacts", name="ann.vcf", etag=p["etag"], changes={"phones": [{"line": p["phones"][0]["line"], "gone": True}]})
         self.assertNotIn("<Boat>", dav("GET", "/me/contacts/ann.vcf")[2])
 
     def test_newest_cards(self):
@@ -305,6 +348,30 @@ END:VCARD
         self.assertTrue({"FN:Acme\\, Ltd", "ORG:Acme\\, Ltd", "TEL;TYPE=WORK:1"} <= now, now)
         post("person", book="contacts", name=done["name"], etag=done["etag"], changes={"company": "Bolt"})
         self.assertEqual(call("GET", "/api/people")[1]["people"][0]["title"], "Bolt")
+
+    def test_a_contact_changed_on_both_sides_keeps_both(self):
+        card = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Ann\r\nN:;Ann;;;\r\nTEL:111\r\nTEL:222\r\nTEL:333\r\nTEL:444\r\nEND:VCARD\r\n"
+        dav("PUT", "/me/contacts/a.vcf", card)
+        get = lambda: call("GET", "/api/person?book=contacts&name=a.vcf")[1]
+        p = get()
+        lines = {r["value"]: r["line"] for r in p["phones"]}
+        self.assertEqual(dav("PUT", "/me/contacts/a.vcf", card.replace("TEL:111", "TEL:112").replace("TEL:222", "TEL:223").replace("END:", "TEL;TYPE=WORK:999\r\nEND:"), If_Match=p["etag"])[0], 204)
+        mine = {"phones": [{"line": lines["222"], "label": "", "value": "224"}, {"line": lines["333"], "gone": True}, {"line": lines["444"], "label": "Home", "value": "444"}, {"label": "Mobile", "value": "555"}]}
+        code, said = post("person", book="contacts", name="a.vcf", etag=p["etag"], changes=mine)
+        self.assertEqual(code, 409)
+        for _ in range(2):   # the second time after a lost answer: nothing is added twice
+            self.assertEqual(post("person", book="contacts", name="a.vcf", etag=get()["etag"], changes=mine)[0], 200)
+            self.assertEqual([(r["label"], r["value"]) for r in get()["phones"]], [("", "112"), ("", "223"), ("Home", "444"), ("Work", "999"), ("", "224"), ("Mobile", "555")])
+        self.assertEqual(post("person", book="contacts", name="a.vcf", etag=get()["etag"], changes={"birthday": [None, 2, 31]}), (400, {"error": "There is no such day. Check the birthday."}))
+
+    def test_saving_something_new_again_after_a_lost_answer(self):
+        for path, where, title in (("event", {"calendar": "calendar"}, "title"), ("person", {"book": "contacts"}, "first")):
+            more = {"time": when("2026-03-24", "2026-03-24")} if path == "event" else {"phones": [{"label": "", "value": "1"}]}
+            for name in ("Once", "Twice"):
+                self.assertEqual(post(path, **where, id="0123456789abcdef" * 2, changes={title: name, **more})[0], 200)
+            self.assertEqual(post(path, **where, id="../x", changes={title: "x", **more})[0], 400)
+        self.assertEqual([e["title"] for e in events("2026-03-24", "2026-03-25")], ["Twice"])
+        self.assertEqual([(p["title"], p["phones"]) for p in call("GET", "/api/people")[1]["people"]], [("Twice", ["1"])])
 
     # Two sides, and the way back
 
@@ -357,6 +424,11 @@ END:VCARD
         a = post("event", calendar="calendar", changes={"title": "Tea", "time": when("2026-03-24", "2026-03-24")})[1]
         moved = post("event", calendar="calendar", name=a["name"], etag=a["etag"], to=c, changes={"title": "Cake"})
         self.assertEqual((moved[0], [(i["calendar"], i["title"]) for i in events("2026-03-24", "2026-03-25")]), (200, [(c, "Cake")]))
+        for etag in (moved[1]["etag"], None):   # Undo, and later from the list
+            back = post("restore", id=moved[1]["undo"], **({"etag": etag} if etag else {}))
+            self.assertEqual((back[0], [(i["calendar"], i["title"]) for i in events("2026-03-24", "2026-03-25")]), (200, [("calendar", "Tea")]))
+            moved = post("event", calendar="calendar", name=a["name"], etag=back[1]["etag"], to=c, changes={"title": "Cake"})
+            self.assertEqual([(i["calendar"], i["title"]) for i in events("2026-03-24", "2026-03-25")], [(c, "Cake")])
         done = post("calendar/delete", id=c)[1]
         self.assertEqual((events("2026-03-24", "2026-03-25"), [x["id"] for x in call("GET", "/api/people")[1]["calendars"]]), ([], ["calendar"]))
         self.assertEqual(post("restore", id=done["undo"])[0], 200)
@@ -460,7 +532,7 @@ END:VCARD
         ev = lambda *lines: "BEGIN:VEVENT\r\nDTSTAMP:20260101T000000Z\r\n" + "\r\n".join(lines) + "\r\nEND:VEVENT\r\n"
         file = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nMETHOD:PUBLISH\r\n" + ev("UID:s", "DTSTART;TZID=My Town:20260106T100000", "RRULE:FREQ=DAILY;COUNT=3", "SUMMARY:Series", "X-ODD:a;b") + zone
                 + ev("UID:s", "RECURRENCE-ID;TZID=My Town:20260107T100000", "DTSTART;TZID=My Town:20260107T120000", "SUMMARY:Moved") + ev("DTSTART;VALUE=DATE:20260110", "SUMMARY:No name") + ev("UID:bad", "SUMMARY:No start") + "END:VCALENDAR\r\n")
-        self.assertEqual(self.imported("calendar", file), (200, {"added": 2, "there": 0, "bad": 1}))
+        self.assertEqual(self.imported("calendar", file), (200, {"added": 2, "there": 0, "bad": 1, "names": ["No start"]}))
         self.assertEqual(self.imported("calendar", "\ufeff" + file)[1]["there"], 2)
         want = [("Series", "2026-01-06T08:00"), ("Moved", "2026-01-07T10:00"), ("Series", "2026-01-08T08:00"), ("No name", "2026-01-10")]
         got = lambda: [(e["title"], e["start"]) for e in events("2026-01-01", "2026-02-01")]
@@ -473,6 +545,33 @@ END:VCARD
         c = post("calendar", title="Back", colour="#4ade80")[1]["id"]
         self.assertEqual((self.imported(c, out)[1]["added"], got()), (2, want))
         self.assertEqual([self.imported(c, b)[0] for b in ("hello", "BEGIN:VCARD\r\nEND:VCARD\r\n", file[:200])], [422] * 3)
+
+    def test_zones_with_one_name_and_with_a_comma(self):
+        zone = lambda name, offset: f"BEGIN:VTIMEZONE\r\nTZID:{name}\r\nBEGIN:STANDARD\r\nDTSTART:16010101T000000\r\nTZOFFSETFROM:{offset}\r\nTZOFFSETTO:{offset}\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+        file = lambda uid, day, name, offset, param: vevent(uid, f"DTSTART;TZID={param}:202607{day}T120000", f"SUMMARY:{uid}").replace("BEGIN:VEVENT", zone(name, offset) + "BEGIN:VEVENT")
+        own = "Customized Time Zone"
+        comma = file("c3", 15, "(UTC-05:00) East\\, West", "-0500", '"(UTC-05:00) East, West"')
+        want = [("c1", "2026-07-13T18:00"), ("c2", "2026-07-14T12:00"), ("c3", "2026-07-15T18:00"), ("c4", "2026-07-16T08:00")]
+        got = lambda: [(e["title"], e["start"]) for e in events("2026-07-01", "2026-08-01")]
+        self.imported("calendar", file("c1", 13, own, "-0500", own))
+        self.imported("calendar", file("c2", 14, own, "+0100", own) + comma + file("c4", 16, own, "+0500", own))   # two in one file, too
+        self.assertEqual(got(), want)
+        e = {"calendar": "calendar", "name": next(i["name"] for i in events("2026-07-15", "2026-07-16"))}
+        self.assertEqual(edit(e, time=when("2026-07-15T12:00", "2026-07-15T13:00", "(UTC-05:00) East, West"))[0], 200)
+        self.assertEqual(got(), want)
+        out = call("GET", "/export?of=calendar", raw=True)[1]
+        post("calendar/delete", id="calendar")
+        c = post("calendar", title="Back", colour="#4ade80")[1]["id"]
+        self.assertEqual((self.imported(c, out)[1]["added"], got()), (4, want))
+
+    def test_one_odd_line_stops_only_its_own(self):
+        card = lambda name, *more: "\r\n".join(["BEGIN:VCARD", "VERSION:3.0", f"FN:{name}", f"N:{name};;;;", *more, "END:VCARD", ""])
+        for n, odd in enumerate(("line two raw", "X-A B:1", "iVBORw0KGgo=")):
+            self.assertEqual(self.imported("contacts", card(f"Ann{n}") + card(f"Bob{n}", "NOTE:line one", odd) + "stray\r\n" + card(f"Cat{n}")), (200, {"added": 2, "there": 0, "bad": 1, "names": [f"Bob{n}"]}))
+        ev = lambda uid, *more: "\r\n".join(["BEGIN:VEVENT", f"UID:{uid}", "DTSTAMP:20260101T000000Z", "DTSTART;VALUE=DATE:20260110", f"SUMMARY:{uid}", *more, "END:VEVENT", ""])
+        file = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-FOO BAR:1\r\n" + ev("a") + ev("b", "BEGIN:VALARM", "second line", "END:VALARM") + ev("c") + "END:VCALENDAR\r\n"
+        self.assertEqual(self.imported("calendar", file), (200, {"added": 2, "there": 0, "bad": 1, "names": ["b"]}))
+        self.assertEqual([e["title"] for e in events("2026-01-01", "2026-02-01")], ["a", "c"])
 
     def test_contact_files(self):
         photo = base64.b64encode(PNG).decode()
@@ -495,7 +594,7 @@ N:Poe;Zed;;;
 FN:Zed Poe
 END:VCARD
 """
-        self.assertEqual(self.imported("contacts", old), (200, {"added": 2, "there": 0, "bad": 0}))
+        self.assertEqual(self.imported("contacts", old), (200, {"added": 2, "there": 0, "bad": 0, "names": []}))
         self.assertEqual(self.imported("contacts", old)[1]["there"], 2)
         jorg = next(p for p in call("GET", "/api/people")[1]["people"] if p["phones"])
         p = call("GET", "/api/person?" + urlencode({"book": "contacts", "name": jorg["name"]}))[1]

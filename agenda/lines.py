@@ -31,7 +31,7 @@ class Line:
 class Part:
     """What is between BEGIN and END: lines, and further parts, in their order."""
     def __init__(self, name, inside=()):
-        self.name, self.inside = name.upper(), list(inside)
+        self.name, self.inside, self.odd = name.upper(), list(inside), False
 
     def lines(self, *names):
         return [i for i in self.inside if isinstance(i, Line) and (not names or i.name in names)]
@@ -62,13 +62,20 @@ class Part:
         return f"BEGIN:{self.name}\r\n" + "".join(str(i) if isinstance(i, Part) else fold(i.raw) for i in self.inside) + f"END:{self.name}\r\n"
 
 
-def read(text):
-    """Every whole part in a file."""
+def read(text, strict=True):
+    """Every whole part in a file. If not strict, a line that is none is left out, and the parts it was in are marked as odd."""
     found, open_ = [], []
     for raw in re.sub(r"\r?\n[ \t]", "", text.replace("\r\n", "\n").replace("\r", "\n")).split("\n"):
         if not raw.strip():
             continue
-        line = Line(raw)
+        try:
+            line = Line(raw)
+        except ValueError:
+            if strict:
+                raise
+            for part in open_:
+                part.odd = True
+            continue
         if line.name == "BEGIN":
             open_.append(Part(line.value.strip()))
         elif line.name == "END":
@@ -78,7 +85,7 @@ def read(text):
             (open_[-1].inside if open_ else found).append(done)
         elif open_:
             open_[-1].inside.append(line)
-        else:
+        elif strict:
             raise ValueError("a line outside BEGIN and END")
     if open_:
         raise ValueError("cut short")

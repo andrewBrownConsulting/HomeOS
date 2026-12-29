@@ -11,7 +11,7 @@ const get = async path => (await fetch(url + "api/" + path)).json()
   const visit = async (width, height, touch) => {
     const context = await browser.newContext({ viewport: { width, height }, hasTouch: !!touch, timezoneId: "Europe/London", locale: "en-GB" }), page = await context.newPage()
     await context.route("**/tabs.js", r => r.fulfill({ contentType: "text/javascript", body: "" }))   // on a shared site the front page has it
-    page.on("pageerror", e => said.push(String(e))); page.on("console", m => m.type() === "error" && !/409/.test(m.text()) && said.push(m.text()))
+    page.on("pageerror", e => said.push(String(e))); page.on("console", m => m.type() === "error" && !/409|400|ERR_FAILED/.test(m.text()) && said.push(m.text()))
     await page.clock.setFixedTime(new Date("2026-03-18T09:30:00Z")); await page.goto(url); await page.waitForSelector(".day.today"); return page
   }
   const shot = (page, name) => shots && page.screenshot({ path: `${shots}/${name}.png` })
@@ -77,6 +77,31 @@ const get = async path => (await fetch(url + "api/" + path)).json()
   for (const [name, go] of [["month", () => {}], ["event", () => small.locator("#panel .row").tap()], ["form", () => press(small, "Edit all")], ["contacts", async () => { await press(small, "Cancel"); await small.goto(url + "#contacts"); await small.waitForSelector("#people .row") }], ["contact", () => small.locator("#people .row").first().tap()], ["contact form", () => small.locator("#paper").getByRole("button", { name: "Edit" }).tap()]]) {
     await go(); await small.waitForTimeout(300); const wide = await small.evaluate(() => [document.documentElement.scrollWidth, document.querySelector("dialog[open]")?.scrollWidth ?? 0, document.querySelector("dialog[open]")?.clientWidth ?? 0]); ok(`nothing sticks out on a phone: ${name}`, wide[0] === 390 && wide[1] <= wide[2], true); await shot(small, "phone-" + name.replace(" ", "-"))
   }
+
+  // When things go wrong: the login over, the server away, an answer lost, a key pressed too soon
+  const p = await visit(1200, 820), typed = () => p.evaluate(() => [document.querySelector("dialog").open, document.querySelector("dialog input")?.value]), focus = () => p.evaluate(() => document.activeElement.dataset.key ?? document.activeElement.tagName)
+  await p.click("#new"); await p.keyboard.type("Late film"); await p.locator("dialog input[type=date]").first().fill("2026-03-26"); await p.locator("dialog input[type=date]").first().dispatchEvent("change")
+  await p.locator("dialog input[type=time]").first().fill("22:00"); await p.locator("dialog input[type=time]").first().dispatchEvent("change"); await p.locator("dialog input[type=date]").nth(1).fill("2026-03-27"); await p.locator("dialog input[type=time]").nth(1).fill("00:30")
+  await p.route("**/api/event", r => r.fulfill({ status: 302, headers: { Location: "https://login.example.com/" } }), { times: 1 })
+  await press(p, "Save"); await p.locator("dialog .error", { hasText: "login has run out" }).waitFor(); ok("a login that is over keeps the form", await typed(), [true, "Late film"])
+  await p.route("**/api/event", async r => { await r.fetch(); await r.abort() }, { times: 1 }); await press(p, "Save"); await p.locator("dialog .error", { hasText: "Can't reach" }).waitFor()
+  await press(p, "Save"); await saved(p, "Added."); ok("a lost answer adds nothing twice", (await events("2026-03-26", "2026-03-27")).length, 1)
+  ok("an evening until after midnight is one short event", await p.locator(".chip", { hasText: "Late film" }).evaluateAll(l => l.map(c => [c.className, c.textContent])), [["chip", "22:00Late film"]])
+  await p.click("#new"); await p.keyboard.type("Not yet"); await p.keyboard.press("Escape"); ok("Escape keeps what was typed", await typed(), [true, "Not yet"]); await p.keyboard.press("Escape"); ok("but not the second time", (await typed())[0], false)
+  await p.locator("#panel .row").focus(); const row = await focus(); await p.evaluate(() => refresh()); ok("the keyboard stays where it is", await focus(), row); await post("event", { calendar: "calendar", changes: { title: "Early", time: { allday: true, start: "2026-03-26", end: "2026-03-26" } } }); await p.evaluate(() => refresh()); ok("also when something new comes", [await focus(), await p.locator("#panel .row").count()], [row, 2])
+  await p.locator(".chip", { hasText: "Early" }).click(); await press(p, "Edit"); await p.getByLabel("Calendar", { exact: true }).selectOption({ label: "Work" }); await press(p, "Save"); await saved(p, "Saved."); await p.click("#undo"); await saved(p, "Undone."); const back = (await get("events?from=2026-03-26&to=2026-03-27&zone=UTC")).events.filter(e => e.title === "Early").map(e => e.calendar); ok("a move to another calendar can be undone", back, ["calendar"])
+  await p.goto(url + "#contacts"); await p.waitForSelector("#people .row"); for (const q of ["zoe ang", "+447700900123", "+44 7700", "0044 7700 900123"]) { await p.fill("#find", q); ok("found with " + q, await p.locator("#people b").allTextContents(), ["Zoë Ångström"]) } await p.fill("#find", "")
+  await p.locator("#people .row", { hasText: "Zoë" }).focus(); await p.keyboard.press("Enter"); await p.waitForSelector("#paper h1"); ok("the keyboard stays in the list", /^contacts/.test(await focus()), true); await p.evaluate(() => getSelection().selectAllChildren(document.querySelector("#paper dd"))); await p.evaluate(() => refresh()); ok("what is selected stays selected", await p.evaluate(() => String(getSelection())), "07700 900123")
+  await p.locator("#paper").getByRole("button", { name: "Edit" }).click(); await p.getByLabel("Job").fill("Skipper"); await p.goBack(); ok("Back keeps a form too", [(await typed())[0], /#contacts\/./.test(p.url())], [true, true])
+  const zoe = (await get("people")).people.find(x => x.title === "Zoë Ångström"), vcf = `${url}dav/me/contacts/${zoe.name}`, was = await (await fetch(vcf)).text()
+  await fetch(vcf, { method: "PUT", headers: { "If-Match": zoe.etag, "Content-Type": "text/vcard" }, body: was.replace("END:VCARD", "TEL;TYPE=WORK:01632 960111\r\nEND:VCARD") }); await p.locator("dialog").getByRole("button", { name: "Add", exact: true }).first().click(); await p.keyboard.type("01632 960222")
+  await press(p, "Save"); await p.locator("dialog .error", { hasText: "another device" }).waitFor(); await press(p, "Save"); await saved(p, "Saved."); ok("numbers added on both sides are both there", (await get("people")).people.find(x => x.name === zoe.name).phones, ["07700 900123", "020 7946 0999", "01632 960111", "01632 960222"])
+  await p.locator("#paper").getByRole("button", { name: "Edit" }).click(); await p.getByLabel("Day", { exact: true }).fill("31"); await p.getByLabel("Month", { exact: true }).selectOption("2"); await press(p, "Save"); await p.locator("dialog .error", { hasText: "no such day" }).waitFor(); await press(p, "Cancel")
+  await fetch(url + "api/import?to=contacts", { method: "POST", headers: { "X-HomeOS": "1" }, body: Array.from({ length: 600 }, (_, i) => `BEGIN:VCARD\r\nVERSION:3.0\r\nN:Made${i};Up;;;\r\nFN:Up Made${i}\r\nEND:VCARD\r\n`).join("") })
+  await p.evaluate(() => refresh()); ok("a long list starts with 500", await p.locator("#people .row").count(), 500); await p.getByRole("button", { name: "Show the other 102" }).click(); ok("and goes on", await p.locator("#people .row").count(), 602)
+  const q = await visit(1200, 820); await q.route("**/api/**", r => r.abort()); await q.reload(); await q.waitForSelector("#away:not([hidden])"); await q.click("#new"); ok("with the server away it says so", [await q.textContent("#name"), await q.textContent("#awaytext"), /haven't come/.test(await q.textContent("#notetext"))], ["March 2026", "Can't reach the server right now.", true])
+  await q.unroute("**/api/**"); await q.click("#again"); await q.waitForSelector(".day.today"); ok("and can try again", await q.locator("#away").isHidden(), true)
+
   ok("no errors on the page", said, [])
   await browser.close(); process.exit(bad)
 })().catch(e => { console.log("FAIL", e.message.slice(0, 1500)); process.exit(1) })

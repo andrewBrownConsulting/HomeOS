@@ -2,11 +2,16 @@
 import hashlib
 import re
 import secrets
+import threading
+from bisect import bisect
 from datetime import date, datetime, timedelta, timezone
+from itertools import islice, takewhile
 from zoneinfo import ZoneInfo, available_timezones
 
 import icalendar
 import recurring_ical_events
+from dateutil.rrule import rrulestr
+from icalendar.timezone import tzp
 from lines import Line, Part, fold, one, plain, quoted, read, safe
 
 UTC, DAY = timezone.utc, timedelta(days=1)
@@ -14,6 +19,14 @@ DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
 HEAD = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//HomeOS//Agenda//EN\r\n"
 TEXTS = {"title": "SUMMARY", "place": "LOCATION", "notes": "DESCRIPTION"}
 ZONES = available_timezones()
+READING = threading.RLock()
+
+
+def parsed(text):
+    """The file as icalendar reads it. That remembers a time zone by its name for all later files, but Outlook gives many the same name."""
+    with READING:
+        tzp.use_default()   # forgets them
+        return icalendar.Calendar.from_ical(text)
 
 
 def key(t):
@@ -59,7 +72,7 @@ def between(text, first, last, zone):
     """Every time it happens from the first day up to the last, in the clock of that zone."""
     if re.search(r"^RRULE.*FREQ=(SECOND|MINUTE)LY", text, re.M | re.I):
         raise ValueError("repeats too often to show")
-    cal = icalendar.Calendar.from_ical(text)
+    cal = parsed(text)
     series = {str(e["UID"]) for e in cal.walk("VEVENT") if any(k in e for k in ("RRULE", "RDATE"))}
     found = []
     for ev in recurring_ical_events.of(cal).between(first - DAY, last + DAY):
@@ -90,8 +103,9 @@ def rule_words(value, start):
         out["count"] = int(r.pop("COUNT"))
     if "UNTIL" in r:
         until = unkey(r.pop("UNTIL"))
-        if isinstance(until, datetime) and until.tzinfo and isinstance(start, datetime) and start.tzinfo:
-            until = until.astimezone(start.tzinfo)
+        if isinstance(until, datetime) and isinstance(start, datetime):
+            until = until.astimezone(start.tzinfo) if until.tzinfo and start.tzinfo else until
+            until -= DAY if until.time() < start.time() else 0 * DAY   # it ends before that day's one
         out["until"] = until.isoformat()[:10]
     if r.pop("WKST", "MO") != "MO" and out["step"] > 1:
         return "other"
@@ -137,6 +151,50 @@ def rule_write(r, start):
     return ";".join(out)
 
 
+# When the start of a series moves
+
+def dates(rules, start, last):
+    """The days a series falls on, up to a last one. Where it ends by itself doesn't count."""
+    found = {start}
+    for rule in rules:
+        rule = rrulestr(re.sub(r"(?i)(^|;)(COUNT|UNTIL)=[^;]*", "", rule).strip(";"), dtstart=datetime(start.year, start.month, start.day), ignoretz=True)
+        found.update(t.date() for t in islice(takewhile(lambda t: t.date() <= last, rule), 20000))
+    return sorted(found)
+
+
+def followed(old, start, new, first, last):
+    """Where the days of a series go when its start and maybe its rule change: a function from a day to its new one. Every Tuesday moved to a
+    Wednesday moves each by a day, but Monday, Wednesday and Friday from a week later on are still the same days."""
+    by = (first - start).days
+    if not old or not new or re.search("FREQ=(SECOND|MINUTE|HOUR)LY", ";".join(old + new), re.I):
+        return lambda day: day + by * DAY
+    last = max(last, start, first) + 5 * 366 * DAY
+    was, now = dates(old, start, last), dates(new, first, last)
+    near = lambda days, day: days[max(bisect(days, day) - 7, 0):bisect(days, day) + 7]
+    tries = {0, by} | {(n - o).days for n in now[:12] for o in near(was, n)} | {(n - o).days for o in was[:12] for n in near(now, o)}
+    there = set(was)
+
+    def fits(move):
+        """How many of the new days are an old one that moved by so many."""
+        days = [d - move * DAY for d in now if was[0] <= d - move * DAY <= was[-1]][:60]
+        return sum(d in there for d in days) / len(days) if days else 0
+    best = {m: fits(m) for m in tries}
+    best = [m for m in tries if best[m] > max(best.values()) - 0.1]   # the start itself can be on a day of its own
+    same = (len(was) < 2 or first < was[1]) and (len(now) < 2 or start < now[1])   # the first one is still the first one
+    move = by if same and by in best else min(best, key=lambda m: (abs(m), m))
+    after = set(now)
+
+    def to(day):
+        new_day = day + move * DAY
+        if same and day == start:
+            return first
+        if new_day not in after:   # such as the second Tuesday to the second Wednesday, which can also be six days earlier
+            close = [d for d in near(now, new_day) if abs((d - new_day).days) <= 7 and d - move * DAY not in there]
+            return min(close, key=lambda d: abs(d - new_day), default=new_day)
+        return new_day
+    return to
+
+
 # Reminders: minutes before the start, None, or "other" for anything the form has no words for
 def alarm_read(ev):
     alarms = ev.parts("VALARM")
@@ -164,7 +222,7 @@ class Event:
         self.events = self.cal.parts("VEVENT")
         if not self.events:
             raise ValueError("not an event")
-        self.times = icalendar.Calendar.from_ical(text).walk("VEVENT")
+        self.times = parsed(text).walk("VEVENT")
         self.main = next((n for n, e in enumerate(self.events) if not e.line("RECURRENCE-ID")), 0)
 
     def __str__(self):
@@ -215,9 +273,10 @@ class Event:
         """The zone to count with. Its rules go into the file, as other apps want them there."""
         if zone in ("", "UTC"):
             return UTC if zone else None
-        for z in icalendar.Calendar.from_ical(str(self.cal)).walk("VTIMEZONE"):
-            if str(z.get("TZID")) == zone:
-                return z.to_tz()
+        with READING:
+            for z in parsed(str(self.cal)).walk("VTIMEZONE"):
+                if str(z.get("TZID")) == zone:
+                    return z.to_tz()
         if zone not in ZONES:
             raise ValueError("Unknown time zone.")
         rules, = read(icalendar.Timezone.from_tzid(zone).to_ical().decode())
@@ -263,20 +322,22 @@ class Event:
             return self.touched(ev)
         main, was = self.events[self.main], self.read()
         start, end, _ = self.span()
-        if "time" in new:
-            fresh = self.times_from(new["time"])
-            if self.repeats():
-                self.move_series(start, fresh)
-            self.set_time(main, *fresh)
-        now = fresh[0] if "time" in new else start
+        fresh = self.times_from(new["time"]) if "time" in new else None
+        now = fresh[0] if fresh else start
         repeat = new.get("repeat", was["repeat"])
+        if repeat not in (None, "other") and "repeat" not in new and repeat.get("days") == [DAYS[start.weekday()]]:   # every Tuesday, moved to a Wednesday
+            repeat["days"] = [DAYS[now.weekday()]]
+        if fresh:
+            if self.repeats():
+                moved = self.move_series(start, fresh, [rule_write({**repeat, "until": None}, now)] if repeat not in (None, "other") else [i.value for i in main.lines("RRULE")])
+                if repeat not in (None, "other") and "repeat" not in new and repeat.get("until"):
+                    repeat["until"] = max(moved(date.fromisoformat(repeat["until"])), wall(now).date()).isoformat()
+            self.set_time(main, *fresh)
         if repeat is None:
             main.drop("RRULE", "RDATE", "EXDATE", "EXRULE")
             if "repeat" in new:
                 self.cal.inside = [i for i in self.cal.inside if i is main or i.name != "VEVENT"]
         elif repeat != "other" and ("repeat" in new or "time" in new):
-            if "repeat" not in new and repeat.get("days") == [DAYS[start.weekday()]]:   # every Tuesday, moved to a Wednesday
-                repeat["days"] = [DAYS[now.weekday()]]
             main.drop("RDATE")
             main.put(Line("RRULE:" + rule_write(repeat, now)))
         self.set_rest(main, new)
@@ -289,15 +350,29 @@ class Event:
                 self.touched(ev)
         self.touched(main)
 
-    def move_series(self, start, fresh):
-        """When a series moves, the ones taken out of it and the ones that differ move along, or they would no longer be found."""
+    def move_series(self, start, fresh, rules):
+        """When a series moves, the ones taken out of it, the ones that differ and its end go along, or they would no longer be found.
+        Returns where a day goes."""
         first, end, zone = fresh
-        by, long = wall(first) - wall(start), wall(end) - wall(first)
-        tz = first.tzinfo if isinstance(first, datetime) else None
+        main, long = self.events[self.main], wall(end) - wall(first)
+        tz, floor = first.tzinfo if isinstance(first, datetime) else None, datetime.min.time()
+        own = any("BYHOUR" in r.upper() for r in rules)   # then the times are in the rule
+        later = timedelta(0) if own else (wall(first) - datetime.combine(wall(first), floor)) - (wall(start) - datetime.combine(wall(start), floor))
+        here = lambda t: wall(t.astimezone(start.tzinfo) if isinstance(t, datetime) and t.tzinfo and isinstance(start, datetime) and start.tzinfo else t)
+        found = [here(d.dt) for t in self.times for name in ("EXDATE", "RDATE") for group in (t.get(name, []) if isinstance(t.get(name, []), list) else [t[name]]) for d in group.dts if not isinstance(d.dt, tuple)]
+        found += [here(t["RECURRENCE-ID"].dt) for t in self.times if "RECURRENCE-ID" in t]
+        to = followed([i.value for i in main.lines("RRULE")], wall(start).date(), rules, wall(first).date(), max(found, default=wall(start)).date())
 
         def moved(t):
-            t = wall(t.astimezone(start.tzinfo) if isinstance(t, datetime) and t.tzinfo and isinstance(start, datetime) and start.tzinfo else t) + by
+            t = here(t)
+            t = datetime.combine(to(t.date()), t.time()) + later
             return t.replace(tzinfo=tz) if isinstance(first, datetime) else t.date()
+        for line in main.lines("RRULE"):
+            if m := re.search(r"UNTIL=(\w+)", line.value, re.I):
+                until = unkey(m[1].upper())
+                if isinstance(start, datetime) and not isinstance(until, datetime):   # all of that day
+                    until = wall(until) + timedelta(seconds=86399)
+                main.inside[main.inside.index(line)] = line.with_(line.value[:m.start(1)] + key(moved(until)) + line.value[m.end(1):])
         for ev, t in zip(self.events, self.times):
             for name in ("EXDATE", "RDATE"):
                 found = t.get(name, [])
@@ -308,14 +383,18 @@ class Event:
                         ev.add(self.stamp(moved(d), zone, name))
             if "RECURRENCE-ID" in t:
                 was, at = t["RECURRENCE-ID"].dt, moved(t["RECURRENCE-ID"].dt)
+                if wall(at) < wall(first):   # the series now starts after it
+                    self.cal.inside.remove(ev)
+                    continue
                 if key(t["DTSTART"].dt) == key(was):
                     self.set_time(ev, at, at + long, zone)
                 ev.put(self.stamp(at, zone, "RECURRENCE-ID"))
+        return to
 
     def happens(self, at):
         when = unkey(at)
         day = when.date() if isinstance(when, datetime) else when
-        found = recurring_ical_events.of(icalendar.Calendar.from_ical(str(self.cal)), keep_recurrence_attributes=True).between(day - 2 * DAY, day + 3 * DAY)
+        found = recurring_ical_events.of(parsed(str(self.cal)), keep_recurrence_attributes=True).between(day - 2 * DAY, day + 3 * DAY)
         return any(key(e["RECURRENCE-ID"].dt if "RECURRENCE-ID" in e else e["DTSTART"].dt) == at for e in found)
 
     def own(self, at):
@@ -344,24 +423,43 @@ class Event:
         when = unkey(at)
         main.add(self.stamp(when.astimezone(start.tzinfo) if isinstance(when, datetime) and when.tzinfo and start.tzinfo else when, zone, "EXDATE"))
         self.touched(main)
-        return next(iter(recurring_ical_events.of(icalendar.Calendar.from_ical(str(self.cal))).after(datetime(1, 1, 2, tzinfo=UTC))), None) is not None
+        return next(iter(recurring_ical_events.of(parsed(str(self.cal))).after(datetime(1, 1, 2, tzinfo=UTC))), None) is not None
 
 
-def new(fields):
-    uid = secrets.token_hex(16)
+def new(fields, uid=None):
+    uid = uid or secrets.token_hex(16)
     ev = Event(f"{HEAD}BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20000101T000000Z\r\nDTSTART;VALUE=DATE:20000101\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
     ev.change({k: v for k, v in fields.items() if v not in (None, "")} | {"time": fields["time"]})
     ev.events[0].drop("SEQUENCE")
     return uid, str(ev)
 
 
+def take_zones(zones, cal):
+    """Adds the time zones of one more file. If another zone has that name already, it gets a new one, there too."""
+    names, rules = {}, lambda z: "".join(map(str, z.parts("STANDARD", "DAYLIGHT")))
+    for z in cal.parts("VTIMEZONE"):
+        line = z.line("TZID")
+        if not line:
+            continue
+        name = new_name = plain(line.value)
+        while new_name in zones and name not in ZONES and rules(zones[new_name]) != rules(z):
+            names[name] = new_name = f"{name} {int(new_name[len(name):] or 1) + 1}"
+        if new_name != name:
+            z.put(line.with_(safe(new_name)))
+        zones.setdefault(new_name, z)
+    for part in cal.inside if names else ():
+        for i in part.lines() if isinstance(part, Part) and part.name != "VTIMEZONE" else ():
+            if name := names.get("".join(i.param("TZID"))):
+                part.inside[part.inside.index(i)] = i.with_(i.value, re.sub(r';TZID=("[^"]*"|[^;:]*)', lambda m: ";TZID=" + quoted(name), i.params, flags=re.I))
+
+
 def split(text):
-    """A calendar file as one file for each event, task or note: (its UID, the file)."""
+    """A calendar file as one file for each event, task or note: (its UID, the file, if all of it could be read)."""
     found, zones, order = {}, {}, []
-    for cal in read(text):
+    for cal in read(text, strict=False):
         if cal.name != "VCALENDAR":
             continue
-        zones.update({z.line("TZID").value: z for z in cal.parts("VTIMEZONE") if z.line("TZID")})
+        take_zones(zones, cal)
         for part in cal.parts("VEVENT", "VTODO", "VJOURNAL"):
             uid = part.line("UID")
             if not uid or not uid.value.strip():
@@ -374,7 +472,7 @@ def split(text):
             found.setdefault(at, []).append(part)
     for at in order:
         used = {z for p in found[at] for i in p.lines() for z in i.param("TZID")}
-        yield at[1], HEAD + "".join(str(zones[z]) for z in sorted(used & set(zones))) + "".join(map(str, found[at])) + "END:VCALENDAR\r\n"
+        yield at[1], HEAD + "".join(str(zones[z]) for z in sorted(used & set(zones))) + "".join(map(str, found[at])) + "END:VCALENDAR\r\n", not any(p.odd for p in found[at])
 
 
 def join(texts, title):
@@ -382,6 +480,6 @@ def join(texts, title):
     zones, rest = {}, []
     for text in texts:
         cal = one(text, "VCALENDAR")
-        zones.update({z.line("TZID").value: str(z) for z in cal.parts("VTIMEZONE") if z.line("TZID")})
+        take_zones(zones, cal)
         rest += [str(p) for p in cal.inside if isinstance(p, Part) and p.name != "VTIMEZONE"]
-    return HEAD + fold("X-WR-CALNAME:" + safe(title)) + "".join(zones.values()) + "".join(rest) + "END:VCALENDAR\r\n"
+    return HEAD + fold("X-WR-CALNAME:" + safe(title)) + "".join(map(str, zones.values())) + "".join(rest) + "END:VCALENDAR\r\n"

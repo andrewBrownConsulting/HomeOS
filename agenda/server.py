@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 import events
 import people
 import radicale.item
-from lines import one
+from lines import one, plain
 from radicale import config
 from radicale.app import Application
 from radicale.pathutils import sanitize_path
@@ -173,8 +173,8 @@ def history(seen):
 BIN = {}
 
 
-def bin_add(name, file, deleted, by):
-    """Keeps what is there now. Returns its ID, or None if there is nothing."""
+def bin_add(name, file, deleted, by, moved=None):
+    """Keeps what is there now. Returns its ID, or None if there is nothing. If it only moved, that says to which calendar."""
     if file:
         text, _ = text_of(name, file)
         if text is None:
@@ -185,7 +185,7 @@ def bin_add(name, file, deleted, by):
             if not col:
                 return None
             entry = {"props": dict(col.get_meta()), "files": {i.href: i.serialize() for i in col.get_all()}, "title": col.get_meta("D:displayname") or name}
-    entry |= {"name": name, "file": file, "deleted": deleted, "by": by, "at": time.time()}
+    entry |= {"name": name, "file": file, "deleted": deleted, "by": by, "at": time.time(), "moved": moved}
     id_ = f"{int(entry['at'] * 1000)}-{secrets.token_hex(4)}"
     with open(f"{DATA}/bin/{id_}.part", "x", encoding="utf-8") as f:
         json.dump(entry, f, ensure_ascii=False)
@@ -197,7 +197,7 @@ def bin_add(name, file, deleted, by):
 
 
 def outline(entry):
-    return {k: entry[k] for k in ("title", "name", "file", "deleted", "by", "at")} | {"kind": "all" if not entry["file"] else "card" if entry["text"].lstrip().upper().startswith("BEGIN:VCARD") else "event",
+    return {k: entry[k] for k in ("title", "name", "file", "deleted", "by", "at")} | {"moved": entry.get("moved"), "kind": "all" if not entry["file"] else "card" if entry["text"].lstrip().upper().startswith("BEGIN:VCARD") else "event",
                                                                                        "count": len(entry.get("files", ()))}
 
 
@@ -240,10 +240,11 @@ def title(text):
     try:
         return people.brief(text)["title"] if text.lstrip().upper().startswith("BEGIN:VCARD") else events.Event(text).read()["title"]
     except (ValueError, TypeError, KeyError, AttributeError):
-        return ""
+        found = re.search(r"^(?:SUMMARY|FN)(?:;[^:\r\n]*)?:([^\r\n]*)", text, re.M | re.I)
+        return plain(found[1]) if found else ""
 
 
-def change(method, path, body=b"", by="web", **headers):
+def change(method, path, body=b"", by="web", moved=None, **headers):
     """The only way anything changes. What was there goes into the bin first, and comes out again if the change was refused."""
     parts = path.strip("/").split("/")
     if len(parts) not in (2, 3) or parts[0] != "me" or method == "PUT" and len(parts) == 2:
@@ -252,7 +253,7 @@ def change(method, path, body=b"", by="web", **headers):
     if method == "DELETE" and file and "If_Match" not in headers:   # who deletes must say what it saw last
         return 412, {}, b"", None
     with GATE:
-        old = bin_add(name, file, method == "DELETE", by) if method in ("PUT", "DELETE") else None
+        old = bin_add(name, file, method == "DELETE", by, moved) if method in ("PUT", "DELETE") else None
         status, head, out = ask(method, path, body, **headers)
         same = status < 300 and method == "PUT" and head.get("ETag") == ALL.get(name, {}).get("items", {}).get(file, {}).get("etag")
         if old and (status >= 300 or same):
@@ -281,6 +282,7 @@ def must(answer, name=None, file=None):
 
 
 KIND = {"calendar": ("text/calendar; charset=utf-8", ".ics"), "book": ("text/vcard; charset=utf-8", ".vcf")}
+KIND_OF = {end: kind for kind, (_, end) in KIND.items()}
 
 
 def put(name, file, text, etag=None, by="web"):
@@ -352,8 +354,7 @@ def save_event(q):
     if to and to != name:
         known(to, "calendar")
     if not file:
-        uid, text = events.new(new)
-        return put(name, uid + ".ics", text)
+        return put_new(name, *events.new(new, new_id(q)), ".ics")
     text, etag = got(name, file, "calendar")
     if etag != q["etag"]:
         raise Refused(409, "This also changed on another device. Save again to add your changes to the newer version, or cancel to leave it.", {"etag": etag})
@@ -362,9 +363,22 @@ def save_event(q):
     if not to or to == name:
         return put(name, file, str(ev), etag)
     with GATE:   # into the new calendar first, so that nothing can get lost on the way
+        if text_of(name, file)[1] != etag:
+            raise Refused(409, "This changed on another device just now. Save again.", {"etag": text_of(name, file)[1]})
         done = put(to, file, str(ev) if new else text)
-        must(change("DELETE", f"/me/{name}/{file}", If_Match=etag), name, file)
-    return done
+        return {**done, "undo": must(change("DELETE", f"/me/{name}/{file}", moved=to, If_Match=etag), name, file)["undo"]}
+
+
+def new_id(q):
+    """The name the page's form chose for something new, so that saving it again after a lost answer doesn't add it twice."""
+    if q.get("id") and not re.fullmatch("[0-9a-f]{32}", q["id"]):
+        raise ValueError("bad id")
+    return q.get("id")
+
+
+def put_new(name, uid, text, end):
+    with GATE:
+        return put(name, uid + end, text, text_of(known(name, KIND_OF[end]), uid + end)[1])
 
 
 def delete(q, kind):
@@ -381,8 +395,7 @@ def delete(q, kind):
 
 def save_person(q):
     if not q.get("name"):
-        uid, text = people.new(q["changes"])
-        return put(known(q["book"], "book"), uid + ".vcf", text)
+        return put_new(q["book"], *people.new(q["changes"], new_id(q)), ".vcf")
     text, etag = got(q["book"], q["name"], "book")
     if etag != q["etag"]:
         raise Refused(409, "This also changed on another device. Save again to add your changes to the newer version, or cancel to leave it.", {"etag": etag})
@@ -422,10 +435,13 @@ def restore(q):
         if file:
             if name not in ALL:
                 raise Refused(409, "Its calendar was deleted too. Bring that back first.")
-            etag = text_of(name, file)[1]
-            if "etag" in q and q["etag"] != etag:
+            etag, moved = text_of(name, file)[1], old.get("moved")
+            there = text_of(moved, file)[1] if moved and etag is None else None   # where it is now
+            if "etag" in q and q["etag"] != (there or etag):
                 raise Refused(409, "It changed on another device since. Nothing was undone.")
             done = put(name, file, old["text"], etag)
+            if there:
+                must(change("DELETE", f"/me/{moved}/{file}", moved=name, If_Match=there), moved, file)
         else:
             if name in ALL:
                 raise Refused(409, "It is already there.")
@@ -453,16 +469,18 @@ def import_(to, data):
         found = list((events if kind == "calendar" else people).split(text))
     except ValueError as e:
         raise Refused(422, f"That file is damaged: {e}.") from None
-    counts = {"added": 0, "there": 0, "bad": 0}
+    counts = {"added": 0, "there": 0, "bad": 0, "names": []}
     with GATE:
         try:
             with opened(to, "w") as col:   # straight into the store, as asking for each would look through all the others every time
                 there = {i.uid for i in col.get_all()}
-                for uid, text in found:
+                for uid, text, whole in found:
                     if uid in there:
                         counts["there"] += 1
                         continue
                     try:
+                        if not whole:
+                            raise ValueError("a line that is none")
                         parts = radicale.item.read_components(text)
                         radicale.item.check_and_sanitize_items(parts, max_vevent_rrule_occurrence=10000, tag=col.tag)
                         item = radicale.item.Item(collection_path=col.path, vobject_item=parts[0])
@@ -472,6 +490,7 @@ def import_(to, data):
                     except Exception as e:   # whatever is wrong with it, the others go on
                         print("can't import one:", repr(e), flush=True)
                         counts["bad"] += 1
+                        counts["names"] += [title(text) or "one without a name"] if len(counts["names"]) < 20 else []
                         continue
                     col.upload(secrets.token_hex(16) + KIND[kind][1], item)
                     there.add(uid)

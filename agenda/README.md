@@ -6,8 +6,10 @@ CardDAV, with our own page in front.
 - Start here: `docker compose up -d`, then http://localhost:3700
 - Test: `./test.sh` (needs Docker, and node with Playwright to check the page too)
 - Whatever is changed or deleted, here or on a phone, can be brought back for 30 days: Calendars, then "Deleted and older"
-- Nothing is overwritten unseen. If the phone changed an event while it was open here, the page says so, and saving again keeps both changes
-- An import adds what isn't there yet, by its UID, and leaves the rest as it is
+- Nothing is overwritten unseen. If the phone changed an event or a contact while it was open here, the page says so, and saving again keeps
+  both changes. A phone number changed on both sides is then there twice
+- An import adds what isn't there yet, by its UID, and leaves the rest as it is. What it can't read it leaves out, and says which
+- When a repeating event gets another start, dates that were deleted or changed by themselves stay so, on the same days if those are still in it
 - `homeos.json` describes the app to the shared server; it needs `PUBLIC_HOST` there, and the login in front
 
 ## A phone
