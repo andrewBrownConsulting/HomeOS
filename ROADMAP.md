@@ -17,7 +17,14 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 - [x] **Shared server** (`server/`): one tunnel, login check, backup and setup script for every app, taken from `photos/server/`. Branch `homeos-shared-server-fixes`
 - [x] **Music** (in its own private repo): the Home Music app, starting empty and filled by uploading songs and folders on the page. Its downloaders stay off. Live, branch `homeos-site` there
 - [x] **Videos** (`watch/`): your YouTube channels, a bio and a taste test become a list of videos picked for you. Live, branch `homeos-live`
-- [ ] **Podcast chapters** in `shelf/`. Being built, branch `shelf-chapters`
+- [x] **Podcasts page**: listening now, then new episodes, with your shows on their own page, and chapters. Live
+- [x] **Videos, more**: full screen, sponsored parts skipped, your own pace with the transcript, and search. Live
+- [x] **Front page**: what's new across videos and podcasts, and how full the Storage Box is. Live
+- [x] **Music's look**: the same as the other apps, laid out as before. Live
+- [ ] **Claude in Videos**: better picks, and what each video is, from its transcript. Live but asleep: waits for Andy's key
+- [ ] **Paper** (`paper/`): a daily newspaper from five papers' feeds, about what matters to you. Being built, branch `paper`
+- [ ] **Mail** (`mail/`): read, search and answer email here. Being built, branch `mail`; then needs an app password from Andy
+- [ ] **WhatsApp**: read and answer chats here, linked as a device. Waits for Andy's choice
 - [x] **Books and podcasts** (`shelf/`): our own page in front, with Audiobookshelf as the hidden engine. Branch `homeos-shelf-fixes`
   - Books: upload an EPUB, read it on the page, and carry on where you stopped on any device
   - Podcasts: search, follow, and the latest episodes download to the server by themselves; old ones are cleared to save space
