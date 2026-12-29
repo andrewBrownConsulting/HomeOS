@@ -447,6 +447,23 @@ def state(count):
             "gone": [{"id": m["video"], "title": m["title"], "liked": m["liked"], "watched": m["watched"]} for m in gone], "unmatched": unmatched, "taste": cards, "lesson": lesson(cards, followed), "loading": loading, "away": {"since": good} if MISSED > 2 else None}
 
 
+def new():
+    """For the front page: the latest from the channels he follows, or else what suits him, without what he has seen or refused."""
+    done = {m["video"] for m in db("SELECT video FROM marks WHERE watched OR liked < 0")}
+    found = db("SELECT v.*, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE c.followed AND NOT v.short ORDER BY v.at DESC LIMIT 200")
+    if not found:
+        found = sorted(rank(candidates(), setting("me", NOBODY), db("SELECT * FROM marks"), set(), time.time(), 20), key=lambda v: -v["at"])
+    return [{"title": v["title"], "from": v["name"], "at": v["at"], "picture": "picture/video/" + v["id"], "open": "#play/" + v["id"]} for v in found if v["id"] not in done][:40]
+
+
+def one(video):
+    found = db("SELECT v.id, v.title, v.channel, v.at, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE v.id = ?", video)
+    if not found:
+        raise Refused(404, "That video isn't here any more")
+    marks = db("SELECT liked, watched FROM marks WHERE video = ?", video) or [{"liked": 0, "watched": 0}]
+    return {**found[0], **marks[0]}
+
+
 def follow(what):
     known = db("SELECT id FROM channels WHERE id = ? AND good", what)   # a starter, one just removed, or a button on this page
     if not known and db("SELECT count(*) AS n FROM channels WHERE followed")[0]["n"] >= FOLLOWS:
@@ -703,6 +720,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True})
         if url.path == "/api/state":
             return self.reply(200, state(max(1, min(int(parse_qs(url.query).get("count", ["48"])[0]), 500))))
+        if url.path == "/api/new":
+            return self.reply(200, new())
+        if m := re.fullmatch(r"/api/video/([A-Za-z0-9_-]{11})", url.path):
+            return self.reply(200, one(m[1]))
         if m := re.fullmatch(r"/api/sponsored/([A-Za-z0-9_-]{11})", url.path):
             return self.reply(200, sponsored(m[1], time.time() // HOUR))
         if m := re.fullmatch(r"/api/transcript/([A-Za-z0-9_-]{11})", url.path):

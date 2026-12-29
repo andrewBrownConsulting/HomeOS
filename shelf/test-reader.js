@@ -133,6 +133,13 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   await small.click("#stop"); await small.waitForTimeout(500);
   ok("closing a page left open doesn't put back its old place", await small.evaluate(async () => { const e = (await (await fetch("api/shelf")).json()).shows.find(s => s.title === "The Test Garden").episodes[2]; return [e.done, e.at > 58]; }), [true, true]);
 
+  // From the front page
+  const list = await wide.evaluate(async () => (await fetch("api/new")).json());
+  ok("the front page is told of episodes not started, newest first", [list.length > 0, list.every((e, i) => !i || e.at <= list[i - 1].at), await wide.evaluate(async list => { await load(); const fresh = shelf.shows.flatMap(s => s.episodes.filter(e => !e.at && !e.done && e.when).map(e => `#podcasts/play/${s.id}/${e.id}`)); return list.every(e => fresh.includes(e.open)); }, list)], [true, true, true]);
+  const direct = await wide.context().newPage(); await direct.goto(url + "/" + list[0].open); await direct.waitForFunction(() => playing && playing.ready);
+  ok("and can open one of them, once", await direct.evaluate(() => [document.getElementById("title").textContent, location.hash, document.getElementById("player").checkVisibility()]), [list[0].title, "#podcasts", true]);
+  await direct.evaluate(() => stop()); await direct.close();
+
   // Chapters. Each episode is played by the button beside its title.
   const pick = async (page, n) => { await page.click(`.episode:has(b:text-is("Episode ${n}")) button[aria-label="Play Episode ${n}"]:visible`); await page.waitForFunction(() => playing.ready && playing.chapters && playing.checked); };
   const now = page => page.evaluate(() => [Math.round(audio.currentTime), document.getElementById("chapter").textContent.slice(0, 18), chapter]);

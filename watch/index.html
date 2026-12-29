@@ -406,11 +406,18 @@ async function turn() {   // which part to show is in the address, so the back b
   await load().catch(e => { if (now) return say(e.message); $("away").textContent = e.message; $("away").hidden = false })
 }
 addEventListener("hashchange", turn)
+async function arrive() {   // from the front page, straight to one video. The address is changed back, so a reload doesn't open it again
+  const id = location.hash.match(/^#play\/([\w-]{11})$/)?.[1]
+  if (!id) return turn()
+  history.replaceState(null, "", location.pathname)
+  await turn()
+  if (now) attempt(async () => play(await api("video/" + id)))
+}
 document.querySelector("header a").onclick = e => { e.preventDefault(); if (location.hash.length > 1) location.hash = ""; else turn() }
 setInterval(() => { if (!document.hidden && !$("box").open && (!now || part === "foryou" && !now.best.length)) load(!now).then(() => part === "foryou" && now.best.length && draw()).catch(() => {}) }, 5000)
 const renew = () => { if (!document.hidden && !$("box").open) load(false).then(() => part === "me" && !$("gone").contains(document.activeElement) && drawMe()).catch(() => {}) }
 setInterval(renew, 300000); addEventListener("visibilitychange", renew)   // also on coming back to it, as another device may have changed something
-turn()
+arrive()
 </script>
 </body>
 </html>

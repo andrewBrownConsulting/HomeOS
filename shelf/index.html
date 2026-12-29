@@ -452,7 +452,13 @@ addEventListener("dragenter", e => { if (!files(e)) return; e.preventDefault(); 
 addEventListener("dragover", e => { if (files(e)) e.preventDefault(); });
 addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("drop").hidden = true; } });
 addEventListener("drop", e => { if (!files(e)) return; e.preventDefault(); depth = 0; $("drop").hidden = true; upload(e.dataTransfer.files); });
-draw(); flush().then(load);   // places kept from last time go first
+const sent = location.hash.match(/^#podcasts\/play\/([\w-]+)\/([\w-]+)$/);   // from the front page, straight to one episode. The address is changed back, so a reload doesn't start it again
+if (sent) go("podcasts");
+draw();
+flush().then(load).then(() => {   // places kept from last time go first
+  const show = sent && shelf?.shows.find(s => s.id === sent[1]);
+  if (show) listen(show, sent[2]);
+});
 </script>
 </body>
 </html>

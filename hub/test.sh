@@ -20,5 +20,8 @@ ok "backed up, and not yet" "$(get '[bool(a["backup"]) for a in s["apps"]]')" "[
 ok "memory and disk make sense" "$(get 'all(0 < s[k]["used"] < s[k]["total"] for k in ("memory", "disk"))')" True
 ok "another address is refused" "$(H='Host: evil.example'; code $U/; code $U/api/hub; code $U/tabs.js)" 403403403
 ok "nothing else is served, and nothing can be sent" "$(code $U/server.py) $(code --path-as-is $U/../status/apps.json) $(code -X POST $U/api/hub)" "404 404 501"
+ok "no Storage Box, nothing said about it" "$(get 's["box"]')" None
+echo '{"used": 5, "total": 10}' > "$T/box.json"; ok "how full the Storage Box is" "$(get 's["box"]')" "{'used': 5, 'total': 10, 'old': False}"
+touch -t 202601010000 "$T/box.json"; ok "an old note says so" "$(get 's["box"]["old"]')" True
 echo broken > "$T/apps.json"; ok "unreadable notes are an error, not an empty page" "$(code $U/api/hub)" 503
 [ $bad = 0 ] && echo "ALL PASSED"; exit $bad

@@ -221,6 +221,18 @@ class Running(unittest.TestCase):
         post("/api/pace", on=True, words=9999)
         self.assertEqual(state()["pace"], {"on": True, "words": 500})
 
+    def test_new(self):
+        self.assertEqual(call("GET", "/api/video/zzzzzzzzzzz")[0], 404)
+        follow(chan("a"))
+        got = call("GET", "/api/new")[1]
+        self.assertEqual(got, sorted(got, key=lambda v: -v["at"]))
+        self.assertTrue(got and all(set(v) == {"title", "from", "at", "picture", "open"} for v in got))
+        id_ = got[0]["open"][6:]
+        self.assertEqual([call("GET", "/api/video/" + id_)[1][k] for k in ("id", "title", "name", "watched")], [id_, got[0]["title"], got[0]["from"], 0])
+        post("/api/mark", video=id_, watched=1)
+        self.assertNotIn(id_, [v["open"][6:] for v in call("GET", "/api/new")[1]])
+        self.assertEqual(call("GET", "/api/video/" + id_)[1]["watched"], 1)
+
     def test_search(self):
         at, id_, ch = "/www.youtube.com/youtubei/v1/search", "abcdefghij1", chan("someone")
         one = lambda i, **more: {"videoRenderer": {"videoId": i, "title": {"runs": [{"text": "<b>How</b> it"}, {"text": " works"}]}, "ownerText": {"runs": [{"text": "Some One", "navigationEndpoint": {"browseEndpoint": {"browseId": ch}}}]},

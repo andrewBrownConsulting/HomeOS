@@ -101,6 +101,8 @@ ok "the tunnel can only be read by the tunnel" "$(on "stat -c '%u %a' /root/home
 ok "memory limit set for the whole app" "$(on 'systemctl show -P MemoryMax homeos-alpha.slice; cat /proc/$(docker inspect -f "{{.State.Pid}}" homeos-alpha-web-1)/cgroup | grep -c homeos-alpha.slice' | xargs)" "209715200 1"
 ok "and it can't fill the swap" "$(on 'systemctl show -P MemorySwapMax homeos-alpha.slice')" 536870912
 ok "an app can't look into the tunnel" "$(web alpha tunnel x 20241)" "no way there"
+for _ in $(seq 20); do on 'test -s /var/lib/homeos/status/box.json' && break; sleep 1; done
+ok "how full the box is gets noted, where the front page may read it" "$(on 'python3 -c "import json;b=json.load(open(\"/var/lib/homeos/status/box.json\"));print(0 < b[\"used\"] < b[\"total\"])"; stat -c %a /var/lib/homeos/status/box.json' | xargs)" "True 644"
 ok "backups are planned for tonight" "$(on 'systemctl is-active homeos-backup.timer')" active
 sed 's/^\(.*\)if self.headers.get("Host").*else 403)/\1)/' test/beta/app.py > "$T/server/test/beta/app.py"
 sed 's/"beta-state:\/state"/"beta-state:\/state", ".\/homeos.json:\/changed:ro"/' test/beta/compose.yaml > "$T/server/test/beta/compose.yaml"

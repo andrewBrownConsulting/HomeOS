@@ -219,6 +219,13 @@ def shelf():
             "waiting": len(S["waiting"]) + bool(S.get("trying")), "failed": S["failed"], "drive": drive()}
 
 
+def new():
+    """For the front page: episodes not started yet, newest first."""
+    found = [{"title": e["title"], "from": s["title"], "at": e["when"] / 1000, "picture": "cover/" + s["id"] if s["cover"] else None, "open": f"#podcasts/play/{s['id']}/{e['id']}"}
+             for s in shelf()["shows"] for e in s["episodes"] if e["when"] and not e["at"] and not e["done"]]
+    return sorted(found, key=lambda e: -e["at"])[:40]
+
+
 def public(ip):
     a = ipaddress.ip_address(ip.split("%")[0])
     return a.is_global and not a.is_multicast
@@ -870,6 +877,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, READER, "text/html; charset=utf-8", rules=READER_RULES)
         elif url.path == "/api/shelf":
             self.handled(lambda: self.reply(200, shelf()))
+        elif url.path == "/api/new":
+            self.handled(lambda: self.reply(200, new()))
         elif part := re.fullmatch(rf"/api/chapters/({UUID})/({UUID})", url.path):
             self.handled(lambda: self.chapters(part[1], part[2]))
         elif url.path == "/api/search":
