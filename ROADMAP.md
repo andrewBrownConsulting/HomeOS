@@ -23,8 +23,8 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 - [x] **Keyboard shortcuts** in every app, with `?` for the list. Live. Mail, Calendar and Contacts get theirs before they go live
 - [x] **Settings**: a Claude key saved on the site, checked, and never shown again. Live
 - [x] **Music's look**: the same as the other apps, laid out as before. Live
-- [ ] **Claude in Videos**: better picks, and what each video is, from its transcript. Live but asleep: waits for Andy's key, in Settings
-- [x] **Paper** (`paper/`): a daily newspaper from five papers' feeds. The free edition is live; Claude writes it once Andy's key is in Settings
+- [x] **Claude in Videos**: better picks, and what each video is, from its transcript. Live, with a real key since 29 December 2026
+- [x] **Paper** (`paper/`): a daily newspaper from five papers' feeds. Written by Claude and laid out like a printed one, with a free edition when Claude can't. Live
 - [ ] **Mail** (`mail/`): read, search and answer email here. Built, branch `mail`; on hold until Andy wants to try it, then needs his app password
 - [ ] **WhatsApp**: read and answer chats here, linked as a device. Waits for Andy's choice
 - [x] **Books and podcasts** (`shelf/`): our own page in front, with Audiobookshelf as the hidden engine. Branch `homeos-shelf-fixes`
