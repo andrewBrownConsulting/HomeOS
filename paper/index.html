@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0f14">
+<title>Paper</title>
+<style>
+  :root { --ink: #f1eee6; --soft: #b5b2ab; --line: #3a3944; --link: #93c5fd; --serif: Charter, "Iowan Old Style", "Palatino Linotype", Palatino, "Source Serif 4", "Noto Serif", Georgia, "DejaVu Serif", serif; --sans: system-ui, -apple-system, Roboto, sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0f0f14; color: var(--ink); font: 18px/1.5 var(--serif); }
+  body > header, main, body > footer { max-width: 1200px; margin: 0 auto; padding: 0 max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left)); }
+  .mast { padding: 26px 0 16px; text-align: center; }
+  .mast h1 { margin: 0; font-size: clamp(42px, 9vw, 92px); line-height: 1; font-weight: 700; letter-spacing: -.02em; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 24px; border: solid var(--line); border-width: 1px 0; border-top: 3px double var(--ink); font: 15px/1.4 var(--sans); }
+  .bar p { margin: 0; padding: 10px 0; color: var(--soft); } .bar b { color: var(--ink); font-weight: 600; }
+  .bar nav { display: flex; gap: 22px; } .bar nav a { display: flex; align-items: center; min-height: 44px; color: var(--soft); text-decoration: none; font-weight: 600; } .bar nav a:hover { color: #fff; } .bar nav a[aria-current] { color: #fff; box-shadow: inset 0 -2px var(--ink); }
+  a { color: inherit; } h2, h3 { margin: 0; line-height: 1.16; overflow-wrap: anywhere; text-wrap: balance; font-weight: 700; } :focus-visible { outline: 3px solid var(--link); outline-offset: 3px; } h2:focus { outline: none; }
+  button, .button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; font: 600 16px/1.2 var(--sans); cursor: pointer; text-decoration: none; } button:disabled { opacity: .5; cursor: default; } .main { background: #3b82f6; color: #0b0b10; }
+  .tell { margin: 18px 0 0; padding: 12px 16px; border-left: 3px solid var(--link); background: #1a1a23; font: 15px/1.5 var(--sans); } .tell a { color: var(--link); } .tell ul { margin: 6px 0; padding-left: 20px; } .bad { border-color: #f87171; }
+
+  /* The lead beside "In brief", then a row of stories for each section, with hairlines between them */
+  .front { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 0 48px; padding: 26px 0 34px; } .front.alone { grid-template-columns: minmax(0, 1fr); }
+  .lead h2 { font-size: clamp(32px, 4.6vw, 54px); letter-spacing: -.015em; line-height: 1.06; margin-bottom: 18px; }
+  .lead .text { font-size: 20px; } .lead .text::first-letter { float: left; font-size: 3.35em; line-height: .8; padding: 5px 10px 0 0; font-weight: 700; }
+  .lead.wide { display: grid; grid-template-columns: 3fr 2fr; gap: 0 28px; align-content: start; } .lead.wide > h2, .lead.wide > .kind { grid-column: 1 / -1; }
+  .story figure { margin: 0 0 12px; } .story img { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; background: #1c1c26; } .lead img { aspect-ratio: 16 / 10; }
+  figcaption { padding-top: 5px; color: var(--soft); font: 12px/1.35 var(--sans); overflow-wrap: anywhere; }
+  .text { margin: 0; overflow-wrap: anywhere; } .story h3 { font-size: 25px; margin-bottom: 8px; }
+  .kind { margin: 0 0 6px; font: 600 14px/1.3 var(--sans); color: #fcd34d; }
+  .from { display: flex; flex-wrap: wrap; gap: 0 16px; margin: 6px 0 0; padding: 0; list-style: none; font: 14px/1.4 var(--sans); } .from a, .briefs a { display: inline-flex; align-items: center; min-height: 32px; color: var(--link); text-decoration: none; } .from a:hover, .briefs a:hover { text-decoration: underline; } .out::after { content: "↗"; margin-left: 3px; font-size: .85em; }
+  .briefs { border-left: 1px solid var(--line); padding-left: 24px; margin-left: -24px; } .briefs h2 { font-size: 22px; padding-bottom: 8px; border-bottom: 1px solid var(--line); } .briefs ul:not(.from) { margin: 0; padding: 0; list-style: none; } .briefs > ul > li { padding: 12px 0 8px; border-bottom: 1px solid var(--line); font-size: 17px; line-height: 1.4; } .briefs > ul > li:last-child { border: 0; } .briefs .from { margin-top: 2px; }
+  .section { border-top: 1px solid var(--ink); padding: 10px 0 34px; } .section > h2 { font-size: 22px; margin-bottom: 18px; }
+  .row { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 0 48px; } .row + .row { margin-top: 26px; padding-top: 26px; border-top: 1px solid var(--line); }
+  .row .story { position: relative; } .row .story + .story::before { content: ""; position: absolute; left: -24px; top: 0; bottom: 0; border-left: 1px solid var(--line); }
+  .row.one .story.pic { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto auto auto 1fr; gap: 0 48px; } .row.one .pic figure { grid-column: 1; grid-row: 1 / 5; margin: 0; } .row.one .pic > :not(figure) { grid-column: 2; } .row.one h3 { font-size: 32px; } .row.one .story:not(.pic) { max-width: 760px; }
+  .row.two h3 { font-size: 28px; }
+  .band { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 0 48px; }
+  .row.two .story:not(.pic) h3 { font-size: 30px; } .front .story:not(.pic) .text { max-width: 760px; }
+
+  .end { border-top: 3px double var(--ink); padding: 18px 0 90px; color: var(--soft); font: 15px/1.5 var(--sans); } .end p { max-width: 70ch; margin: 0 0 14px; }
+  .line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .narrow { max-width: 680px; margin: 0 auto; padding: 28px 0 90px; font-family: var(--sans); font-size: 16px; } .narrow h2 { font: 700 30px/1.2 var(--serif); margin: 0 0 16px; } .narrow section { margin-top: 44px; } .narrow .soft { color: var(--soft); margin: 0 0 10px; }
+  .back { display: block; padding: 14px 0; border-top: 1px solid var(--line); text-decoration: none; } .back small { display: block; color: var(--soft); font: 14px/1.4 var(--sans); } .back b { font: 700 21px/1.25 var(--serif); overflow-wrap: anywhere; } .back:hover b { text-decoration: underline; }
+  label.big { display: block; margin: 0 0 4px; font-weight: 600; } textarea, input[type=time] { padding: 12px 14px; border: 1px solid #6b6b80; border-radius: 12px; background: #1c1c26; color: #fff; font: 16px/1.5 var(--sans); color-scheme: dark; } textarea { display: block; width: 100%; resize: vertical; margin-bottom: 22px; }
+  fieldset { border: 0; border-top: 1px solid var(--line); margin: 0; padding: 12px 0 16px; min-width: 0; } legend { float: left; width: 100%; padding: 0; } legend + * { clear: both; } legend label { font-weight: 600; }
+  .checks { display: flex; flex-wrap: wrap; gap: 0 20px; padding-left: 32px; } .checks label, legend label { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; } .checks label { color: #d8d6d0; } .checks em { font-style: normal; color: #fca5a5; } input[type=checkbox] { width: 20px; height: 20px; margin: 0; accent-color: #3b82f6; }
+  #note { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 11; width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 14px; background: #2a2a36; box-shadow: 0 8px 30px #0009; font: 16px/1.4 var(--sans); }
+  dialog { width: min(480px, calc(100vw - 32px)); border: 0; border-radius: 20px; padding: 22px; background: #1c1c26; color: #fff; font: 16px/1.5 var(--sans); } dialog::backdrop { background: #000c; } dialog h2 { font: 700 24px/1.2 var(--serif); } dialog p { margin: 10px 0 18px; }
+  @media (max-width: 1000px) { .lead.wide { display: block; } .front { gap: 0 40px; } }
+  @media (max-width: 760px) {
+    .mast { padding: 18px 0 12px; } .bar { display: block; } .bar p { padding: 8px 0 0; } .bar nav { justify-content: space-between; gap: 12px; }
+    .front, .row, .band { display: block; } .front { padding: 20px 0 26px; } .lead figure { margin-inline: -16px; } .lead figcaption { padding-inline: 16px; }
+    .briefs { margin: 28px 0 0; padding: 10px 0 0; border: 0; border-top: 1px solid var(--ink); }
+    .row .story + .story, .row + .row { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--line); } .row .story + .story::before { display: none; } .row.one .story.pic { display: block; } .row.one .pic figure { margin-bottom: 12px; }
+    .story h3, .row.one h3, .row.two h3, .row.two .story:not(.pic) h3 { font-size: 26px; } .lead .text { font-size: 19px; } .checks { padding-left: 0; }
+  }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<!-- tabs -->
+<header><div class="mast"><h1>The Daily Paper</h1></div>
+  <div class="bar"><p id="date"></p><nav aria-label="Paper"><a href="#">Today</a><a href="#back">Back issues</a><a href="#me">About me</a></nav></div></header>
+<main>
+  <p class="tell bad" id="away" role="alert" hidden></p>
+  <p class="tell" id="making" role="status" hidden></p>
+  <div id="paper"></div>
+  <div id="back" class="narrow" hidden><h2 tabindex="-1">Back issues</h2><p class="soft">The papers of the last 60 days.</p><div id="days"></div></div>
+  <div id="me" class="narrow" hidden>
+    <h2 tabindex="-1">About me</h2>
+    <form id="who">
+      <label class="big" for="bio">My life, in a few lines</label><p class="soft" id="biohelp">The paper squeezes each story down to what it means for you, so the more it knows, the better it gets. <span id="reads"></span></p>
+      <div class="tell" id="help" style="margin: 0 0 12px"><b>Three things that help most:</b><ul><li>What work do you do, and where do you live?</li><li>Which money matters touch you: a mortgage, rent, savings, a business, a pension?</li><li>What do you do for fun, and what news bores you?</li></ul></div>
+      <textarea id="bio" rows="8" maxlength="4000" aria-describedby="biohelp" autocomplete="off" disabled></textarea>
+      <label class="big" for="interests">What I like to read about</label><p class="soft" id="inthelp">One on each line.</p>
+      <textarea id="interests" rows="6" aria-describedby="inthelp" autocomplete="off" disabled></textarea>
+      <div class="line"><button class="main" id="save" disabled>Save</button><button type="button" id="told" hidden>Use what I told Videos</button></div>
+    </form>
+    <section aria-labelledby="papersname"><h2 id="papersname">Papers</h2><p class="soft">A change counts from the next paper on.</p><div id="papers"></div></section>
+    <section aria-labelledby="whenname"><h2 id="whenname">When</h2><label class="big" for="time">Start making the paper at</label><p class="soft" id="timehelp">London time. It takes a few minutes. If the server was off, it's made when it is back.</p><input type="time" id="time" aria-describedby="timehelp" required></section>
+    <section aria-labelledby="claudename"><h2 id="claudename">Claude</h2><p id="claude"></p></section>
+  </div>
+</main>
+<footer><div class="end" id="end" hidden><p id="truth"></p><div class="line"><button id="write">Write today's now</button><span id="left"></span></div></div></footer>
+<dialog id="sure" aria-labelledby="surename"><h2 id="surename">Write today's paper now?</h2><p id="surewhat"></p><div class="line"><button class="main" id="yes">Write it</button><button id="no">Cancel</button></div></dialog>
+<div id="note" role="status" hidden></div>
+<script>
+const $ = id => document.getElementById(id)
+const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
+let now = null, shown = "", noteTimer = 0, pollTimer = 0, filled = false   // now: the server's last answer. shown: which paper is drawn
+
+async function api(path, body) {
+  const r = await fetch("api/" + path, {redirect: "manual", ...body && {method: "POST", headers: {"X-HomeOS": "1"}, body: JSON.stringify(body)}}).catch(() => { throw Error("No connection. Try again.") })
+  if (r.type === "opaqueredirect") { location.reload(); throw Error("Signing in again") }
+  const got = await r.json().catch(() => ({}))
+  if (!r.ok) throw Error(got.error || "Something went wrong. Try again.")
+  return got
+}
+function say(text) { clearTimeout(noteTimer); $("note").textContent = text; $("note").hidden = false; noteTimer = setTimeout(() => $("note").hidden = true, 8000) }
+const attempt = work => work().catch(e => say(e.message))
+const long = day => new Date(day + "T12:00:00Z").toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC"})
+const clock = at => new Date(at * 1000).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit", timeZone: "Europe/London"})
+
+// ---- The paper. Everything in it is text from elsewhere, so it is only ever set as text
+const safe = url => /^https:\/\//.test(url) ? url : "#"
+const leaving = (props, ...inside) => el("a", {target: "_blank", rel: "noopener noreferrer", referrerPolicy: "no-referrer", ...props}, ...inside)
+const from = sources => el("ul", {className: "from", ariaLabel: "Read it in"}, ...sources.map((s, n) => el("li", {}, leaving({href: safe(s.url), className: "out", textContent: s.paper + ((k => k ? ` (${k + 1})` : "")(sources.slice(0, n).filter(o => o.paper === s.paper).length)), title: s.title, ariaLabel: `${s.paper}: ${s.title} (opens their site)`}))))
+function story(s, lead) {
+  const a = el("article", {className: "story" + (lead ? " lead" : "") + (s.picture ? " pic" : "")})
+  if (s.picture) {
+    const img = el("img", {src: "picture/" + s.picture.id, alt: s.picture.alt || `Picture with the story in ${s.picture.paper}`, loading: lead ? "eager" : "lazy"})
+    const f = el("figure", {}, leaving({href: safe(s.picture.url), title: `Opens ${s.picture.paper}`}, img), el("figcaption", {textContent: s.picture.credit}))
+    img.onerror = () => { f.remove(); a.classList.remove("pic", "wide") }
+    a.append(f)
+  }
+  const words = [...s.opinion ? [el("p", {className: "kind", textContent: "Opinion"})] : [], el(lead ? "h2" : "h3", {textContent: s.headline}), ...s.text ? [el("p", {className: "text", textContent: s.text})] : [], from(s.sources)]
+  if (lead && s.picture) { a.prepend(...words.splice(0, s.opinion ? 2 : 1)); a.append(el("div", {}, ...words)); a.classList.add("wide") } else a.append(...words)
+  return a
+}
+const row = (n, kind, ...inside) => { const e = el("div", {className: "row " + kind}, ...inside); e.style.setProperty("--n", n); return e }
+function rows(list) {   // threes, but never one left alone at the end
+  const out = []
+  for (let n = 0; n < list.length;) { const left = list.length - n, take = left === 4 || left === 2 ? 2 : Math.min(left, 3); out.push(list.slice(n, n += take)) }
+  return out.map(r => row(r.length, ["", "one", "two", "three"][r.length], ...r.map(s => story(s))))
+}
+function bands(sections) {   // a big section has the page's whole width, small ones share it, as on a printed page
+  const left = [...sections], out = [], part = ([name, list], ...inside) => el("section", {className: "section", ariaLabel: name}, el("h2", {textContent: name}), ...inside)
+  while (left.length) {
+    const band = [left.shift()]
+    let size = band[0][1].length
+    for (let n = 0; size < 3 && n < left.length;) left[n][1].length + size <= 3 ? (size += left[n][1].length, band.push(...left.splice(n, 1))) : n++
+    if (band.length === 1) { out.push(part(band[0], ...rows(band[0][1]))); continue }
+    const e = el("div", {className: "band"}, ...band.map(b => { const p = part(b, row(b[1].length, "", ...b[1].map(s => story(s)))); p.style.gridColumn = "span " + b[1].length; return p }))
+    e.style.setProperty("--n", size); out.push(e)
+  }
+  return out
+}
+const WHY = {nokey: "this server has no key for Claude", money: "this month's money for Claude is used up", key: "the key for Claude was refused", credit: "the Claude account has no credit left", busy: "Claude was too busy", refused: "Claude's service refused the request",
+  away: "Claude couldn't be reached", unfinished: "Claude didn't finish it", nonsense: "Claude's answer couldn't be used", broken: "something went wrong while asking Claude", cut: "it was stopped before Claude had finished", papers: "the papers couldn't be reached"}
+function draw(e) {
+  const [lead, ...rest] = e.stories, box = $("paper"), sections = new Map()
+  for (const s of rest) sections.set(s.section, [...sections.get(s.section) || [], s])
+  const little = now.me.bio.length < 120 && now.me.interests.length < 4
+  box.replaceChildren()
+  if (e.kind === "plain") box.append(el("p", {className: "tell"}, now.making && e.day === now.today && e.why === "cut" ? "This is the plain paper, straight from the feeds, until Claude's is ready." : `This is the plain paper: the papers' own headlines and first words, because ${WHY[e.why] || WHY.broken}.`))
+  if (little && e.day === now.today) box.append(el("p", {className: "tell"}, "It doesn't know you yet. What do you do, where do you live, what do you pay for, what bores you? ", el("a", {href: "#me", textContent: "A few lines about you"}), " make a better paper."))
+  const front = el("div", {className: "front"}, story(lead, true))
+  if (e.briefs.length) front.append(el("section", {className: "briefs"}, el("h2", {textContent: "In brief"}), el("ul", {}, ...e.briefs.map(b => el("li", {}, b.text, from(b.sources))))))
+  else front.classList.add("alone")
+  box.append(front, ...bands(sections))
+  $("date").replaceChildren(el("b", {textContent: long(e.day)}), ` · ${e.kind === "claude" ? "Written by Claude" : "From the feeds"}, ${clock(e.at)}`)
+  $("truth").textContent = e.kind === "claude" ? "Written by Claude, mostly from the papers' headlines and summaries. It may be wrong: follow the links, which open the papers' own sites." : "These are the papers' own words, cut short. The links open their sites."
+}
+
+async function show(focus) {
+  const part = location.hash.slice(1), page = part === "back" || part === "me" ? part : "paper"
+  for (const p of ["paper", "back", "me"]) $(p).hidden = p !== page
+  for (const a of document.querySelectorAll(".bar nav a")) a.getAttribute("href") === (page === "paper" ? part ? "#back" : "#" : "#" + part) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")
+  if (!now) return
+  const day = /^\d{4}-\d\d-\d\d$/.test(part) ? part : now.editions[0]?.day, e = now.editions.find(e => e.day === day)
+  $("end").hidden = page !== "paper" || !!e && e.day !== now.editions[0].day
+  if (page !== "paper") $("date").replaceChildren(el("b", {textContent: long(now.today)}))
+  if (page === "back") {
+    $("days").replaceChildren(...now.editions.map(e => el("a", {className: "back", href: "#" + e.day}, el("small", {textContent: long(e.day) + (e.kind === "plain" ? " · plain" : "")}), el("b", {textContent: e.lead}))))
+    if (!now.editions.length) $("days").textContent = "None yet."
+  }
+  if (page === "me") fill()
+  if (page === "paper") {
+    if (!e) { shown = ""; $("date").replaceChildren(el("b", {textContent: long(now.today)})); $("truth").textContent = ""; $("paper").replaceChildren(el("p", {className: "tell", textContent: part ? "That paper isn't kept any more." : now.making ? "The first paper is on its way. It takes a minute or two." : now.failed ? "There's no paper yet. It tries again every ten minutes." : "The first paper comes in a moment."})) }
+    else {
+      const key = [e.day, e.at, e.kind, now.making && 1, now.me.version].join()
+      if (key !== shown) { const got = await api("edition/" + e.day); if (location.hash.slice(1) !== part) return; shown = key; draw(got) }
+    }
+  }
+  if (focus) { scrollTo(0, 0); if (page !== "paper") $(page).querySelector("h2").focus({preventScroll: true}) }
+}
+
+async function load(focus) {
+  clearTimeout(pollTimer)
+  try {
+    now = await api("state"); $("away").hidden = true
+    $("making").hidden = !now.making; if (now.making && $("making").textContent !== now.making + "…") $("making").textContent = now.making + "…"
+    const c = now.claude, money = n => n.toLocaleString("en-GB", {style: "currency", currency: "USD"}).replace("US", "")
+    if (now.failed && !now.making) { $("away").textContent = `The last paper couldn't be made, because ${WHY[now.failed] || WHY.broken}.`; $("away").hidden = false }
+    $("write").disabled = !!now.making || !now.left; $("left").textContent = now.left ? "" : "That's all for today."
+    $("surewhat").textContent = c ? `It costs money: about ${money(c.cost)}. This month ${money(c.spent)} of ${money(c.monthly)} is used. It replaces today's paper and takes a few minutes. ${now.left} left today.` : `It reads the feeds again and replaces today's paper. ${now.left} left today.`
+    $("reads").textContent = c ? "Claude reads it, with the news, each time it makes the paper." : "It stays on this server."
+    $("claude").textContent = c ? `Claude Haiku picks the stories and Claude Opus writes them. The last paper cost about ${money(c.cost)}. This month ${money(c.spent)} of ${money(c.monthly)} is used, and it never goes past that: then the paper is a plain one.` : "There's no key for Claude on this server, so the paper is a plain one: the papers' own headlines and first words, picked by what you wrote above."
+    await show(focus)
+  } catch (e) { $("away").textContent = e.message; $("away").hidden = false }
+  pollTimer = setTimeout(load, now?.making || !now?.editions.length ? 3000 : 300000)
+}
+
+// ---- About me
+function fill() {
+  if (!filled) {
+    $("bio").value = now.me.bio; $("interests").value = now.me.interests.join("\n"); $("time").value = now.time; filled = true
+    for (const id of ["bio", "interests", "save"]) $(id).disabled = false
+    if ($("tabs")) fetch("../videos/api/state?count=1", {redirect: "manual"}).then(r => r.ok ? r.json() : null).then(v => {   // the neighbour on the same site, if there is one
+      const me = v?.me, text = typeof me?.bio === "string" ? me.bio : "", likes = Array.isArray(me?.interests) ? me.interests.filter(i => typeof i === "string") : []
+      if (!text && !likes.length) return
+      $("told").hidden = false
+      $("told").onclick = () => {
+        const mine = $("bio").value.trim(), has = $("interests").value.split("\n").map(i => i.trim()).filter(Boolean)
+        if (!mine.includes(text)) $("bio").value = (mine ? mine + "\n\n" : "") + text
+        $("interests").value = [...has, ...likes.filter(i => !has.some(h => h.toLowerCase() === i.toLowerCase()))].join("\n")
+        say("Filled in. Look it over, then save."); $("save").focus()
+      }
+    }).catch(() => {})
+    $("papers").replaceChildren(...now.papers.map(p => {
+      const box = (o, inside = []) => el("label", {}, el("input", {type: "checkbox", checked: o.on, onchange(e) { const t = e.target; attempt(async () => { try { await api("switch", {id: o.id, on: t.checked}); if (o === p) checks.hidden = !t.checked } catch (x) { t.checked = !t.checked; throw x } }) }}), o.name, ...inside)
+      const checks = el("div", {className: "checks", hidden: !p.on}, ...p.sections.map(s => box(s, s.trouble ? [el("em", {textContent: "can't be read now"})] : [])))
+      return el("fieldset", {}, el("legend", {}, box(p)), checks)
+    }))
+  }
+  $("help").hidden = now.me.bio.length >= 120
+}
+$("who").onsubmit = e => { e.preventDefault(); attempt(async () => {
+  $("save").disabled = true
+  try { now.me = await api("me", {bio: $("bio").value, interests: $("interests").value.split("\n"), version: now.me.version}) } finally { $("save").disabled = false }
+  $("bio").value = now.me.bio; $("interests").value = now.me.interests.join("\n"); $("help").hidden = now.me.bio.length >= 120
+  say("Saved. It counts from the next paper on.")
+}) }
+$("time").onchange = () => $("time").value && attempt(async () => { await api("time", {time: $("time").value}); say("Saved.") })
+$("write").onclick = () => $("sure").showModal()
+$("no").onclick = () => $("sure").close()
+$("yes").onclick = () => { $("sure").close(); attempt(async () => { await api("write", {}); await load(); scrollTo(0, 0) }) }
+addEventListener("hashchange", () => attempt(() => show(true)))
+document.addEventListener("visibilitychange", () => document.hidden || load())
+load()
+</script>
+</body>
+</html>

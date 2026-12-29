@@ -1,0 +1,412 @@
+"""Runs the real server against stand-in papers and a stand-in Claude on this computer. python3 test.py, and with BASE_PATH=/paper, as on a shared site.
+The tests with Claude need its library: pip install anthropic==2.25.0"""
+import contextlib
+import gzip
+import http.client
+import importlib.util
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+HERE, PORT, BASE = Path(__file__).parent, int(os.environ.get("TEST_PORT", 38410)), os.environ.get("BASE_PATH", "")
+OWN = tempfile.TemporaryDirectory()
+os.environ["DATA"], os.environ["TEST_PAPERS"], os.environ["PACE"] = OWN.name, f"127.0.0.1:{PORT + 1}", "0"
+import server   # noqa: E402  for its parts, which need no running server
+
+JPEG, SAY, ASKED = b"\xff\xd8\xff" + b"x" * 1000, {}, []   # SAY: what the stand-in says instead, by the start of an address. ASKED: everything it was asked, with its headers
+ART = '<html><script type="application/ld+json">{"isAccessibleForFree":true}</script><article data-is-premium="false"><p class="x">Log in</p><div id="main"><p>%s</p><aside><p>Advert words</p></aside><div><p>Boxed</p></div><p>The <a href="/x">second</a> part &amp; end.</p></div><p>After</p></article>'
+WHERE = "Leeds Otley Cardiff Derry Perth Truro Oban Whitby Exeter Dover Ludlow Fishguard".split()
+FACTS = "bridge", "volcano", "tariff", "orchestra", "vaccine", "glacier", "parliament", "satellite", "harvest", "railway", "museum", "earthquake"
+
+
+def item(host, path, title, text, hours=2, more="", date=None):
+    esc = lambda s: s.replace("&", "&amp;").replace("<", "&lt;")
+    return f"<item><title>{esc(title)}</title><link>https://{host}{path}?at_medium=RSS</link><description>{esc(text)}</description><pubDate>{date if date is not None else format_datetime(datetime.now(timezone.utc) - timedelta(hours=hours))}</pubDate>{more}</item>"
+
+
+def feed(*items):
+    return ('<?xml version="1.0"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>x</title>' + "".join(items) + "</channel></rss>").encode()
+
+
+def papers():
+    """Twelve events. The Independent and the BBC both tell the first four."""
+    pic = lambda url, credit="": f'<media:content url="{url}" width="240"><media:credit>{credit}</media:credit><media:text>A {credit} picture</media:text></media:content>'
+    SAY["/feeds.bbci.co.uk/news/rss.xml"] = 200, {}, feed(*[item("www.bbc.co.uk", f"/news/articles/b{n}", f"{WHERE[n]} gets its {w}", f"The {w} in {WHERE[n]} opened after nine years of work, officials say.", 2 + n / 10, pic(f"https://ichef.bbci.co.uk/ace/standard/240/{n}.jpg")) for n, w in enumerate(FACTS[:8])])
+    SAY["/www.independent.co.uk/rss"] = 200, {}, gzip.compress(feed(*[item("www.independent.co.uk", f"/news/uk/i{n}.html", f"A {w} for {WHERE[n]}", f"<p>What the {w} looks like.</p>", 3, pic(f"https://static.independent.co.uk/{n}.jpg?width=1200&amp;auto=webp", "Reuters")) for n, w in enumerate(FACTS[:4])]))
+    SAY["/www.theguardian.com/uk/rss"] = 200, {"ETag": '"one"'}, feed(*[item("www.theguardian.com", f"/business/g{n}", f"{WHERE[n + 8]} pays more for {w} insurance", f"{WHERE[n + 8]} " * 60 + f"about the {w}", 4) for n, w in enumerate(FACTS[8:])])
+
+
+class Papers(BaseHTTPRequestHandler):
+    def do_GET(self):
+        ASKED.append((self.path, self.headers))
+        said = next((SAY[k] for k in sorted(SAY, key=len, reverse=True) if self.path.startswith(k)), None)
+        if not said and self.path.endswith(("rss", ".xml")):
+            said = 200, {}, feed()
+        if not said and self.path.split("/")[1] in server.PICTURES:
+            said = 200, {}, JPEG
+        if not said and self.path.startswith("/www.independent.co.uk/news/"):
+            said = 200, {}, (ART % ("Whole article words. " * 40)).encode()
+        code, headers, body = said or (404, {}, b"")
+        if code == 200 and headers.get("ETag") and self.headers.get("If-None-Match") == headers["ETag"]:
+            code, body = 304, b""
+        self.send_response(code)
+        for k, v in {**headers, "Content-Length": len(body)}.items():
+            self.send_header(k, str(v))
+        self.end_headers()
+        with contextlib.suppress(OSError):
+            self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class Claude(BaseHTTPRequestHandler):
+    """Plays the Claude API, as a stream, for the real library in claude.py."""
+    protocol_version, asked, say = "HTTP/1.1", [], None
+
+    def do_POST(self):
+        q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        Claude.asked.append((self.path, dict(self.headers), q))
+        code, body = Claude.say(q)
+        if not code:
+            self.close_connection = True   # hangs up without an answer
+            return
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/event-stream" if isinstance(body, bytes) else "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+def said(answer, stop="end_turn", used=(10000, 2000), text=None):
+    text = json.dumps(answer) if text is None else text
+    events = [{"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "x", "content": [], "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": used[0], "output_tokens": 1}}},
+              {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}, {"type": "content_block_stop", "index": 0},
+              {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+              *({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": text[n:n + 500]}} for n in range(0, len(text), 500)), {"type": "content_block_stop", "index": 1},
+              {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": used[1]}}, {"type": "message_stop"}]
+    return 200, "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+
+
+def refusal(code, kind, message="no"):
+    return code, {"type": "error", "error": {"type": kind, "message": message}}
+
+
+asked_of = lambda q: q["messages"][0]["content"]
+numbered = lambda text, start: {int(m[1]): m[2] for m in re.finditer(start, text, re.M)}
+
+
+def good(q, change=lambda a: a):
+    """A sensible answer to either question, from what is really in it."""
+    if "haiku" in q["model"]:
+        shown = numbered(asked_of(q), r"^(\d+)\. (.*)$")
+        return said({"groups": [{"items": [n for n, line in shown.items() if w in line], "section": "UK", "weight": 9 - i // 2} for i, w in enumerate(FACTS)]}, used=(20000, 1000))
+    shown = numbered(asked_of(q), r"^\[(\d+)\] (.*)$")
+    stories = [{"section": "Leeds" if i % 2 else "Money", "headline": f"Your {w} is here", "text": f"You can use the <b>{w}</b> from now on.", "opinion": False, "sources": [n for n, line in shown.items() if w in line]} for i, w in enumerate(FACTS[:10])]
+    return said(change({"stories": stories, "briefs": [{"text": f"More about the {w}.", "sources": [n for n, line in shown.items() if w in line]} for w in FACTS[10:]]}))
+
+
+def call(method, path, body=None, headers=None):
+    c = http.client.HTTPConnection("localhost", PORT, timeout=30)
+    c.request(method, BASE + path, json.dumps(body) if body is not None else None, {"X-HomeOS": "1"} if headers is None else headers)
+    r = c.getresponse()
+    data = r.read()
+    c.close()
+    return r.status, json.loads(data) if r.headers["Content-Type"] == "application/json" else data, r.headers
+
+
+post = lambda path, **body: call("POST", path, body)[:2]
+state = lambda: call("GET", "/api/state")[1]
+
+
+def until(true, seconds=20):
+    end = time.time() + seconds
+    while not true():
+        if time.time() > end:
+            raise AssertionError("waited too long")
+        time.sleep(0.05)
+
+
+class Running(unittest.TestCase):
+    KEY = {}
+
+    def setUp(self):
+        SAY.clear(), ASKED.clear(), papers()
+        Claude.asked, Claude.say = [], good
+        self.dir = tempfile.TemporaryDirectory()
+        self.start()
+
+    def start(self, **env):
+        self.p = subprocess.Popen([sys.executable, HERE / "server.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  env={**os.environ, "DATA": self.dir.name, "PORT": str(PORT), "PACE": "0.01", "WAITS": "0.1 0.1", "ANTHROPIC_API_KEY": "", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{PORT + 2}", **self.KEY, **env})
+        def up():
+            try:
+                return call("GET", "/api/health", headers={"Host": env.get("PUBLIC_HOST", "localhost")})[0] == 200
+            except OSError:
+                return False
+        until(up)
+
+    def stop(self):
+        self.p.terminate(), self.p.wait()
+
+    def tearDown(self):
+        self.stop(), self.dir.cleanup()
+
+    def db(self, sql, *args):
+        with contextlib.closing(sqlite3.connect(self.dir.name + "/paper.db", timeout=10, isolation_level=None)) as c:
+            return [r[0] for r in c.execute(sql, args)]
+
+    def paper(self):
+        """Today's, once it is finished."""
+        until(lambda: (s := state())["editions"] and not s["making"])
+        return call("GET", "/api/edition/" + state()["editions"][0]["day"])[1]
+
+
+class Plain(Running):
+    def test_page_and_refusals(self):
+        code, page, h = call("GET", "/", headers={})
+        self.assertEqual((code, h["Referrer-Policy"], b"<!-- tabs -->" in page, b'<script src="/tabs.js"></script>' in page), (200, "no-referrer", False, bool(BASE)))
+        rules = dict(r.strip().split(" ", 1) for r in h["Content-Security-Policy"].split(";"))
+        self.assertEqual((rules["default-src"], rules["img-src"], rules["connect-src"], "/tabs.js" in rules["script-src"]), ("'none'", "'self'", "'self'", bool(BASE)))
+        for path in (b'src="/', b'href="/', b'fetch("/'):
+            self.assertNotIn(path, page.replace(b'src="/tabs.js"', b""))
+        self.assertEqual([call("GET", "/", headers={"Host": "evil.example"})[0], call("POST", "/api/write", {}, {})[0]], [403, 403])
+        self.assertEqual([post("/api/me", bio=1, interests=[], version=0)[0], post("/api/me")[0], post("/api/switch", id="nope", on=True)[0], post("/api/time", time="25:00")[0], post("/api/nothing")[0], post("/api/me", bio="x" * 70000)[0], post("/api/me", bio="x" * 5000, interests=[], version=0)[0]], [400, 400, 400, 400, 404, 413, 422])
+        self.assertEqual([call("GET", p)[0] for p in ("/api/edition/1999-01-01", "/picture/" + "0" * 24, "/picture/../paper.db", "/server.py")], [404] * 4)
+        if BASE:
+            c = http.client.HTTPConnection("localhost", PORT)
+            c.request("GET", BASE)
+            r = c.getresponse()
+            self.assertEqual((r.status, r.headers["Location"]), (308, BASE + "/"))
+        self.stop(), self.start(PUBLIC_HOST="paper.example")
+        self.assertEqual([call("GET", "/", headers={"Host": h})[0] for h in ("paper.example", "localhost", "other.example")], [200, 403, 403])
+
+    def test_plain_paper(self):
+        e = self.paper()
+        self.assertEqual((e["kind"], e["why"], len(e["stories"])), ("plain", "nokey", 12))
+        both = [s for s in e["stories"] if len(s["sources"]) == 2]
+        self.assertEqual((len(both), {x["paper"] for x in both[0]["sources"]}), (4, {"BBC News", "The Independent"}))   # one event, two papers
+        self.assertTrue(all(x["url"].startswith("https://www.") and "?" not in x["url"] for s in e["stories"] for x in s["sources"]))
+        long = next(s for s in e["stories"] if "insurance" in s["headline"])
+        self.assertEqual((len(long["text"].split()), long["text"][-1], long["picture"]), (25, "…", None))
+        asked = [p for p, _ in ASKED]
+        self.assertEqual((len([p for p in asked if p.endswith(("rss", ".xml"))]), len({p for p in asked if p.endswith(("rss", ".xml"))})), (len(server.FEEDS),) * 2)   # each once, and no articles
+        self.assertEqual({p.split("/")[1] for p in asked} - server.FEED_HOSTS - server.PICTURES, set())
+        self.assertFalse([p for p in asked if "/news/uk/i" in p or "/news/articles" in p])
+        pictures = [s["picture"] for s in e["stories"] if s["picture"]]
+        self.assertEqual((call("GET", "/picture/" + pictures[0]["id"])[1], len(pictures)), (JPEG, 8))
+        self.assertTrue(any("/ace/standard/1024/" in p or "width=1024" in p for p in asked) and any("/ace/standard/640/" in p for p in asked))
+        before = len(ASKED)
+        call("GET", "/picture/" + pictures[0]["id"])
+        self.assertEqual(len(ASKED), before)   # from the disk
+
+    def test_choices(self):
+        self.paper()
+        ok, me = post("/api/me", bio=" I like glaciers. ", interests=["Railway", "railway", " "], version=0)
+        self.assertEqual((ok, me), (200, {"bio": "I like glaciers.", "interests": ["railway"], "version": 1}))
+        self.assertEqual(post("/api/me", bio="old page", interests=[], version=0)[0], 409)
+        post("/api/switch", id="independent", on=False), post("/api/switch", id="guardian/sport", on=False), post("/api/time", time="06:15")
+        s = state()
+        self.assertEqual((s["time"], [p["on"] for p in s["papers"]], [x["on"] for x in s["papers"][1]["sections"] if x["id"] == "guardian/sport"]), ("06:15", [True, True, True, False, True], [False]))
+        self.db("UPDATE feeds SET good = 1"), ASKED.clear()
+        self.assertEqual(post("/api/write")[0], 200)
+        self.assertIn(post("/api/write")[0], (409, 200))
+        until(lambda: any("theguardian" in p for p, _ in ASKED))
+        e = self.paper()
+        self.assertFalse([1 for s in e["stories"] for x in s["sources"] if x["paper"] == "The Independent"])
+        self.assertFalse([p for p, _ in ASKED if "independent" in p or "/uk/sport/" in p])
+        self.assertTrue([1 for s in e["stories"][:3] if "glacier" in s["headline"] or "railway" in s["headline"]])
+        self.assertIn('"one"', [h.get("If-None-Match") for p, h in ASKED if p == "/www.theguardian.com/uk/rss"])   # and nothing was lost when it said "not changed"
+        for _ in range(4):
+            until(lambda: not state()["making"])
+            code = post("/api/write")[0]
+        self.assertEqual((code, state()["left"]), (429, 0))
+
+    def test_old_things_go(self):
+        self.paper()
+        self.db("INSERT INTO editions SELECT '2020-01-01', at, kind, why, paper FROM editions"), self.db("UPDATE items SET listed = 1 WHERE paper = 'bbc'")
+        orphan = Path(self.dir.name, "pictures", "f" * 24)
+        orphan.write_bytes(JPEG)
+        self.stop(), self.start()
+        until(lambda: not orphan.exists())
+        self.assertEqual((len(state()["editions"]), self.db("SELECT count(*) FROM items WHERE paper = 'bbc'")), (1, [0]))
+
+    def test_no_papers(self):
+        self.stop(), self.dir.cleanup()
+        self.dir = tempfile.TemporaryDirectory()
+        for host in server.FEED_HOSTS:
+            SAY[f"/{host}/"] = 500, {}, b""
+        for k in [k for k in SAY if k.endswith("/rss") or k.endswith(".xml")]:
+            del SAY[k]
+        self.start()
+        until(lambda: state()["failed"] == "papers" and not state()["making"])
+        self.assertEqual((state()["editions"], self.db("SELECT min(fails) FROM feeds")), ([], [1]))
+
+
+@unittest.skipUnless(importlib.util.find_spec("anthropic"), "needs the anthropic library, see Dockerfile")
+class Written(Running):
+    """On a server that has a key. The stand-in answers, so it costs nothing."""
+    KEY = {"ANTHROPIC_API_KEY": "test-key"}
+
+    def test_two_steps(self):
+        def change(a):
+            a["stories"][0]["text"] = "First\nstory, see [1]."
+            a["stories"][1]["sources"] = [999, 0, -1]
+            a["stories"][2]["text"] = 'The mayor said "nobody ever told me this" on Monday.'
+            a["stories"][3]["text"] = "Read more at https://evil.example/ now."
+            a["stories"][4]["text"] = "It said the vaccine in Perth opened after nine years of work, officials say."
+            a["stories"][5]["text"] = 'It took "nine years of work" and some luck.'
+            return a
+        Claude.say = lambda q: good(q, change)
+        SAY["/www.independent.co.uk/robots.txt"] = 200, {}, b"User-agent: *\nDisallow: /news/uk/i1*\n"
+        SAY["/www.independent.co.uk/news/uk/i2"] = 200, {}, (ART % ("Secret words. " * 60)).replace("true", "false").encode()
+        e = self.paper()
+        (path, headers, one), (_, _, two) = Claude.asked
+        self.assertEqual((path.split("?")[0], one["model"], one["output_config"]["effort"], two["model"], two["output_config"]["effort"], one["stream"], two["stream"]), ("/v1/messages", "claude-haiku-5-5", "low", "claude-opus-5-6", "medium", True, True))
+        for q in one, two:
+            self.assertEqual((q["output_config"]["format"]["type"], set(q) & {"temperature", "thinking", "tools", "tool_choice"}), ("json_schema", set()))
+        self.assertIn("test-key", " ".join(headers.values()))
+        self.assertEqual((e["kind"], [s["headline"] for s in e["stories"]][:2], len(e["stories"]), len(e["briefs"])), ("claude", ["Your bridge is here", "Your vaccine is here"], 7, 2))   # 3 of 10 dropped
+        self.assertEqual({x["paper"] for x in e["stories"][0]["sources"]}, {"BBC News", "The Independent"})
+        self.assertIn("You can use the <b>parliament</b>", " ".join(s["text"] for s in e["stories"]))   # only ever text
+        told = asked_of(two)
+        self.assertEqual((told.count("Whole article words. " * 5) > 0, "Secret words" in told, "Advert words" in told, "second part & end." in told), (True, False, False, True))
+        self.assertEqual(sorted(p for p, _ in ASKED if "/news/uk/i" in p), [f"/www.independent.co.uk/news/uk/i{n}.html" for n in (0, 2, 3)])   # not what robots.txt forbids, and no other paper's
+        self.assertFalse([p for p, _ in ASKED if "/news/articles" in p or "/business/g" in p])
+        self.assertAlmostEqual(state()["claude"]["spent"], round(20000 * .1e-6 + 1000 * .5e-6 + 10000 * 4e-6 + 2000 * 20e-6, 2))
+        Claude.say = lambda q: refusal(401, "authentication_error")   # what Claude wrote isn't thrown away for a plain one
+        post("/api/write")
+        until(lambda: state()["failed"] == "key")
+        self.assertEqual(self.paper()["kind"], "claude")
+
+    def test_nonsense_from_the_sift(self):
+        for answer in (said({"groups": [{"items": [9999], "section": "UK", "weight": 3}]}), said(None, text="{not json"), said({"groups": []}, stop="max_tokens")):
+            self.stop(), self.db("DELETE FROM editions"), Claude.asked.clear()
+            Claude.say = lambda q: answer if "haiku" in q["model"] else good(q)
+            self.start()
+            self.assertEqual((self.paper()["kind"], len(Claude.asked)), ("claude", 2))
+
+    def test_when_it_goes_wrong(self):
+        cut = said({"stories": [], "briefs": []})[1]
+        half = cut[:cut.index(b"event: message_delta")] + b'event: error\ndata: {"type": "error", "error": {"type": "overloaded_error", "message": "x"}}\n\n'
+        for say, why, times, free in ((refusal(401, "authentication_error"), "key", 1, True), (refusal(400, "invalid_request_error", "Your credit balance is too low"), "credit", 1, True), (refusal(529, "overloaded_error"), "busy", 3, True), ((200, half), "away", 1, False),
+                                      (refusal(400, "invalid_request_error"), "refused", 1, True), (said({}, stop="refusal"), "unfinished", 1, False), (said({}, stop="schema_enforcement_failed"), "unfinished", 1, False), (said({"stories": [], "briefs": []}), "nonsense", 1, False), ((0, 0), "away", 1, False)):
+            self.stop(), self.db("DELETE FROM editions"), self.db("DELETE FROM settings"), Claude.asked.clear()
+            Claude.say = lambda q: good(q) if "haiku" in q["model"] else say
+            self.start()
+            e, s = self.paper(), state()
+            self.assertEqual((e["kind"], e["why"], len(e["stories"]) > 9, len([1 for *_, q in Claude.asked if "opus" in q["model"]]), s["claude"]["spent"] < .01), ("plain", why, True, times, free), why)
+
+    def test_out_of_reach(self):
+        self.stop(), self.db("DELETE FROM editions"), self.db("DELETE FROM settings")
+        self.start(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{PORT + 3}")   # nobody is there
+        e = self.paper()
+        self.assertEqual((e["kind"], e["why"], state()["claude"]["spent"]), ("plain", "away", 0))
+
+    def test_never_past_the_money(self):
+        self.paper(), self.stop(), self.db("DELETE FROM editions"), self.db("DELETE FROM settings"), Claude.asked.clear()
+        self.start(CLAUDE_MONTHLY="0.2")
+        e = self.paper()
+        self.assertEqual((e["kind"], e["why"], [q["model"] for *_, q in Claude.asked]), ("plain", "money", ["claude-haiku-5-5"]))
+
+
+class Parts(unittest.TestCase):
+    def setUp(self):
+        SAY.clear(), ASKED.clear()
+
+    def test_fetch_is_careful(self):
+        get = lambda path, limit=10000: server.fetch("https://www.bbc.co.uk" + path, {"www.bbc.co.uk"}, limit)[0]
+        SAY["/www.bbc.co.uk/ok"] = 200, {}, gzip.compress(b"fine")
+        SAY["/www.bbc.co.uk/there"] = 302, {"Location": "/ok"}, b""
+        for name, answer in {"away": (302, {"Location": "https://evil.example/"}, b""), "plain": (302, {"Location": "http://www.bbc.co.uk/ok"}, b""), "loop": (302, {"Location": "/loop"}, b""), "big": (200, {}, b"x" * 10001), "bomb": (200, {}, gzip.compress(b"0" * 10**7)), "cut": (200, {}, gzip.compress(os.urandom(500))[:-20]), "user@": (200, {}, b"")}.items():
+            SAY["/www.bbc.co.uk/" + name] = answer
+        self.assertEqual([get("/ok"), get("/there")], [b"fine"] * 2)
+        for name in ("away", "plain", "loop", "big", "bomb", "cut"):
+            with self.assertRaises(server.Away, msg=name):
+                get("/" + name)
+        self.assertFalse([p for p, _ in ASKED if "evil" in p])
+        for url in ("https://evil.example/", "http://www.bbc.co.uk/ok", "https://www.bbc.co.uk@evil.example/", "https://www.bbc.co.uk:8080/ok", "file:///etc/passwd"):
+            with self.assertRaises(server.Away):
+                server.fetch(url, {"www.bbc.co.uk"}, 100)
+
+    def test_odd_feeds(self):
+        bomb = b'<!DOCTYPE x [<!ENTITY a "aaaa">]><rss><channel><item><title>&a;</title></item></channel></rss>'
+        for raw in (bomb, bomb.decode().encode("utf-16"), b"<rss", b"", b"\xff\xfe"):
+            with self.assertRaises(server.Away):
+                server.read_feed(raw, "bbc/top")
+        pic = '<media:thumbnail url="%s"/>'
+        found = server.read_feed(feed(item("www.bbc.co.uk", "/news/1", "A <b>bold</b> &amp; \u202eodd\x85 one", "<p>Text<script>alert(1)</script> here</p> <a>Continue reading...</a>", date="rubbish", more=pic % "https://evil.example/x.jpg"),
+                                      item("evil.example", "/news/2", "Elsewhere", ""), item("www.bbc.co.uk", "/news/3", "", "no title"), item("www.bbc.co.uk", "/news/4", "Later", "", date="2026-12-01T10:00:00Z", more=pic % "https://ichef.bbci.co.uk/ace/standard/240/a.jpg"),
+                                      item("www.bbc.co.uk", "/news/5", "Year", "", date="Mon, 01 Jan 99999 00:00:00 GMT")), "bbc/top")
+        self.assertEqual([(i["title"], i["text"], i["at"] is None, bool(i["picture"])) for i in found], [("A bold & odd one", "Text here", True, False), ("Later", "", False, True), ("Year", "", True, False)])
+
+    def test_sections(self):
+        of = lambda url, feeds="": server.section_of({"url": url, "feeds": feeds})
+        self.assertEqual([of("https://www.nytimes.com/2026/12/28/us/politics/a.html"), of("https://www.theguardian.com/commentisfree/2026/dec/28/a"), of("https://www.independent.co.uk/news/uk/politics/a.html"), of("https://www.independent.co.uk/tech/a.html"), of("https://www.bbc.co.uk/news/articles/a", " bbc/top  bbc/health "), of("https://www.bbc.co.uk/news/articles/a", " bbc/top ")],
+                         ["world", "opinion", "politics", "technology", "health", "top"])
+
+    def test_robots(self):
+        rules = "User-agent: Nutch\nDisallow: /\n\nUser-agent: *\nDisallow: /api/\nDisallow: *?page=\nAllow: /api/open\nDisallow: /x$\n"
+        self.assertEqual([server.allowed(rules, p) for p in ("/news/a.html", "/api/a", "/api/open/a", "/a?page=2", "/x", "/xy")], [True, False, True, False, False, True])
+        self.assertFalse(server.allowed("User-agent: GPTBot\nUser-agent: ClaudeBot\nDisallow: /\n", "/news/a.html"))
+        self.assertTrue(server.allowed("", "/a"))
+
+    def test_articles(self):
+        words = "word " * 80
+        read = lambda s: server.article_in(s.encode())
+        self.assertEqual(read(ART % words), " ".join((words + "The second part & end.").split()))
+        self.assertEqual([read((ART % words).replace("true", "false")), read((ART % words).replace('premium="false"', 'premium="true"')), read("<p>nothing"), read(ART % "short"), read("")], [""] * 5)
+        self.assertIn("word word", read(f"<article><p class=x>Log in<p>{words}<p>more</article>"))   # another layout, unclosed
+
+    def test_honest(self):
+        src = [{"title": "Mayor's bridge opens", "text": "The mayor said “we did it, at last” to a crowd of 400 people who had been waiting since dawn on the river bank.", "page": None}]
+        for text, ok in (("It opened. The mayor's words: “we did it”.", True), ("The mayor called it ‘done’ and “We did it, at last”.", True), ("He said “we never did it”.", False), ("See www.x.com", False), ("There was a crowd of 400 people who had been waiting since dawn on the river bank.", False), ("He said \"we did it... to a crowd of 400\".", True)):
+            self.assertEqual(server.honest(text, src), ok, text)
+
+    def test_when_it_is_time(self):
+        class Clock(datetime):
+            at = None
+
+            @classmethod
+            def now(cls, zone=None):
+                return cls.at.astimezone(zone)
+        utc = lambda *a: datetime(*a, tzinfo=timezone.utc)
+        with mock.patch.object(server, "datetime", Clock):
+            server.db("DELETE FROM editions")
+            Clock.at = utc(2026, 7, 1, 1)
+            self.assertTrue(server.due())   # there has never been one
+            server.save("2026-07-01", "plain", "", {"stories": [], "briefs": []})
+            for at, is_due in ((utc(2026, 7, 1, 12), False), (utc(2026, 7, 2, 4, 29), False), (utc(2026, 7, 2, 4, 31), True), (utc(2026, 7, 9, 20), True), (utc(2026, 12, 9, 5, 29), False), (utc(2026, 12, 9, 5, 31), True)):   # summer time counts, and after days off there is one
+                Clock.at = at
+                self.assertEqual(server.due(), is_due, at)
+
+    def test_picture_sizes(self):
+        nyt = "https://static01.nyt.com/images/a-b-mediumSquareAt3X-v2.png"
+        self.assertEqual(server.sizes("nyt", [nyt], False), ["https://static01.nyt.com/images/a-b-mediumThreeByTwo440-v2.png", nyt])
+        self.assertEqual(server.sizes("bbc", ["https://ichef.bbci.co.uk/images/ic/240x135/a.jpg"], True)[0], "https://ichef.bbci.co.uk/images/ic/1024x576/a.jpg")
+        gu = [f"https://i.guim.co.uk/a.jpg?width={w}&s=x" for w in (140, 460, 700)]
+        self.assertEqual([server.sizes("guardian", gu, b)[0] for b in (False, True)], [gu[1], gu[2]])
+        self.assertEqual([server.kind_of(d) for d in (JPEG, b"RIFF....WEBP", b"RIFF....WAVE", b"<svg>", b"GIF89a")], ["image/jpeg", "image/webp", None, None, None])
+
+
+if __name__ == "__main__":
+    for port, who in ((PORT + 1, Papers), (PORT + 2, Claude)):
+        s = ThreadingHTTPServer(("127.0.0.1", port), who)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    unittest.main()
