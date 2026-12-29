@@ -31,13 +31,13 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
    - [ ] **Camera**: every photo and video is sent by itself, and the phone says when it is safely stored. Built and tested (PhoneOS branch `photo-sender`); works on a pretend phone; waits for the key, then a test on the real one
    - [ ] **Gallery**: shows the new photo library next to the home one. Built and tested the same way, same branch; waits for the key
 3. Nothing lost with the phone
-   - [ ] **Notes**: sync both ways, with old versions kept. Built (`keep/`, PhoneOS branch `photo-sender`) and works on a pretend phone; waits for the key and the shared server
+   - [ ] **Notes**: sync both ways, with old versions kept. Built (`keep/`, PhoneOS branch `photo-sender`) and works on a pretend phone; waits for the key
    - [ ] **Clock alarms and Maps places**: a copy, so a lost phone gets them back. Built and tested with Notes
    - [ ] **Authenticator**: a copy the phone encrypts first, so the server can't read the codes. Opened by a recovery code Andy writes on paper. Built (same branch): a wiped pretend phone got its codes back; waits for the key
    - [ ] **Files**: chosen folders back up by themselves; restore a whole phone. Built (`keep/` on branch `keep-files`, PhoneOS branch `photo-sender`); a new pretend phone got everything back; waits for the key
 4. Reading and listening
-   - [ ] **Podcasts and Reading**: use `shelf/`, with the same place in a book or episode on phone and web
-   - [ ] **Music**: use the new server when away or when home is down
+   - [ ] **Podcasts and Reading**: use `shelf/`, with the same place in a book or episode on phone and web. Built and tested (PhoneOS branch `homeos-phone`, which has all the phone work together); waits for the key
+   - [ ] **Music**: use the new server when away or when home is down. Built, same branch; waits for the key. It plays only what has been uploaded there
 5. Keeping in touch
    - [ ] **Calendar and Contacts**: HomeOS is the account they sync with
    - [ ] **Mail**: HomeOS watches the inbox and tells the phone, instead of a check every 5 minutes
