@@ -468,7 +468,8 @@ function draw() { ({foryou: drawForYou, search: drawSearch, newest: drawNewest, 
 async function load(show = true) {   // without show, the page stays as it is, so nothing moves under his hand
   let at, got
   do { at = changes; got = await api("state?count=" + count) } while (at !== changes)   // something was sent meanwhile, so this may be from before it
-  now = got
+  if (now && got.page !== now.page && !$("box").open && !unsaved() && !$("which").value.trim()) { location.reload(); return new Promise(() => {}) }   // the app was updated since this page was opened, and the two may not understand each other
+  now = {...got, page: now ? now.page : got.page}
   $("away").hidden = !now.away
   if (now.away) $("away").textContent = `YouTube can't be reached right now${now.away.since ? `, last time was ${ago(now.away.since)}` : ""}. What's here still works, and it keeps trying.`
   if (show) draw()

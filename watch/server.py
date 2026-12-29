@@ -584,6 +584,8 @@ def lesson(cards, followed):
 # ---- What the page asks for
 
 NOBODY = {"bio": "", "interests": []}
+with open(HERE + "/index.html", "rb") as f:
+    PAGE = sha256(f.read()).hexdigest()[:12]   # so that a page left open notices an update
 
 
 def pace():
@@ -638,7 +640,7 @@ def state(count):
     loading = db("SELECT count(*) AS n FROM channels WHERE starter AND NOT good AND NOT fails")[0]["n"]
     unmatched = [] if loading else [i for i, roots in wishes(me)[0] if not any(suits(i, roots, tells(v), v["channel"])[2] for v in videos)]
     good = db("SELECT max(good) AS at FROM channels")[0]["at"]
-    return {"me": me, "pace": pace(), "going": [{**v, "what": what.get(v["id"])} for v in going], "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
+    return {"page": PAGE, "me": me, "pace": pace(), "going": [{**v, "what": what.get(v["id"])} for v in going], "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
             "gone": [{"id": m["video"], "title": m["title"], "liked": m["liked"], "watched": m["watched"]} for m in gone], "unmatched": unmatched, "taste": [{**c, "what": what.get(c["id"])} for c in cards], "lesson": lesson(cards, followed), "loading": loading, "claude": claude, "away": {"since": good} if MISSED > 2 else None}
 
 

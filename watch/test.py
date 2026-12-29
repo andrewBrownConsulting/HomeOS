@@ -257,6 +257,9 @@ class Running(unittest.TestCase):
             self.assertEqual(post("/api/pace", on=True, speed=bad)[0], 400, bad)
         self.assertEqual(state()["pace"], {"on": True, "speed": 4.3})
 
+    def test_page_notices_an_update(self):
+        self.assertEqual(state()["page"], sha256(open("index.html", "rb").read()).hexdigest()[:12])
+
     def test_new(self):
         self.assertEqual(call("GET", "/api/video/zzzzzzzzzzz")[0], 404)
         follow(chan("a"))
