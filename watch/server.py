@@ -733,7 +733,7 @@ SEEN, SEEN_LOCK, SEEN_MOST, FETCHING = OrderedDict(), threading.Lock(), 24 * 2**
 
 def picture(kind, id_):
     if kind == "channel":
-        addresses = [c["picture"] for c in db("SELECT picture FROM channels WHERE id = ?", id_) if c["picture"]]
+        addresses = [c["picture"] for c in db("SELECT picture FROM channels WHERE id = ?", id_) if c["picture"]] or [FACES[i] for i in [id_] if i in FACES]
     else:
         known = db("SELECT id FROM videos WHERE id = ? UNION SELECT id FROM places WHERE id = ?", id_, id_) or any(c["id"] == id_ for c in setting("taste", [])) or id_ in FOUND
         addresses = [f"https://i.ytimg.com/vi/{id_}/{size}.jpg" for size in ("hq720" if kind == "big" else "sddefault", "hqdefault")] if known else []
@@ -822,7 +822,7 @@ def transcript(id_):
     return lines
 
 
-FOUND = {}   # what the last searches found, by ID, so that those can be shown, liked and refused too
+FOUND, FACES = {}, {}   # the videos the last searches found, by ID, so that those can be shown, liked and refused too, and the pictures of the channels
 
 
 @lru_cache(50)
@@ -840,19 +840,29 @@ def search(words, hour):
             age = re.search(r"(\d+) (minute|hour|day|week|month|year)s? ago", text(v.get("publishedTimeText")))
             found[id_] = {"id": id_, "title": text(v["title"]), "channel": channel, "name": text(v["ownerText"]), "long": text(v.get("lengthText")),
                           "at": time.time() - int(age[1]) * {"minute": 60, "hour": HOUR, "day": DAY, "week": 7 * DAY, "month": 30.5 * DAY, "year": 365.25 * DAY}[age[2]] - 60 if age else None}
+    channels = {}
+    for c in inside(got, "channelRenderer"):
+        id_, face = str(c.get("channelId")), next((str(t.get("url")) for t in reversed((c.get("thumbnail") or {}).get("thumbnails") or [])), "")
+        if re.fullmatch(r"UC[A-Za-z0-9_-]{22}", id_) and text(c.get("title")) and id_ not in channels and len(channels) < 3:
+            channels[id_] = {"id": id_, "name": text(c["title"]), "size": next((t for t in (text(c.get("subscriberCountText")), text(c.get("videoCountText"))) if "subscriber" in t), "")}   # YouTube puts it in either
+            if face:
+                FACES.pop(id_, None)
+                FACES[id_] = "https:" + face if face.startswith("//") else face
     for id_, v in found.items():
         FOUND.pop(id_, None)
         FOUND[id_] = v
-    for id_ in list(FOUND)[:-500]:
-        FOUND.pop(id_, None)
-    return list(found.values())
+    for kept, most in ((FOUND, 500), (FACES, 200)):
+        for id_ in list(kept)[:-most]:
+            kept.pop(id_, None)
+    return {"channels": list(channels.values()), "videos": list(found.values())}
 
 
 def look_for(words):
     if not (words := " ".join(words.split())[:200]):
-        return []
+        return {"channels": [], "videos": []}
     marks = {m["video"]: m for m in db("SELECT video, liked, watched FROM marks")}
-    return [{**v, "liked": marks.get(v["id"], {}).get("liked", 0), "watched": marks.get(v["id"], {}).get("watched", 0)} for v in search(words.lower(), time.time() // HOUR)]
+    got = search(words.lower(), time.time() // HOUR)
+    return {**got, "videos": [{**v, "liked": marks.get(v["id"], {}).get("liked", 0), "watched": marks.get(v["id"], {}).get("watched", 0)} for v in got["videos"]]}
 
 
 class Handler(BaseHTTPRequestHandler):

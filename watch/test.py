@@ -308,14 +308,28 @@ class Running(unittest.TestCase):
         SAY[at] = 200, "application/json", json.dumps({"contents": [one(id_), one("../../../etc"), one("abcdefghij2", publishedTimeText=None, lengthText=None), one("abcdefghij3", ownerText={}), {"videoRenderer": {}}, one(id_)]}).encode()
         self.assertEqual(call("GET", "/picture/video/" + id_)[0], 404)
         code, got = call("POST", "/api/search", {"words": " How  it works "})[:2]
-        self.assertEqual((code, [(v["id"], v["title"], v["name"], v["channel"], v["long"], v["liked"]) for v in got]), (200, [(id_, "<b>How</b> it works", "Some One", ch, "35:53", 0), ("abcdefghij2", "<b>How</b> it works", "Some One", ch, "", 0)]))
-        self.assertTrue(abs(time.time() - got[0]["at"] - 2 * 365.25 * 86400) < 100 and got[1]["at"] is None)
+        self.assertEqual((code, [(v["id"], v["title"], v["name"], v["channel"], v["long"], v["liked"]) for v in got["videos"]]), (200, [(id_, "<b>How</b> it works", "Some One", ch, "35:53", 0), ("abcdefghij2", "<b>How</b> it works", "Some One", ch, "", 0)]))
+        self.assertTrue(abs(time.time() - got["videos"][0]["at"] - 2 * 365.25 * 86400) < 100 and got["videos"][1]["at"] is None)
+        self.assertEqual(got["channels"], [])
         self.assertEqual(call("GET", "/picture/video/" + id_)[0], 200)   # what was found can be seen and marked
         post("/api/mark", video=id_, liked=1)
-        self.assertEqual([v["liked"] for v in call("POST", "/api/search", {"words": "how it works"})[1]], [1, 0])
+        self.assertEqual([v["liked"] for v in call("POST", "/api/search", {"words": "how it works"})[1]["videos"]], [1, 0])
         self.assertEqual(sum(a.startswith(at) for a in ASKED), 1)   # asked once
         self.assertFalse(any("works" in a for a in ASKED))
-        self.assertEqual(call("POST", "/api/search", {"words": "  "})[:2], (200, []))
+        self.assertEqual(call("POST", "/api/search", {"words": "  "})[:2], (200, {"channels": [], "videos": []}))
+        who = lambda id_, name, **more: {"channelRenderer": {"channelId": id_, "title": {"simpleText": name}, **more}}
+        a = chan("a")
+        SAY[at] = 200, "application/json", json.dumps({"contents": [who(a, "<i>A</i>", thumbnail={"thumbnails": [{"url": "//yt3.ggpht.com/small"}, {"url": "//yt3.ggpht.com/face"}]}, subscriberCountText={"simpleText": "@a"}, videoCountText={"simpleText": "2M subscribers"}),
+            who("../../../etc", "Bad"), who(ch, ""), who(ch, "Some One", thumbnail={"thumbnails": [{"url": "http://127.0.0.1/x"}]}), who(a, "Again"), one(id_)]}).encode()
+        SAY["/yt3.ggpht.com/face"] = 200, "image/jpeg", b"\xff\xd8\xffface"
+        self.assertEqual(call("GET", "/picture/channel/" + a)[0], 404)
+        got = call("POST", "/api/search", {"words": "a"})[1]
+        self.assertEqual([(c["id"], c["size"]) for c in got["channels"]], [(a, "2M subscribers"), (ch, "")])
+        self.assertEqual(len(got["videos"]), 1)
+        self.assertEqual([call("GET", "/picture/channel/" + i)[0] for i in (a, ch)], [200, 404])   # its picture, but only from YouTube's hosts
+        SAY.pop("/www.youtube.com/")
+        self.assertEqual(follow(a)[0], 200)
+        self.assertIn(a, [c["id"] for c in state()["channels"]])
         SAY[at] = 429, "text/html", b""
         self.assertEqual(call("POST", "/api/search", {"words": "other"})[0], 503)
 

@@ -29,7 +29,7 @@ YouTube videos picked for you: from the channels you follow, what you write abou
   (CC BY-NC-SA 4.0). It is sent 4 letters of a scrambled video ID, which many videos share. Only `sponsor` parts, not a channel's own adverts.
 - **Your pace**: videos speed up and slow down so that you hear a set number of words per second, from 1 to 8, up to YouTube's limit of 2×. It counts syllables in
   the transcript, which the server asks YouTube for as its "Show transcript" button does, and which can also be read and clicked under the video.
-- **Search** at the top looks through all of YouTube, when you ask and not before.
+- **Search** at the top looks through all of YouTube, when you ask and not before. Channels that match come first, each with a Follow button.
 - **Everything kept** is in one SQLite file in the volume.
 
 ## When YouTube says no
