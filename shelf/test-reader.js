@@ -123,6 +123,33 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   ok("it stops at the end, and doesn't start another", await wide.evaluate(() => { const a = document.getElementById("audio"); return a.paused && a.ended; }), true);
   await small.click("#stop"); await small.waitForTimeout(500);
   ok("closing a page left open doesn't put back its old place", await small.evaluate(async () => { const e = (await (await fetch("/api/shelf")).json()).shows.find(s => s.title === "The Test Garden").episodes[2]; return [e.done, e.at > 58]; }), [true, true]);
+
+  // Chapters. Each episode is played by the button beside its title.
+  const pick = async (page, n) => { await page.click(`.episode:has(b:text-is("Episode ${n}")) button[aria-label="Play Episode ${n}"]:visible`); await page.waitForFunction(() => playing.ready && playing.chapters && playing.checked); };
+  const now = page => page.evaluate(() => [Math.round(audio.currentTime), document.getElementById("chapter").textContent.slice(0, 18), chapter]);
+  for (const page of [small, wide]) { await page.reload(); await page.waitForSelector("#shows summary"); await page.click("summary:has-text('Chapter Show')"); }
+  await pick(small, 3); await small.click("#play");
+  ok("before the first chapter it only says there are some", await small.evaluate(() => { audio.currentTime = 0; return new Promise(r => setTimeout(() => r([document.getElementById("chapter").textContent, chapter]), 500)); }), ["Chapters", -1]);
+  await small.click("#later"); await small.waitForTimeout(300); await small.click("#later"); await small.waitForTimeout(300);
+  ok("next chapter", await now(small), [21, "<b>The middle</b> ", 1]);
+  await shot(small, "phone-chapter");
+  ok("the player fits on a phone", await small.evaluate(() => [document.documentElement.scrollWidth, ...[...document.querySelectorAll("#player button, #player select")].map(b => b.getBoundingClientRect()).filter(b => b.left < 0 || b.right > innerWidth || b.height < 44)]), [390]);
+  await small.click("#chapter"); await shot(small, "phone-chapters");
+  ok("the list has every chapter and its time, with this one marked", await small.evaluate(() => [...document.querySelectorAll("#chapters li button")].map(b => [b.firstChild.textContent, b.lastChild.textContent.slice(0, 18), b.getAttribute("aria-current")])), [["0:02", "The start", null], ["0:21", "<b>The middle</b> ", "true"], ["0:45", "The end", null]]);
+  ok("and names are only ever text", await small.evaluate(() => document.querySelectorAll("#chapters li b, #chapters li img, #player b b").length + (window.pwned || 0)), 0);
+  await small.click("#chapters li:last-child button"); await small.waitForTimeout(300);
+  ok("tapping one goes there", [await now(small), await small.evaluate(() => [document.getElementById("chapters").open, document.getElementById("later").ariaDisabled])], [[45, "The end", 2], [false, "true"]]);
+  await small.click("#earlier"); await small.waitForTimeout(300); ok("previous chapter", await now(small), [21, "<b>The middle</b> ", 1]);
+  await small.evaluate(() => jump(30)); await small.waitForTimeout(300); await small.click("#earlier"); await small.waitForTimeout(300);
+  ok("or back to the start of this one, once into it", await now(small), [21, "<b>The middle</b> ", 1]);
+  await pick(wide, 2); await wide.click("#play"); await wide.focus("#chapter"); await wide.keyboard.press("Enter"); await wide.waitForTimeout(200);
+  ok("by keyboard, the list opens at this chapter", await wide.evaluate(() => document.activeElement.textContent), "0:00Intro");
+  await wide.keyboard.press("Tab"); await wide.keyboard.press("Enter"); await wide.waitForTimeout(300);
+  ok("and goes to another, then back to the player", [await now(wide), await wide.evaluate(() => [document.activeElement.id, document.activeElement.ariaLabel])], [[20, "Guest & friend, at", 1], ["chapter", "Chapter: Guest & friend, at 10:30. Show all chapters"]]);
+  await wide.keyboard.press("Enter"); await wide.waitForTimeout(200); await shot(wide, "desktop-chapters"); await wide.keyboard.press("Escape");
+  await pick(wide, 1);
+  ok("an episode without chapters shows nothing about them", await wide.evaluate(() => [document.getElementById("chapter").checkVisibility(), document.body.className]), [false, "playing"]);
+  await small.click("#stop"); await wide.click("#stop");
   await small.click("#add"); await small.fill("#words", "garden"); await small.click("#ask button"); await small.waitForSelector("#found .episode");
   await shot(small, "phone-search");
   await small.click("#findclose"); await small.click("#tabbooks");
