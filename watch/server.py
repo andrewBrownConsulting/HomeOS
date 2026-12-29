@@ -38,7 +38,8 @@ AWAY = "YouTube can't be reached right now. Try again later."
 GIVEN, KEY_FILE = os.environ.get("ANTHROPIC_API_KEY", ""), DATA + "/claude.key"
 CLAUDE = bool(GIVEN)   # without a key, rank() does all the picking. use_key() has the last word
 MONTHLY = float(os.environ.get("CLAUDE_MONTHLY") or 5)   # dollars it may spend in a calendar month
-MODEL, PRICES = "claude-opus-5-6", (4e-6, 20e-6)   # dollars for one token in and one out
+OPUS, HAIKU = ("claude-opus-5-6", 4e-6, 20e-6), ("claude-haiku-5-5", .1e-6, .5e-6)   # dollars for one token in and one out. Haiku's are for up to 100,000 tokens in: beyond that both are five times as much
+MODELS = {"pick": OPUS, "tell": HAIKU}   # judging taste takes the better one, saying what a video is doesn't
 QUIET = float(os.environ.get("CLAUDE_QUIET", 120))   # seconds without a change before it picks again
 NO_WORDS = 0   # when to ask for transcripts again
 SHOWN, PICKS, TOLD, MOST, SECONDS = 300, 40, 25, 8000, 240   # videos it chooses from, picks, videos described at once, tokens in an answer, how long it may take
@@ -445,24 +446,30 @@ The videos, as number. title | channel | age | start of its description:
 Pick up to {PICKS}."""
 
 
+def price(job, tokens, answer):
+    """In dollars."""
+    model, in_, out = MODELS[job]
+    return (tokens * in_ + answer * out) * (5 if model == HAIKU[0] and tokens > 100_000 else 1)
+
+
 def ask_claude(job, text):
     """The list claude.py brings back, or None. Never past the month's money or the day's times."""
     global RETRY, TROUBLE
     with_ = os.environ["ANTHROPIC_API_KEY"]
     if not with_:   # it was taken away meanwhile
         return None
-    s, most = spent(), len(text.encode()) / 2 * PRICES[0] + MOST * PRICES[1] + .01   # more than it can cost
+    s, most = spent(), price(job, len(text.encode()) / 2, MOST) + .01   # more than it can cost
     if s["sum"] + most > MONTHLY:
         TROUBLE = "money"
     if s["sum"] + most > MONTHLY or s["times"][job] >= DAILY[job]:
         return None
     set_("spent", {**s, "sum": s["sum"] + most, "times": {**s["times"], job: s["times"][job] + 1}})   # first, so that a crash can't spend more than it counts
     try:
-        p = subprocess.run([sys.executable, HERE + "/claude.py"], input=json.dumps({"job": job, "text": text, "model": MODEL, "most": MOST, "seconds": SECONDS}), capture_output=True, text=True, timeout=SECONDS + 60)
+        p = subprocess.run([sys.executable, HERE + "/claude.py"], input=json.dumps({"job": job, "text": text, "model": MODELS[job][0], "most": MOST, "seconds": SECONDS}), capture_output=True, text=True, timeout=SECONDS + 60)
         got = json.loads(p.stdout)
     except (subprocess.TimeoutExpired, ValueError):
         got = {"error": "broken", "free": False}
-    cost = got["used"]["in"] * PRICES[0] + got["used"]["out"] * PRICES[1] if "used" in got else 0 if got.get("free") else most
+    cost = price(job, got["used"]["in"], got["used"]["out"]) if "used" in got else 0 if got.get("free") else most
     set_("spent", {**(s := spent()), "sum": max(0, s["sum"] - most + cost)})
     print(f"claude: {job} ${cost:.3f}", got.get("error", ""), got.get("code", ""), flush=True)
     if with_ != os.environ["ANTHROPIC_API_KEY"]:   # what went wrong with the old key says nothing about the new one
@@ -540,7 +547,7 @@ def said_in(v):
                 time.sleep(0 if STAND_IN else 2)   # gently
             words = re.sub(r"\[[^\]]*\]|♪", " ", " ".join(line[2] for line in transcript(v["id"]))).split()
             if len(words) > 50:
-                return "Said: " + " … ".join(" ".join(words[a:a + n]) for a, n in ([(0, 300), *((len(words) * i // 4, 100) for i in (2, 3)), (len(words) - 100, 100)] if len(words) > 1000 else [(0, 600)]))
+                return "Said: " + " … ".join(" ".join(words[a:a + n])[:n * 7] for a, n in ([(0, 300), *((len(words) * i // 4, 100) for i in (2, 3)), (len(words) - 100, 100)] if len(words) > 1000 else [(0, 600)]))   # in letters too: some languages write whole lines without a space
     except Refused:
         globals()["NO_WORDS"] = time.time() + HOUR
     return "Description: " + (v["long"] or "none")

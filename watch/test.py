@@ -587,14 +587,16 @@ class Picking(Running):
         until(lambda: state()["claude"]["at"] and any("I build bridges" in a for a in asked("Pick up to")))
         time.sleep(1)
         path, headers, q = Claude.asked[0]
-        self.assertEqual((path.split("?")[0], q["model"], q["output_config"]["effort"], q["max_tokens"]), ("/v1/messages", "claude-opus-5-6", "low", 8000))
+        self.assertEqual((path.split("?")[0], q["output_config"]["effort"], q["max_tokens"]), ("/v1/messages", "low", 8000))
+        until(lambda: asked("or else its description:"))
+        self.assertEqual({("Pick up to" in q["messages"][0]["content"], q["model"]) for _, _, q in Claude.asked}, {(True, "claude-opus-5-6"), (False, "claude-haiku-5-5")})
         self.assertIn("test-key", " ".join(headers.values()))
         listed = [l for l in asked("Pick up to")[-1].split("\n") if l.split(".")[0].isdigit()]
         self.assertTrue(200 < len(listed) <= 300, len(listed))
         now = state()
         self.assertTrue(all(listed[n].startswith(f"{n}. {v['title']} | ") for n, v in zip((3, 1), now["best"])))
         self.assertNotIn(first, [v["id"] for v in now["best"]])
-        self.assertEqual(now["claude"]["spent"], round(len(Claude.asked) * (10000 * 4e-6 + 2000 * 20e-6), 2))
+        until(lambda: state()["claude"]["spent"] == round(sum(10000 * 4e-6 + 2000 * 20e-6 if q["model"] == "claude-opus-5-6" else 10000 * .1e-6 + 2000 * .5e-6 for _, _, q in Claude.asked), 2))
         gone = now["best"][0]["id"]   # refused, it goes at once, without asking anyone
         post("/api/mark", video=gone, liked=-1)
         self.assertNotIn(gone, [v["id"] for v in state()["best"]])
@@ -616,8 +618,19 @@ class Picking(Running):
         self.stop(), self.start(ANTHROPIC_API_KEY="")   # without the key it is as before
         self.assertEqual((state()["claude"], [v["what"] for v in state()["best"] if v["what"]], len(asked("Pick up to"))), (None, [], times))
 
+    def test_prices(self):
+        self.assertAlmostEqual(server.price("pick", 200_000, 1000), .82)
+        self.assertAlmostEqual(server.price("tell", 100_000, 1000), .0105)
+        self.assertAlmostEqual(server.price("tell", 100_001, 1000), .0525, 5)
+        long, server.transcript = server.transcript, lambda id_: [[0, 0, "日本語の字幕です" * 5]] * 2000
+        db, server.db = server.db, lambda *a: [1]
+        try:
+            self.assertTrue(4000 < len(server.said_in({"id": "x", "long": ""})) < 4300)
+        finally:
+            server.transcript, server.db = long, db
+
     def test_never_past_the_money(self):
-        self.stop(), self.start(CLAUDE_MONTHLY="0.1")
+        self.stop(), self.start(CLAUDE_MONTHLY="0.01")
         self.ready()
         follow(chan("a"))
         post("/api/me", bio="I build bridges", was="")
@@ -625,6 +638,10 @@ class Picking(Running):
         time.sleep(1)
         self.assertEqual((Claude.asked, state()["claude"]["spent"], bool(state()["best"])), ([], 0, True))
         self.assertEqual({v["what"] for v in state()["best"]}, {None})
+        self.stop(), self.start(CLAUDE_MONTHLY="0.1")   # too little for picking, enough for saying what they are
+        until(lambda: state() and Claude.asked)
+        time.sleep(1), state()
+        self.assertEqual({q["model"] for _, _, q in Claude.asked}, {"claude-haiku-5-5"})
 
     def test_when_it_goes_wrong(self):
         self.ready()
@@ -637,7 +654,7 @@ class Picking(Running):
             until(lambda: state()["claude"]["trouble"])
             time.sleep(0.8)   # and it isn't asked again right away
             now = state()
-            self.assertEqual((now["claude"]["trouble"], len(Claude.asked), now["claude"]["spent"] == 0, bool(now["best"])), (trouble, 1, free, True))
+            self.assertEqual((now["claude"]["trouble"], len(Claude.asked), json.loads(self.db("SELECT value FROM settings WHERE name = 'spent'")[0])["sum"] == 0, bool(now["best"])), (trouble, 1, free, True))
 
 
 for name in [n for n in dir(Running) if n.startswith("test_")]:
