@@ -31,6 +31,8 @@
   .play:hover .art { filter: brightness(1.12); }
   .play b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 10px 0 2px; font-weight: 600; overflow-wrap: anywhere; }
   .play small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .art u { position: absolute; inset: auto 0 0; height: 5px; background: #0f0f14b3; } .art u::before { content: ""; display: block; height: 100%; width: var(--done); background: #3b82f6; }
+  #pile .grid { display: flex; gap: 20px; overflow-x: auto; margin: 0 -16px; padding: 4px 16px 12px; scroll-padding: 16px; } #pile .card { flex: none; width: min(320px, 84vw); }
   .what { margin: 6px 0 0; color: #d4d4de; font-size: 15px; overflow-wrap: anywhere; } #boxwhat { max-width: 70ch; }
   .why { margin: 4px 0 0; color: #93c5fd; font-size: 14px; overflow-wrap: anywhere; }
   .acts { display: flex; gap: 8px; margin-top: auto; padding-top: 10px; } .acts button { padding: 0 14px; font-size: 15px; }
@@ -104,7 +106,7 @@ const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.cr
 let now = null, part = "foryou", count = STEP, noteTimer = 0, card = null, changes = 0   // now: the server's last answer. card: which one of the taste test is shown. changes: how many were sent
 
 async function api(path, body) {
-  const r = await fetch("api/" + path, {redirect: "manual", ...body && {method: "POST", headers: {"X-HomeOS": "1"}, body: JSON.stringify(body)}}).catch(() => { changes++; throw Error("No connection. Try again.") })
+  const r = await fetch("api/" + path, {redirect: "manual", keepalive: path === "place", ...body && {method: "POST", headers: {"X-HomeOS": "1"}, body: JSON.stringify(body)}}).catch(() => { changes++; throw Error("No connection. Try again.") })
   if (r.type === "opaqueredirect") { location.reload(); throw Error("Signing in again") }
   const got = await r.json().catch(() => ({}))
   if (body) changes++
@@ -129,16 +131,20 @@ function face(c) {   // the first letter, until or instead of the picture
 
 // ---- Cards
 const pressed = (b, on) => b.setAttribute("aria-pressed", String(!!on))
-async function set(v, change) { await api("mark", {video: v.id, ...change}); Object.assign(v, change); for (const list of [now.best, now.newest]) for (const o of list) if (o.id === v.id) Object.assign(o, change) }
+const put = (v, change) => { Object.assign(v, change); for (const list of [now.best, now.newest, now.going]) for (const o of list) if (o.id === v.id) Object.assign(o, change) }
+async function set(v, change) { await api("mark", {video: v.id, ...change}); put(v, change) }
+const clock = s => { s = Math.floor(s); const two = n => String(n).padStart(2, "0"), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? `${h}:${two(m)}` : m) + ":" + two(s % 60) }
+const begun = v => !v.watched && now.going.find(g => g.id === v.id && !g.watched)   // where he is in it, if he is
 function videoCard(v, leaves) {   // leaves: in "For you", what is watched or refused goes away
-  const about = [v.name, v.at && ago(v.at), v.long].filter(Boolean).join(" · "), art = el("span", {className: "art"}, pic("video", v.id))
+  const about = [v.name, v.at && ago(v.at), v.long].filter(Boolean).join(" · "), art = el("span", {className: "art"}, pic("video", v.id)), bar = el("u"), left = el("small")
   if (v.new || v.short) art.append(el("i", {className: v.new ? "new" : "", textContent: [v.new && "New to you", v.short && "Short"].filter(Boolean).join(" · ")}))
   const like = el("button", {textContent: "Like"}), no = el("button", {textContent: "Not for me"}), seen = el("button", {textContent: "Watched"})
-  const c = el("article", {className: "card"}, el("button", {className: "play", onclick: () => play(v)}, art, el("b", {textContent: v.title}), el("small", {textContent: about})),
+  const c = el("article", {className: "card"}, el("button", {className: "play", onclick: () => play(v)}, art, el("b", {textContent: v.title}), el("small", {textContent: about}), left),
     ...v.what ? [el("p", {className: "what", textContent: v.what})] : leaves && v.reason ? [el("p", {className: "why", textContent: v.reason})] : [], el("div", {className: "acts"}, like, no, seen))
   const body = [...c.childNodes]
   c.draw = () => {
     pressed(like, v.liked > 0); pressed(no, v.liked < 0); pressed(seen, v.watched)
+    const at = begun(v); left.hidden = !at; if (at) { bar.style.setProperty("--done", 100 * at.place / at.length + "%"); art.append(bar); left.textContent = `${clock(at.length - at.place)} left` } else bar.remove()
     const gone = !!leaves && (v.liked < 0 || !!v.watched)
     if (!gone) c.before = {liked: v.liked, watched: v.watched}
     if (gone === !!c.gone) return
@@ -165,12 +171,19 @@ function drawForYou() {
   const at = $("foryou"); at.replaceChildren()
   if (now.claude?.at) at.append(el("p", {className: "soft", textContent: `Claude picked these ${ago(now.claude.at)}.`}))
   if (halfway()) at.append(el("p", {className: "line"}, link(`Carry on with the taste test (${answered()} of ${now.taste.length})`, "#taste")))
-  const best = now.best.filter(v => v.liked >= 0 && !v.watched)
+  at.prepend(el("div", {id: "pile"})); drawPile()
+  const best = now.best.filter(v => v.liked >= 0 && !v.watched && !begun(v))
   if (best.length) return grid(at, best, true, now.more.best)
   const blank = !now.channels.length && !now.me.bio && !now.me.interests.length && !answered()
   at.append(el("div", {className: "hello"}, el("h2", {textContent: blank ? "What do you like to watch?" : "Nothing new for you right now"}),
     el("p", {className: "soft", textContent: blank ? "Start with a quick taste test, or say it yourself. It then picks videos for you, and learns from what you like." : now.loading ? "The first videos are still on their way from YouTube." : unmatched() + "More channels, interests or answers will bring more."}),
     el("div", {className: "line"}, link(now.taste.length ? "Taste test" : "Start the taste test", "#taste", true), link("Add channels", "#channels"), link("About me", "#me"))))
+}
+function drawPile() {   // on its own, so that the videos below stay as they are
+  const at = $("pile"), had = at?.contains(document.activeElement) && document.activeElement.closest(".card")?.video.id, going = now.going.filter(begun); if (!at) return
+  at.hidden = !going.length; at.replaceChildren(); if (!going.length) return
+  at.append(el("h2", {textContent: "Carry on watching"})); grid(at, going, true); at.append(el("h2", {textContent: "Picked for you", style: "margin-top: 28px"}))
+  if (had) (Object.values(at.querySelectorAll(".card")).find(c => c.video.id === had) || at).querySelector(".play").focus({preventScroll: true})
 }
 function drawNewest() {
   const at = $("newest"); at.replaceChildren()
@@ -305,11 +318,15 @@ function drawTaste(moved) {
 }
 
 // ---- Watching. Only here does anything come from YouTube, and it learns which site asks, not which page
-let opened = "", shown = null, state = -1, since = 0, played = 0, skips = []   // the video in the player, what the player last said it was doing, since when, how long it has really played, and its sponsored parts
+let opened = "", shown = null, state = -1, since = 0, played = 0, skips = []   // the video in the player, the same if watching it counts, what the player last said it was doing, since when, how long it has really played, and its sponsored parts
+let spot = 0, long = 0, kept = 0   // where he is in it, how long it is, 0 if it is live, and the place last sent
 function heard(e) {   // the player tells the page around it how it goes, once asked
   if (!$("box").open || e.origin !== "https://www.youtube-nocookie.com" || e.source !== $("screen").firstChild?.contentWindow) return
   let said; try { said = JSON.parse(e.data) } catch { return }
   const is = said.event === "onStateChange" ? said.info : said.info?.playerState
+  if (said.info?.videoData?.isLive) long = -1
+  if (long >= 0 && said.info?.duration > 0) long = said.info.duration
+  if (typeof said.info?.currentTime === "number" && played > 1000) spot = said.info.currentTime   // not before it really plays, as it may first say 0
   if (typeof is === "number") tick(is)
   if (typeof said.info?.playbackRate === "number") rate = said.info.playbackRate
   if (typeof said.info?.currentTime === "number") follow_(said.info.currentTime)
@@ -323,7 +340,8 @@ const tell = (func, ...args) => $("screen").firstChild?.contentWindow.postMessag
 function tick(is = state) {
   const t = Date.now(); if (state === 1) played += t - since
   since = t; state = is
-  if (shown && !shown.watched && (played >= 60000 || state === 0)) { const v = shown; shown = null; shift(v, {watched: 1}).then(() => say("Marked as watched.")).catch(() => {}) }   // a minute in, or at its end
+  if (state === 0 && long > 0 && played > 1000) spot = long
+  if (Math.abs(spot - kept) >= (state === 1 ? 10 : 1)) keep()   // every 10 seconds, and at once when it stops
 }
 
 // ---- The pace. It follows how fast people talk, from the transcript, so that every video is heard at the same words per second. As in Andy's own browser extension.
@@ -366,21 +384,34 @@ const showPace = () => { $("wordsnow").textContent = `${(+$("words").value).toFi
 $("words").oninput = showPace
 $("words").onchange = () => setPace({speed: +$("words").value, on: true})
 
-const shift = async (v, change) => { await set(v, change); document.querySelectorAll(".card").forEach(c => c.video.id === v.id && c.draw()) }
+async function keep() {
+  const v = shown, place = spot
+  if (!v || long <= 0 || !place || place === kept) return
+  kept = place; const g = begun(v); if (g) Object.assign(g, {place, length: long})
+  try {
+    const {watched} = await api("place", {video: v.id, place, length: long})
+    if (watched !== v.watched) { put(v, {watched}); redraw(v); if (watched) say("Marked as watched.") }
+  } catch { setTimeout(() => { if (shown === v && kept === place) kept = 0 }, 5000) }   // then it tries again
+}
+const redraw = v => document.querySelectorAll(".card").forEach(c => c.video.id === v.id && c.draw())
+addEventListener("pagehide", keep); addEventListener("visibilitychange", () => { if (document.hidden) keep() })
+const shift = async (v, change) => { await set(v, change); redraw(v) }
 addEventListener("message", heard)
 setInterval(() => { if ($("box").open) { tick(); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', "https://www.youtube-nocookie.com") } }, 1000)
 function play(v) {
   const known = now.channels.some(c => c.id === v.channel), marks = () => { pressed($("boxlike"), v.liked > 0); pressed($("boxno"), v.liked < 0) }
   const change = change => attempt(async () => { await shift(v, change); marks() })
-  $("screen").replaceChildren(el("iframe", {title: v.title, allowFullscreen: true, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`}))
+  const from = part !== "taste" && begun(v)
+  $("screen").replaceChildren(el("iframe", {title: v.title, allowFullscreen: true, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}${from ? "&start=" + Math.floor(from.place) : ""}`}))
   $("boxname").textContent = v.title; $("boxwhat").textContent = v.what || ""; $("boxwhat").hidden = !v.what; $("boxabout").textContent = [v.name, v.at && ago(v.at)].filter(Boolean).join(" · "); $("there").href = "https://www.youtube.com/watch?v=" + v.id
   $("boxlike").hidden = $("boxno").hidden = part === "taste"; $("boxlike").onclick = () => change({liked: v.liked > 0 ? 0 : 1}); $("boxno").onclick = () => change({liked: v.liked < 0 ? 0 : -1}); marks()
   $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { await follow({id: v.channel}); $("boxfollow").hidden = true; $("shut").focus(); say(`You follow ${v.name} now.`) })
-  opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []
+  opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []; spot = long = kept = 0
   api("sponsored/" + v.id).then(got => { if (opened === v.id) skips = got }).catch(() => {})   // without it, the video just plays
   lines = null; times = []; talk = 0; rate = asked = 1; line = -1; $("said").hidden = true; $("said").open = false; $("pacenow").textContent = ""; drawPace()
   api("transcript/" + v.id).then(got => { if (opened === v.id) learn(got) }).catch(() => { if (opened === v.id) learn([]) })
   $("box").showModal(); $("shut").focus()
+  if (from) say(`Carrying on from ${clock(from.place)}. `, el("button", {className: "undo", textContent: "Start again", onclick: () => { tell("seekTo", 0, true); $("note").hidden = true }}))
 }
 // A phone may only let the player itself fill the screen, so there the player fills the page instead
 const fill = on => { $("box").classList.toggle("fill", on); $("full").textContent = on ? "Exit full screen" : "Full screen" }
@@ -390,7 +421,10 @@ $("full").onclick = async () => {
   try { if (!go) throw 0; await go.call(s); s.firstChild?.focus() } catch { fill(true) }
 }
 $("box").oncancel = e => { if ($("box").classList.contains("fill")) { e.preventDefault(); fill(false) } }
-$("box").onclose = () => { fill(false);  shown = null; $("screen").replaceChildren(); document.body.append($("note")); [...document.querySelectorAll(".card")].find(c => c.gone && c.video.id === opened)?.querySelector(".undo").focus() }
+$("box").onclose = () => {
+  fill(false); const sent = keep(); shown = null
+  sent.then(() => load(false)).then(() => { document.querySelectorAll(".card").forEach(c => c.draw()); if (!$("box").open && part === "foryou") drawPile() }).catch(() => {})
+  $("screen").replaceChildren(); document.body.append($("note")); [...document.querySelectorAll(".card")].find(c => c.gone && c.video.id === opened)?.querySelector(".undo").focus() }
 $("shut").onclick = () => $("box").close()
 $("box").onclick = e => { if (e.target === $("box")) $("box").close() }
 
@@ -424,7 +458,7 @@ async function arrive() {   // from the front page, straight to one video. The a
 }
 document.querySelector("header a").onclick = e => { e.preventDefault(); if (location.hash.length > 1) location.hash = ""; else turn() }
 setInterval(() => { if (!document.hidden && !$("box").open && (!now || part === "foryou" && !now.best.length)) load(!now).then(() => part === "foryou" && now.best.length && draw()).catch(() => {}) }, 5000)
-const renew = () => { if (!document.hidden && !$("box").open) load(false).then(() => part === "me" && !$("gone").contains(document.activeElement) && drawMe()).catch(() => {}) }
+const renew = () => { if (!document.hidden && !$("box").open) load(false).then(() => { if (part === "me" && !$("gone").contains(document.activeElement)) drawMe(); if (part === "foryou" && !$("pile")?.querySelector(".undo")) drawPile() }).catch(() => {}) }
 setInterval(renew, 300000); addEventListener("visibilitychange", renew)   // also on coming back to it, as another device may have changed something
 arrive()
 </script>

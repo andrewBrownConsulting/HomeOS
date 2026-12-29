@@ -269,6 +269,37 @@ class Running(unittest.TestCase):
         self.assertNotIn(id_, [v["open"][6:] for v in call("GET", "/api/new")[1]])
         self.assertEqual(call("GET", "/api/video/" + id_)[1]["watched"], 1)
 
+    def test_carrying_on(self):
+        follow(chan("a"))
+        one, two, three = [v["id"] for v in state()["newest"]][:3]
+        pile = lambda: [(v["id"], v["place"]) for v in state()["going"]]
+        at = lambda id_, place, length=1000: post("/api/place", video=id_, place=place, length=length)
+        self.assertEqual((at(one, 5)[1], pile()), ({"watched": 0}, []))   # only looked at
+        at(one, 300.5), at(two, 40)
+        self.assertEqual(pile(), [(two, 40), (one, 300.5)])   # the last one first
+        at(one, 310), at(two, 3)
+        self.assertEqual(pile(), [(one, 310), (two, 40)])   # back at the start by accident keeps the place
+        s = state()
+        self.assertFalse({one, two} & {v["id"] for v in s["best"]})
+        self.assertFalse({one, two} & {v["open"][6:] for v in call("GET", "/api/new")[1]})
+        self.assertTrue({one, two} <= {v["id"] for v in s["newest"]})
+        self.assertTrue(s["going"][0]["title"] and s["going"][0]["name"] and s["going"][0]["length"] == 1000)
+        post("/api/mark", video=two, watched=1)
+        self.assertEqual(pile(), [(one, 310)])
+        post("/api/mark", video=two, watched=0)
+        self.assertEqual(dict(pile())[two], 40)   # undone, with its place
+        post("/api/mark", video=two, liked=-1)
+        self.assertEqual(pile(), [(one, 310)])
+        self.assertEqual((at(one, 940)[1], at(one, 960)[1], pile()), ({"watched": 0}, {"watched": 1}, []))
+        self.assertIn(one, [v["id"] for v in state()["gone"]])
+        self.assertEqual((at(one, 100)[1], pile()), ({"watched": 0}, [(one, 100)]))   # once more
+        self.assertEqual((at(three, 9000, 10000)[1], at(three, 9890, 10000)[1]), ({"watched": 0}, {"watched": 1}))   # a long one, two minutes from its end
+        for place, length in ((-1, 10), (5, 0), ("x", 10), (None, 10), (float("nan"), 10), (5, float("inf"))):
+            self.assertEqual(at(one, place, length)[0], 400, (place, length))
+        self.assertEqual(at("zzzzzzzzzzz", 50)[0], 404)
+        post("/api/unfollow", id=chan("a"))
+        self.assertEqual((pile(), call("GET", "/api/video/" + one)[0]), ([(one, 100)], 200))   # stays, though the channel is gone
+
     def test_search(self):
         at, id_, ch = "/www.youtube.com/youtubei/v1/search", "abcdefghij1", chan("someone")
         one = lambda i, **more: {"videoRenderer": {"videoId": i, "title": {"runs": [{"text": "<b>How</b> it"}, {"text": " works"}]}, "ownerText": {"runs": [{"text": "Some One", "navigationEndpoint": {"browseEndpoint": {"browseId": ch}}}]},

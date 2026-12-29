@@ -22,7 +22,9 @@ YouTube videos picked for you: from the channels you follow, what you write abou
 - **About me** saves only what changed, so two open devices don't undo each other. If the bio changed on both, it asks which one to keep.
 - **Pictures** come through this server, only from YouTube's picture hosts, and the newest few hundred stay in memory.
 - **Nothing from Google loads until you play something.** Then YouTube's own player opens. YouTube refuses to play without knowing which site
-  asks, so that one frame sends the site's address, without the page. A minute of real playing, or reaching the end, counts as watched.
+  asks, so that one frame sends the site's address, without the page. Reaching the end counts as watched.
+- **Carry on watching**: once 10 seconds in, a video waits in its own pile at the top, and opens where you stopped, on any device. It leaves
+  the pile near its end, or with Watched or Not for me. The last 50 are shown.
 - **Sponsored parts are skipped**, with a way back, where viewers have marked them. Uses SponsorBlock data from https://sponsor.ajay.app/
   (CC BY-NC-SA 4.0). It is sent 4 letters of a scrambled video ID, which many videos share. Only `sponsor` parts, not a channel's own adverts.
 - **Your pace**: videos speed up and slow down so that you hear a set number of words per second, from 1 to 8, up to YouTube's limit of 2×. It counts syllables in
