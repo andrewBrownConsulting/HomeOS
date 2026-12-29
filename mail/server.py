@@ -2,6 +2,7 @@
 import base64
 import binascii
 import codecs
+import hashlib
 import http.client
 import imaplib
 import ipaddress
@@ -29,7 +30,7 @@ from email.utils import format_datetime, getaddresses, make_msgid
 from html import escape
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from itertools import groupby
+from itertools import takewhile
 from urllib.parse import parse_qs, quote, unquote_to_bytes, urljoin, urlsplit, urlunsplit
 
 DATA = os.environ.get("DATA", "/data")
@@ -77,7 +78,8 @@ CREATE INDEX IF NOT EXISTS by_place ON mail (place, thread, at, seen);
 CREATE INDEX IF NOT EXISTS by_msgid ON mail (msgid);
 CREATE TABLE IF NOT EXISTS links (account TEXT, msgid TEXT, thread TEXT, PRIMARY KEY (account, msgid)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS link_threads ON links (thread);
-CREATE TABLE IF NOT EXISTS sends (request TEXT PRIMARY KEY, state TEXT, why TEXT, msgid TEXT, at REAL);
+CREATE TABLE IF NOT EXISTS sends (request TEXT PRIMARY KEY, state TEXT, why TEXT, msgid TEXT, at REAL, what TEXT);
+CREATE TABLE IF NOT EXISTS tries (account TEXT, folder TEXT, validity INT, uid INT, n INT, at REAL, PRIMARY KEY (account, folder, validity, uid)) WITHOUT ROWID;
 CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5 (subject, people, text, tokenize = "unicode61 remove_diacritics 2");
 UPDATE sends SET state = 'unknown' WHERE state = 'sending';""")   # it was stopped in the middle of sending
 
@@ -178,8 +180,12 @@ def people(value):
     return out
 
 
-def section(parts, kind):
-    return next((p for p in parts if p["type"] == kind and not p.get("file")), None)
+def shown(parts, view):
+    """The parts that make up the message's words: as "text", or as "html" where it has that."""
+    return [p for p in parts if view in p.get("in", ())]
+
+
+html_in = lambda parts: any(p["type"] == "text/html" for p in parts)
 
 
 def named(params):
@@ -213,31 +219,39 @@ def safe_name(name):
 word = lambda x: lettered(bytes(x)) if isinstance(x, (bytes, bytearray)) else ""
 
 
-def structure(node, at="", depth=0, out=None):
+def structure(node):
     """The parts of a message, from what the server says about its build. At most 300, and 20 deep."""
-    out = [] if out is None else out
-    if not isinstance(node, list) or not node or depth > 20 or len(out) >= 300:
-        return out
-    if isinstance(node[0], list):
-        for n, kid in enumerate(node, 1):
-            if not isinstance(kid, list):
-                break
-            structure(kid, f"{at}.{n}" if at else str(n), depth + 1, out)
-        return out
-    settings = lambda x: {word(k).lower(): word(v)[:1000] for k, v in zip(x[::2], x[1::2])} if isinstance(x, list) else {}
-    node = node + [None] * 7
-    kind, params = f"{word(node[0])}/{word(node[1])}".lower()[:100], settings(node[2])
-    shown = next((x for x in node[7:] if isinstance(x, list) and x and word(x[0]).lower() in ("attachment", "inline")), [None])
-    name = named({**params, **settings(shown[1] if len(shown) > 1 else None)})
-    p = {"at": at or "1", "type": kind, "way": word(node[5]).lower()[:20], "size": int(node[6]) if word(node[6]).isdigit() else 0}
-    cid = word(node[3]).strip("<> ")[:200]
-    if not (kind in ("text/plain", "text/html") and not name and word(shown[0]).lower() != "attachment"):
+    out = []
+
+    def look(node, at, depth):
+        """Adds a part and what is in it. Returns which of them to show as text, and which as HTML."""
+        if not isinstance(node, list) or not node or depth > 20 or len(out) >= 300:
+            return [], []
+        if isinstance(node[0], list):
+            kids = [look(kid, f"{at}.{n}" if at else str(n), depth + 1) for n, kid in enumerate(takewhile(lambda x: isinstance(x, list), node), 1)]
+            if word(next((x for x in node if not isinstance(x, list)), None)).lower() != "alternative":   # one after the other, also with an attachment in between
+                return [p for k in kids for p in k[0]], [p for k in kids for p in k[1]]
+            texts, htmls = [k[0] for k in kids if k[0]], [k[1] for k in kids if k[1]]   # the same thing several times over
+            return next((k for k in texts if not html_in(k)), (texts or [[]])[0]), next((k for k in reversed(htmls) if html_in(k)), (htmls or [[]])[0])
+        settings = lambda x: {word(k).lower(): word(v)[:1000] for k, v in zip(x[::2], x[1::2])} if isinstance(x, list) else {}
+        node = node + [None] * 7
+        kind, params = f"{word(node[0])}/{word(node[1])}".lower()[:100], settings(node[2])
+        placed = next((x for x in node[7:] if isinstance(x, list) and x and word(x[0]).lower() in ("attachment", "inline")), [None])
+        name = named({**params, **settings(placed[1] if len(placed) > 1 else None)})
+        p = {"at": at or "1", "type": kind, "way": word(node[5]).lower()[:20], "size": int(node[6]) if word(node[6]).isdigit() else 0}
+        cid, apart = word(node[3]).strip("<> ")[:200], word(placed[0]).lower() == "attachment"
+        out.append(p)
+        if kind in ("text/plain", "text/html") and not name and not apart:
+            p["charset"] = params.get("charset", "")[:40]
+            return [p], [p]
         p["file"] = safe_name(name or {"message/rfc822": "message.eml", "text/calendar": "invitation.ics"}.get(kind, "attachment"))
-        if cid and word(shown[0]).lower() != "attachment" and kind.startswith("image/"):
+        if cid and not apart and kind.startswith("image/"):
             p["cid"] = cid
-    else:
-        p["charset"] = params.get("charset", "")[:40]
-    out.append(p)
+        return [], []
+
+    for view, parts in zip(("text", "html"), look(node, "", 0)):
+        for p in parts:
+            p.setdefault("in", []).append(view)
     return out
 
 
@@ -245,11 +259,20 @@ TOKEN = re.compile(rb'\s*(?:([()])|"([^"\\]*(?:\\.[^"\\]*)*)"|((?:[^\s()"\[]|\[[
 
 
 def parsed(data):
-    """The server's answers as nested lists: one for each message or folder."""
-    out, stack = [], [[]]
+    """The server's answers as nested lists: one for each message or folder. Of a list inside one, such as a message with
+    thousands of parts, only the first 8000 pieces are kept, as each takes much more memory here than in the answer."""
+    out, stack, room, deep = [], [[]], 8000, 0   # deep: how many lists it is inside of that aren't kept
     for item in data:
         text = item[0][:item[0].rfind(b"{")] if isinstance(item, tuple) else item or b""
         for m in TOKEN.finditer(text):
+            if deep:
+                deep += (m[1] == b"(") - (m[1] == b")")
+                continue
+            if len(stack) > 2:
+                room -= 1
+                if room < 0 and m[1] != b")":
+                    deep = int(m[1] == b"(")
+                    continue
             if m[1] == b"(":
                 stack.append([])
             elif m[1]:
@@ -261,10 +284,11 @@ def parsed(data):
             elif m[3]:
                 stack[-1].append(None if m[3].upper() == b"NIL" else m[3])
         if isinstance(item, tuple):
-            stack[-1].append(item[1])
+            if not deep and (len(stack) < 3 or room > 0):
+                stack[-1].append(item[1])
         elif len(stack) == 1:
             out.append(stack[0]) if stack[0] else None
-            stack = [[]]
+            stack, room, deep = [[]], 8000, 0
     return out
 
 
@@ -355,27 +379,53 @@ def web_address(raw):
 
 def claimed(text):
     """The hosts that a link's visible words seem to promise."""
-    found = []
-    for m in re.finditer(r"(?i)(https?://|www\.)?((?:[^\W_](?:[\w-]{0,62})\.)+[^\W\d_]{2,24})(?![\w@-])", unicodedata.normalize("NFKC", text[:2000]).replace("\u3002", ".")):
-        end = m[2].rsplit(".", 1)[1]
-        if not m[1] and (re.fullmatch(FILES_END, end.lower()) or re.fullmatch("[A-Z][a-z]+", end)):   # a file, or "the end.Next"
-            continue
-        try:
-            found.append(m[2].encode("idna").decode().lower().removeprefix("www."))
-        except UnicodeError:
-            found.append(m[2].lower())
-    return found
+    found, odd = [], 0
+    for m in re.finditer(r"(?i)(https?://)?([\w.-]{4,})(@?)", unicodedata.normalize("NFKC", text[:2000]).replace("\u3002", ".")[:4000]):
+        for run in re.split(r"\.{2,}", m[2]) if not m[3] else []:
+            labels = run.split(".")
+            while labels and not re.fullmatch(r"[^\W\d_]{2,24}", labels[-1]):
+                labels.pop()
+            start = next((n + 1 for n in range(len(labels) - 2, -1, -1) if not re.fullmatch(r"[^\W_][\w-]{0,62}", labels[n])), 0)
+            labels = labels[start:]
+            if len(labels) < 2 or not (m[1] or labels[0].lower() == "www") and (re.fullmatch(FILES_END, labels[-1].lower()) or re.fullmatch("[A-Z][a-z]+", labels[-1])):   # a file, or "the end.Next"
+                continue
+            host = ".".join(labels).lower()
+            if not host.isascii() and (odd := odd + 1) < 10:   # this takes long, and what is left as it is differs from every real host
+                try:
+                    host = host.encode("idna").decode().lower()
+                except UnicodeError:
+                    pass
+            found.append(host.removeprefix("www."))
+    return list(dict.fromkeys(found))
+
+
+HIDDEN = re.compile(r"display:\s*none|font(-size)?:\s*(0+(\.0*)?(?![\d.])|[0-3](\.\d*)?(px|pt)|0?\.[0-2])")
+SIZE = 2 * MB   # of a cleaned message. A small one can grow a lot, as each "&" is written as "&amp;"
 
 
 class Clean(HTMLParser):
-    def __init__(self, html, cids):
+    """HTML written anew, as bytes, with a note of where the pictures from the web go. "pieces": several make one message."""
+    def __init__(self, pieces, cids):
         super().__init__()
-        self.cids, self.out, self.open, self.remote, self.warnings, self.drop, self.link = cids, [], [], [], [], None, None
-        self.feed(html)
-        self.close()
-        self.end_link()
-        self.out.extend(f"</{t}>" for t in reversed(self.open))
-        self.out = [x for whole, some in groupby(self.out, lambda x: isinstance(x, str)) for x in (["".join(some)] if whole else some)]   # thousands of small pieces take much more memory
+        self.cids, self.out, self.holes, self.extra, self.body, self.cut = cids, bytearray(), [], 0, "", False
+        self.open, self.remote, self.warnings, self.drop, self.link, self.hidden = [], [], [], None, None, 0
+        for piece in [pieces] if isinstance(pieces, str) else pieces:
+            self.feed(piece)
+            self.close()
+            self.end_link()
+            for tag in reversed(self.open):
+                self.put(f"</{tag}>")
+            self.reset()
+            self.open, self.hidden, self.drop = [], 0, self.drop if self.cut else None
+
+    def put(self, text):
+        self.out += text.encode("utf-8", "replace")
+
+    def full(self):
+        if len(self.out) + self.extra > SIZE and not self.cut:
+            self.end_link()
+            self.cut, self.drop = True, ["", 1]   # nothing ends this, so all the rest is left out
+        return self.cut
 
     def say(self, text):
         if text not in self.warnings and len(self.warnings) < 5:
@@ -390,67 +440,96 @@ class Clean(HTMLParser):
         if self.drop:
             self.drop[1] += tag == self.drop[0]
             return
+        self.unseen()
         if tag in DROP:
             self.drop = [tag, 1]
             return
-        if tag not in TAGS or len(self.open) > 200:
+        if self.full() or tag not in TAGS and tag not in ("html", "body") or len(self.open) > 200:
             return
         attrs = {k: v or "" for k, v in reversed(attrs)}   # of two with one name, a browser takes the first
+        if tag not in TAGS:   # its colours go on our own page, or light text would stand on white
+            look = [f"{to}:{attrs[k]}" for k, to in (("bgcolor", "background-color"), ("text", "color")) if re.fullmatch(r"#?\w{1,30}", attrs.get(k, ""))]
+            look += [x for x in styles(attrs.get("style", "")).split(";") if re.match("background|color|font|direction|line-height|text-align", x)]
+            self.body = ";".join([self.body, *look])[:2000].strip(";")
+            return
         put = "".join(f' {k}="{escape(attrs[k])}"' for k in attrs if k in LOOKS and re.fullmatch(r"[\w#%.,\- ]{1,60}", attrs[k]))
         if "style" in attrs and (style := styles(attrs["style"])):
             put += f' style="{escape(style)}"'
+        else:
+            style = ""
+        if self.link and (put or tag not in ("b", "strong", "i", "em", "u", "wbr")):
+            self.link["plain"] = False
         if tag == "img":
             return self.picture(attrs, put)
         if tag == "a":
             self.end_link()
             put += self.start_link(attrs.get("href", ""))
-        self.out.append(f"<{tag}{put}>")
+        self.put(f"<{tag}{put}>")
         if tag not in VOID:
             self.open.append(tag)
+            if HIDDEN.search(style) and not self.unseen():
+                self.hidden = len(self.open)
+
+    def unseen(self):
+        """Whether this is inside something that can't be seen."""
+        self.hidden = self.hidden if len(self.open) >= self.hidden else 0
+        return bool(self.hidden)
+
+    def words(self, text):
+        """Notes what a link says: all of it, and what of that can be seen."""
+        if self.link:
+            self.link["text"] = (self.link["text"] + text[:2000])[:2000]
+            if not self.unseen():
+                self.link["seen"] = (self.link["seen"] + text[:2000])[:2000]
 
     def picture(self, attrs, put):
         alt, src = plain(attrs.get("alt", ""))[:200], attrs.get("src", "").strip()
-        if self.link:
-            self.link["text"] += f" {alt} "
+        self.words(f" {alt} ")
         if src.lower().startswith("cid:"):
             if (n := self.cids.get(unquote_to_bytes(src[4:]).decode("utf-8", "replace"))) is not None:
-                self.out.append(f'<img src="../picture/{n}" alt="{escape(alt)}"{put}>')
+                self.put(f'<img src="../picture/{n}" alt="{escape(alt)}"{put}>')
             return
         tiny = any(re.fullmatch(r"\s*[0-2](\.\d+)?(px)?\s*", attrs.get(k, "")) for k in ("width", "height"))   # only there to tell the sender that it was opened
         if (to := web_address("https:" + src if src.startswith("//") else src)) and not tiny and (to[0] in self.remote or len(self.remote) < 200):
             if to[0] not in self.remote:
                 self.remote.append(to[0])
-            self.out.append((self.remote.index(to[0]), alt, put))
+            self.holes.append((len(self.out), self.remote.index(to[0]), alt, put))
+            self.extra += len(alt) * 6 + len(put) + 200
 
     def start_link(self, href):
         if href.strip().lower().startswith("mailto:"):
             to = plain(unquote_to_bytes(href.strip()[7:].split("?")[0]).decode("utf-8", "replace"))[:254]
             if re.fullmatch(r"[^\s@<>\"]+@[\w.-]+", to):
-                self.link = {"to": "mailto:" + quote(to, safe="@+"), "host": to.rpartition("@")[2].lower(), "mail": to, "text": ""}
+                self.link = {"to": "mailto:" + quote(to, safe="@+"), "host": to.rpartition("@")[2].lower(), "mail": to}
         elif found := web_address(href):
-            self.link = {"to": found[0], "host": found[1], "mail": None, "text": ""}
+            self.link = {"to": found[0], "host": found[1], "mail": None}
         if not self.link:
             return ""
-        return f' href="{escape(self.link["to"])}" title="{escape(self.link["to"])}" target="_blank" rel="noopener noreferrer"'
+        self.link.update(text="", seen="", plain=True)
+        return f' href="{escape(self.link["to"])}" title="{escape(self.link["to"][:300])}" target="_blank" rel="noopener noreferrer"'
 
     def end_link(self):
-        """After each link stands where it really goes, unless its own words already say so."""
+        """After each link stands where it really goes, unless its words are nothing but that. Words that only look the same, or that were
+        styled in any way, don't count, as part of them may be hidden."""
         if not (link := self.link):
             return
         self.link = None
         if "a" in self.open:
             while (tag := self.open.pop()) != "a":
-                self.out.append(f"</{tag}>")
-            self.out.append("</a>")
-        host, words = link["host"].removeprefix("www."), claimed("".join(c for c in link["text"] if unicodedata.category(c) != "Cf"))
-        wrong = [w for w in words if w != host and not host.endswith("." + w) and not w.endswith("." + host)]
-        if link["mail"]:
-            wrong = [w for w in re.findall(r"[^\s<>()]+@[\w.-]+\w", link["text"]) if w.lower() != link["mail"].lower()] or wrong
+                self.put(f"</{tag}>")
+            self.put("</a>")
+        host, wrong = link["host"].removeprefix("www."), []
+        to = link["mail"] or host
+        for text in dict.fromkeys((link["seen"], link["text"])):
+            text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+            if link["mail"]:
+                wrong += [w for w in re.findall(r"(?<![^\s<>()@])[^\s<>()@]{1,64}@[\w.-]*\w", text) if w.lower() != to.lower()]
+            wrong += [w for w in claimed(text) if w != host and not host.endswith("." + w) and not w.endswith("." + host)]
         if wrong:
-            self.say(f"A link here says {wrong[0]}, but goes to {link['mail'] or host}.")
-            self.out.append(f'<span class="homeos wrong"> Really goes to {escape(link["mail"] or host)} </span>')
-        elif not words:
-            self.out.append(f'<span class="homeos"> {escape(link["mail"] or host)} </span>')
+            self.say(f"A link here says {wrong[0][:300]}, but goes to {to}.")
+            self.put(f'<span class="homeos wrong"> Really goes to {escape(to)} </span>')
+        elif not link["plain"] or not re.fullmatch(re.escape(to) if link["mail"] else r"(https?://)?(www\.)?" + re.escape(to) + r"([/?#]\S*)?", link["text"].strip(), re.I | re.A):
+            self.put(f'<span class="homeos"> {escape(to)} </span>')
 
     def handle_endtag(self, tag):
         if self.drop:
@@ -465,25 +544,28 @@ class Clean(HTMLParser):
                 if tag not in self.open:
                     return
             while (last := self.open.pop()) != tag:
-                self.out.append(f"</{last}>")
-            self.out.append(f"</{tag}>")
+                self.put(f"</{last}>")
+            self.put(f"</{tag}>")
 
     def handle_data(self, data):
-        if not self.drop:
-            if self.link:
-                self.link["text"] = (self.link["text"] + data)[:4000]
-            self.out.append(escape(data.replace("\0", "")))
+        if not self.drop and not self.full():
+            self.words(data)
+            self.put(escape(data.replace("\0", "")[:SIZE - len(self.out)]))
 
     def page(self, id_, pictures):
         show = lambda k, alt, put: f'<img src="../remote/{id_}/{k}" alt="{escape(alt)}"{put}>' if pictures else f'<span class="homeos">{escape(alt)}</span>' if alt else ""
-        return "".join(x if isinstance(x, str) else show(*x) for x in self.out)
+        out, done, all_ = [FRAME.encode(), f'<body style="{escape(self.body)}">'.encode()], 0, memoryview(self.out)
+        for at, *hole in self.holes:
+            out += all_[done:at], show(*hole).encode("utf-8", "replace")
+            done = at
+        return b"".join((*out, all_[done:], b"</body></html>"))
 
 
 FRAME = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Message</title><style>
-html { background: #fff; color: #1c1c26; font: 16px/1.5 system-ui, -apple-system, Roboto, sans-serif; } body { margin: 0; padding: 16px; overflow-wrap: break-word; }
+body { background: #fff; color: #1c1c26; font: 16px/1.5 system-ui, -apple-system, Roboto, sans-serif; margin: 0; padding: 16px; overflow-wrap: break-word; }
 img { max-width: 100%; height: auto; } blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid #d4d4dc; } pre { white-space: pre-wrap; } a { color: #1d4ed8; }
-.homeos { all: initial !important; font: 12px/1.4 system-ui, sans-serif !important; color: #5b5b6b !important; overflow-wrap: anywhere !important; } .homeos.wrong { color: #b91c1c !important; font-weight: 700 !important; }
-</style></head><body>"""
+.homeos { all: initial !important; font: 12px/1.4 system-ui, sans-serif !important; color: #5b5b6b !important; background: #fff !important; overflow-wrap: anywhere !important; } .homeos.wrong { color: #b91c1c !important; font-weight: 700 !important; }
+</style></head>"""
 
 
 # ---- Talking to the mail server
@@ -491,7 +573,7 @@ img { max-width: 100%; height: auto; } blockquote { margin: 8px 0; padding-left:
 class Imap(imaplib.IMAP4):
     """imaplib over TLS only, with a limit on how long and how large an answer may be, and with waiting for news (IDLE)."""
     def __init__(self, at):
-        self.buf, self.end, self.room, self.caps = bytearray(), time.monotonic() + 30, 32 * MB, set()
+        self.buf, self.end, self.room, self.pieces, self.caps = bytearray(), time.monotonic() + 30, 32 * MB, 3000, set()
         super().__init__(at[0], at[1], 15)
 
     def open(self, host="", port=993, timeout=None):
@@ -516,8 +598,12 @@ class Imap(imaplib.IMAP4):
         self.buf += data
 
     def read(self, size):
-        if size > 16 * MB:
+        self.pieces -= 1
+        if size > 16 * MB or self.pieces < 0:
             raise self.abort("too much")
+        return self.next(size)
+
+    def next(self, size):
         while len(self.buf) < size:
             self.more()
         data = bytes(self.buf[:size])
@@ -529,7 +615,7 @@ class Imap(imaplib.IMAP4):
         while (end := self.buf.find(b"\n", looked)) < 0:
             looked = len(self.buf)
             self.more()
-        return self.read(end + 1)
+        return self.next(end + 1)
 
     def send(self, data):
         self.sock.settimeout(45)
@@ -541,9 +627,9 @@ class Imap(imaplib.IMAP4):
     def socket(self):
         return self.sock
 
-    def do(self, name, *args, seconds=60):
+    def do(self, name, *args, seconds=60, room=32 * MB):
         """One command, which must work."""
-        self.end, self.room = time.monotonic() + seconds, 32 * MB
+        self.end, self.room, self.pieces = time.monotonic() + seconds, room, 3000
         kind, data = self.uid(name[4:], *args) if name.startswith("UID ") else getattr(self, name)(*args)
         if kind != "OK":
             said = b" ".join(d for d in data if isinstance(d, bytes)).upper()
@@ -603,7 +689,7 @@ class Account:
         self.version, self.lock, self.m, self.at, self.used = 0, threading.RLock(), None, None, 0   # version: how many changes he made here
         self.ear, self.bell = os.pipe()
         os.set_blocking(self.bell, False)
-        self.sent_due, self.tries, self.idles, self.moving = 0, {}, True, 0
+        self.sent_due, self.idles, self.moving = 0, True, 0
 
     def ring(self, sent=False):
         """Asks for a fresh look at the server."""
@@ -641,7 +727,7 @@ class Account:
         for place, names in PLACES.items():
             fits = [f for f, flags in folders if names[0] in flags] or [f for f, flags in folders if r"\noselect" not in flags and re.split(r"[/.]", f)[-1].lower() in names[1:]]
             if fits:
-                self.places[place] = fits[0]
+                self.places[place] = min(fits, key=lambda f: len(re.split(r"[/.]", re.sub(r"(?i)^inbox[/.]", "", f))))   # "Archive", and not "Clients/Archive"
         if self.gmail and "all" in self.places:
             self.places["archive"] = self.places["all"]
         self.done = True
@@ -688,6 +774,7 @@ class Account:
             forget(old + [r["id"] for r in db("SELECT id FROM mail WHERE place NOT IN ('inbox', 'sent') AND kept < ?", now - 7 * DAY)])
             db("DELETE FROM links WHERE account = ? AND thread NOT IN (SELECT thread FROM mail)", self.user)
             db("DELETE FROM sends WHERE at < ?", now - 30 * DAY)
+            db("DELETE FROM tries WHERE at < ?", now - 7 * DAY)
         with self.lock:
             if self.m and time.monotonic() - self.used > 300:
                 self.close()
@@ -732,15 +819,20 @@ class Account:
 
     def take(self, m, folder, validity, place, uids):
         """Fetches messages without marking them read, and keeps them. Returns their IDs here. One that keeps failing, or even
-        breaks the connection each time, is tried alone, and in the end kept as unreadable, so that it can't hold up the others."""
-        alone, out = [u for u in uids if self.tries.get((folder, u), 0) > 1], []
+        breaks the connection each time, is tried alone, and in the end kept as unreadable, so that it can't hold up the others.
+        The tries are counted on disk before each one, in case it even brings this server down."""
+        here = self.user, folder, validity
+        tries, out = {r["uid"]: r["n"] for r in db("SELECT uid, n FROM tries WHERE account = ? AND folder = ? AND validity = ?", *here)}, []
+        alone = [u for u in uids if tries.get(u, 0) > 1]
         for some in [[u for u in uids if u not in alone], *([u] for u in alone)]:
             if not some:
                 continue
-            for u in some:
-                self.tries[folder, u] = self.tries.get((folder, u), 0) + 1
+            with together():
+                for u in some:
+                    tries[u] = tries.get(u, 0) + 1
+                    db("INSERT OR REPLACE INTO tries VALUES (?, ?, ?, ?, ?, ?)", *here, u, tries[u], time.time())
             try:
-                found = self.fetch(m, some) if self.tries[folder, some[0]] < 5 else {some[0]: None}
+                found = self.fetch(m, some) if tries[some[0]] < 5 else {some[0]: None}
             except (imaplib.IMAP4.abort, OSError):
                 raise
             except (imaplib.IMAP4.error, Refused):
@@ -751,15 +843,16 @@ class Account:
             for u, row in found.items():
                 out.append(self.keep(folder, validity, place, u, row or {"at": time.time(), "subject": "(This message couldn't be read)", "seen": 1, "name": "", "addr": "", "people": {}, "msgid": f"<{secrets.token_hex(8)}@unreadable>",
                                                                          "refs": [], "gm": None, "parts": [], "size": 0, "cut": 1, "text": ""}))
-            for u in some:
-                self.tries.pop((folder, u), None)
+            with together():
+                for u in some:
+                    db("DELETE FROM tries WHERE account = ? AND folder = ? AND validity = ? AND uid = ?", *here, u)
         return out
 
     def fetch(self, m, uids):
         list_ = ",".join(map(str, uids))
         gm = " X-GM-THRID" if self.gmail else ""
-        got = fetched(m.do("UID FETCH", list_, f"(UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE{gm} BODY.PEEK[HEADER.FIELDS ({HEADS})]<0.{32 * KB}>)"))
-        rows, wanted = {}, {}
+        got = fetched(m.do("UID FETCH", list_, f"(UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE{gm} BODY.PEEK[HEADER.FIELDS ({HEADS})]<0.{32 * KB}>)", room=8 * MB))
+        rows, wanted, said = {}, {}, {}
         for u in uids:
             if u not in got:   # gone meanwhile
                 continue
@@ -768,16 +861,22 @@ class Account:
             except Exception:   # whatever a stranger thought of
                 rows[u] = None
                 continue
-            text, html = section(row["parts"], "text/plain"), section(row["parts"], "text/html")
-            if part := text or html:
+            words = shown(row["parts"], "text")
+            row["cut"] = len(words) > 8
+            for part in words[:8]:
                 wanted.setdefault(part["at"], {})[u] = part
         for at, parts in wanted.items():
             limit = 96 * KB if any(p["type"] == "text/html" for p in parts.values()) else 48 * KB
             texts = fetched(m.do("UID FETCH", ",".join(map(str, parts)), f"(UID BODY.PEEK[{at}]<0.{limit}>)"))
             for u, part in parts.items():
                 raw = texts.get(u, {}).get("BODY[") or b""
-                rows[u]["text"], rows[u]["cut"] = self.text(raw, part)
-                rows[u]["cut"] |= len(raw) >= limit
+                text, cut = self.text(raw, part)
+                said.setdefault(u, {})[at] = text
+                rows[u]["cut"] |= cut or len(raw) >= limit
+        for u, texts in said.items():   # in the order of the message
+            text = "\n\n".join(t for p in shown(rows[u]["parts"], "text") if (t := texts.get(p["at"])))
+            rows[u]["text"] = text[:20000]
+            rows[u]["cut"] |= len(text) > 20000
         return rows
 
     @staticmethod
@@ -797,7 +896,7 @@ class Account:
             at = datetime.strptime(word(got.get("INTERNALDATE")).strip(), "%d-%b-%Y %H:%M:%S %z").timestamp()   # when it arrived. What the message itself says may be anything
         except (ValueError, OverflowError):
             at = time.time()
-        parts = structure(got.get("BODYSTRUCTURE")) or [{"at": "TEXT", "type": "text/plain", "way": "", "size": 0, "charset": ""}]
+        parts = structure(got.get("BODYSTRUCTURE")) or [{"at": "TEXT", "type": "text/plain", "way": "", "size": 0, "charset": "", "in": ["text"]}]
         return {"at": max(0, min(at, time.time())), "subject": worded(head.get("subject", ""))[:500], "seen": any(word(f).lower() == r"\seen" for f in got.get("FLAGS") or []),
                 "name": sender[0][0], "addr": sender[0][1], "people": {k: people(head.get(k, "")) for k in ("to", "cc", "reply-to")},
                 "msgid": (ids_in(head.get("message-id", "")) or [f"<{secrets.token_hex(8)}@none>"])[0], "refs": (ids_in(head.get("references", ""))[-50:] + ids_in(head.get("in-reply-to", ""))[:5]),
@@ -805,9 +904,11 @@ class Account:
 
     def keep(self, folder, validity, place, uid, r):
         with together():
-            if had := db("SELECT id FROM mail WHERE account = ? AND folder = ? AND validity = ? AND uid = ?", self.user, folder, validity, uid):
+            if had := db("SELECT id, place FROM mail WHERE account = ? AND folder = ? AND validity = ? AND uid = ?", self.user, folder, validity, uid):
+                if place != "old" and had[0]["place"] != place:   # a search on the server found it first
+                    db("UPDATE mail SET place = ?, seen = ? WHERE id = ?", place, int(r["seen"]), had[0]["id"])
                 return had[0]["id"]
-            if place == "old" and (had := db("SELECT id FROM mail WHERE account = ? AND msgid = ? AND place != 'bin'", self.user, r["msgid"])):
+            if place == "old" and (had := db("SELECT id FROM mail WHERE account = ? AND msgid = ? AND addr = ? AND subject = ? AND snip = ? AND folder != ? AND place != 'bin'", self.user, r["msgid"], r["addr"], r["subject"], snippet(r["text"]), folder)):
                 return had[0]["id"]
             known = [r["msgid"], *r["refs"]]
             if r["gm"]:
@@ -915,17 +1016,23 @@ def one(id_):
     return {**found[0], "parts": json.loads(found[0]["parts"]), "people": json.loads(found[0]["people"])}
 
 
-def mine(r):
+def from_me(r):
     return r["addr"].lower() == r["account"].lower()
 
 
+def mine(r):
+    """Whether he sent it. Anyone can write his address as the sender, so only the folder for sent mail says so."""
+    return from_me(r) and (r["place"] == "sent" or json.loads(r["home"] or "[0, 0]")[1] == "sent")
+
+
 def within(thread, bin_=False):
-    """The messages of a conversation, oldest first, each once although it may be in two folders. The bin counts only when it was opened there."""
-    found = {}
+    """The messages of a conversation, oldest first. One that is in two folders comes once, but two in the same folder both, and so do two
+    that differ in any way, or a stranger could hide a message behind his own. The bin counts only when it was opened there."""
+    found, had = [], {}
     for r in rows("thread = ? ORDER BY CASE place WHEN 'inbox' THEN 0 WHEN 'archive' THEN 1 WHEN 'old' THEN 2 ELSE 3 END, at DESC LIMIT 200", thread):
-        if (r["place"] == "bin") == bin_ or bin_ and r["place"] == "sent":
-            found.setdefault(r["msgid"], r)
-    return sorted(found.values(), key=lambda r: (r["at"], r["uid"]))
+        if ((r["place"] == "bin") == bin_ or bin_ and r["place"] == "sent") and had.setdefault((r["msgid"], r["addr"], r["subject"], r["snip"]), r["folder"]) == r["folder"]:
+            found.append(r)
+    return sorted(found, key=lambda r: (r["at"], r["uid"]))
 
 
 def conversation(thread, bin_=False):
@@ -972,9 +1079,9 @@ def new():
 def reply_to(r):
     """Who gets an answer, and who else would with "reply to all"."""
     p, me = r["people"], r["account"].lower()
-    first = p.get("to", []) if mine(r) else p.get("reply-to") or [[r["name"], r["addr"]]]
+    first = p.get("to", []) if from_me(r) else p.get("reply-to") or [[r["name"], r["addr"]]]
     seen, to, cc = {me}, [], []
-    for list_, more in ((to, first), (cc, p.get("cc", []) if mine(r) else p.get("to", []) + p.get("cc", []))):
+    for list_, more in ((to, first), (cc, p.get("cc", []) if from_me(r) else p.get("to", []) + p.get("cc", []))):
         for name, addr in more:
             if addr.lower() not in seen:
                 seen.add(addr.lower())
@@ -982,15 +1089,22 @@ def reply_to(r):
     return {"to": to or [x for x in first if x[1]][:1], "cc": cc}
 
 
+def ids_for(r):
+    """What an answer names, so that it lands in the same conversation. It is kept in the draft, as the message may be gone by then."""
+    if r["msgid"].endswith(("@none>", "@unreadable>")):
+        return []
+    return [x for x in dict.fromkeys(r["refs"].split()) if x != r["msgid"]][-20:] + [r["msgid"]]
+
+
 def opened(id_):
     r = one(id_)
     found = []
     for x in within(r["thread"], r["place"] == "bin")[-100:]:
         x = one(x["id"])
-        files = [{"n": n, "name": p["file"], "size": p["size"] * 3 // 4 if p["way"] == "base64" else p["size"]} for n, p in enumerate(x["parts"]) if p.get("file") and not (p.get("cid") and section(x["parts"], "text/html"))]
+        files = [{"n": n, "name": p["file"], "size": p["size"] * 3 // 4 if p["way"] == "base64" else p["size"]} for n, p in enumerate(x["parts"]) if p.get("file") and not (p.get("cid") and html_in(shown(x["parts"], "html")))]
         text = db("SELECT text FROM words WHERE rowid = ?", x["id"])
         found.append({**{k: x[k] for k in ("id", "at", "name", "addr", "subject", "place", "seen", "size")}, "mine": mine(x), "cut": bool(x["cut"]), "text": text[0]["text"] if text else "", "snip": x["snip"], "to": x["people"].get("to", []), "cc": x["people"].get("cc", []),
-                      "html": bool(section(x["parts"], "text/html")), "files": files[:100], "more": max(0, len(files) - 100), "reply": reply_to(x)})
+                      "html": html_in(shown(x["parts"], "html")), "files": files[:100], "more": max(0, len(files) - 100), "reply": {**reply_to(x), "ids": ids_for(x)}})
     return {"id": id_, "account": r["account"], "subject": r["subject"], "messages": found}
 
 
@@ -1006,19 +1120,29 @@ def piece(r, at, start, count):
     return got[r["uid"]].get("BODY[") or b""
 
 
+def fetch_words(r, view):
+    """The parts of a message that are its words, up to 1 MB, and whether something was left out."""
+    out, room, parts = [], MB, shown(r["parts"], view)
+    for p in parts[:30]:
+        if room > 0:
+            out.append((p, piece(r, p["at"], 0, room)))
+            room -= len(out[-1][1])
+    return out, room <= 0 or len(parts) > 30
+
+
 def body(r):
     """The cleaned HTML of a message, or None if it has none."""
-    part = section(r["parts"], "text/html")
-    if not part:
+    if not html_in(shown(r["parts"], "html")):
         return None
     with MAKING:
         if r["id"] not in BODIES:
-            raw = piece(r, part["at"], 0, MB)
-            html = lettered(unpacked(raw, part["way"]), part.get("charset"))
+            found, cut = fetch_words(r, "html")
+            texts = [(p["type"], lettered(unpacked(raw, p["way"]), p.get("charset"))) for p, raw in found]
+            html = [t if kind == "text/html" else f'<div style="white-space:pre-wrap">{escape(t)}</div>' for kind, t in texts]
             made = Clean(html, {p["cid"]: f"{r['id']}/{n}" for n, p in enumerate(r["parts"]) if p.get("cid")})
             text = db("SELECT text FROM words WHERE rowid = ?", r["id"])[0]["text"]
-            made.cut = len(raw) >= MB
-            made.rich = bool(re.search(r"(?i)<(img|table)\b", html)) or len(text) < 20000 and len(text) * 2 < len(text_of(html))   # or its text is only an excuse for one
+            made.cut |= cut
+            made.rich = html_in(shown(r["parts"], "text")) or any(re.search(r"(?i)<(img|table)\b", h) for h in html) or len(text) < 20000 and len(text) * 2 < sum(len(text_of(h)) for h in html)   # or its text is only an excuse for one
             BODIES[r["id"]] = made
             while len(BODIES) > 3:
                 BODIES.popitem(last=False)
@@ -1028,10 +1152,12 @@ def body(r):
 
 def about_body(r):
     """How a message is best shown: as text if that says the same, or else as HTML. A long text is fetched whole."""
-    made, text = body(r), section(r["parts"], "text/plain") or (r["parts"][0] if r["parts"] and r["parts"][0]["at"] == "TEXT" else None)
-    said = {"rich": bool(made) and (made.rich or not text), "html": bool(made), "remote": len(made.remote) if made else 0, "warnings": made.warnings if made else [], "cut": bool(made and made.cut)}
-    if text and r["cut"] and not said["rich"]:
-        said["text"], said["cut"] = Account.text(piece(r, text["at"], 0, MB), text, 500000)
+    made = body(r)
+    said = {"rich": bool(made and made.rich), "html": bool(made), "remote": len(made.remote) if made else 0, "warnings": made.warnings if made else [], "cut": bool(made and made.cut)}
+    if r["cut"] and not said["rich"]:
+        found, cut = fetch_words(r, "text")
+        texts = [Account.text(raw, p, 500000) for p, raw in found]
+        said["text"], said["cut"] = "\n\n".join(t for t, _ in texts if t)[:500000], cut or any(c for _, c in texts)
     return said
 
 
@@ -1054,48 +1180,75 @@ def outside(ip):
     return ip.is_global and not ip.is_multicast and not ip.is_reserved
 
 
-FETCHING = threading.Semaphore(3)
+PICTURES = threading.Semaphore(3)
+
+
+@contextmanager
+def turn():
+    """Only three pictures at once are fetched and handed over, as each is whole in the memory until it is with him."""
+    if not PICTURES.acquire(timeout=60):
+        raise Refused(503, "Too many pictures at once. Try again in a moment.")
+    try:
+        yield
+    finally:
+        PICTURES.release()
 
 
 def remote(url):
     """A picture from the web, fetched by this server so that the sender doesn't learn where he is. It connects to the very address that was checked."""
-    end = time.monotonic() + 20
-    with FETCHING:
-        for _ in range(4):
-            to = web_address(url)
-            u = urlsplit(to[0]) if to else None
-            port = u and (u.port or (443 if u.scheme == "https" else 80))
-            if not to or port not in (80, 443):
-                raise Refused(403, "Not a picture's address")
-            web = None
-            try:
-                stand_in = TEST_PICTURES and not re.fullmatch(r"[\d.]+", to[1])
-                if not stand_in:
-                    ips = {i[4][0] for i in socket.getaddrinfo(to[1], port, type=socket.SOCK_STREAM)}
-                    if not ips or not all(outside(ip) for ip in ips):
-                        raise Refused(403, "Not a picture's address")
-                raw = socket.create_connection(TEST_PICTURES.split(":") if stand_in else (sorted(ips, key=lambda ip: ":" in ip)[0], port), 6)
-                web = http.client.HTTPConnection(to[1], port, timeout=6)
-                web.sock = raw
-                if u.scheme == "https" and not stand_in:
-                    web.sock = WEB.wrap_socket(raw, server_hostname=to[1])
-                web.request("GET", ("/" + u.netloc if stand_in else "") + (u.path or "/") + ("?" + u.query if u.query else ""), headers={"User-Agent": "Mozilla/5.0", "Accept": "image/*"})
-                r = web.getresponse()
-                if r.status in (301, 302, 303, 307, 308):
-                    url = urljoin(to[0], r.headers.get("Location", ""))
-                    continue
-                data = bytearray()
-                while r.status == 200 and (block := r.read1(64 * KB)):
-                    data += block
-                    if len(data) > 5 * MB or time.monotonic() > end:
-                        raise Refused(413, "That picture is too big")
-                return bytes(data), picture_kind(data)
-            except (OSError, http.client.HTTPException, ValueError):
-                raise Refused(502, "That picture can't be reached") from None
-            finally:
-                if web and web.sock:
-                    web.close()
+    end = time.monotonic() + 20 * max(PACE, .1)
+    for _ in range(4):
+        to = web_address(url)
+        u = urlsplit(to[0]) if to else None
+        port = u and (u.port or (443 if u.scheme == "https" else 80))
+        if not to or port not in (80, 443):
+            raise Refused(403, "Not a picture's address")
+        line = late = None
+        try:
+            stand_in = TEST_PICTURES and not re.fullmatch(r"[\d.]+", to[1])
+            if not stand_in:
+                ips = {i[4][0] for i in socket.getaddrinfo(to[1], port, type=socket.SOCK_STREAM)}
+                if not ips or not all(outside(ip) for ip in ips):
+                    raise Refused(403, "Not a picture's address")
+            line = socket.create_connection(TEST_PICTURES.split(":") if stand_in else (sorted(ips, key=lambda ip: ":" in ip)[0], port), 6)
+            if u.scheme == "https" and not stand_in:
+                line = WEB.wrap_socket(line, server_hostname=to[1], do_handshake_on_connect=False)
+            late = threading.Timer(max(0, end - time.monotonic()), hang_up, (line,))   # whatever it is waiting for then, as one byte now and then would keep it waiting for ever
+            late.daemon = True
+            late.start()
+            if u.scheme == "https" and not stand_in:
+                line.do_handshake()
+            web = http.client.HTTPConnection(to[1], port, timeout=6)
+            web.sock = line
+            web.request("GET", ("/" + u.netloc if stand_in else "") + (u.path or "/") + ("?" + u.query if u.query else ""), headers={"User-Agent": "Mozilla/5.0", "Accept": "image/*"})
+            r = web.getresponse()
+            if r.status in (301, 302, 303, 307, 308):
+                url = urljoin(to[0], r.headers.get("Location", ""))
+                continue
+            data = bytearray()
+            while r.status == 200 and (block := r.read1(64 * KB)):
+                data += block
+                if len(data) > 5 * MB:
+                    raise Refused(413, "That picture is too big")
+            if time.monotonic() >= end:
+                break
+            return bytes(data), picture_kind(data)
+        except (OSError, http.client.HTTPException, ValueError):
+            raise Refused(502, "That picture can't be reached") from None
+        finally:
+            if late:
+                late.cancel()
+            if line:
+                hang_up(line)
+                line.close()
     raise Refused(502, "That picture can't be reached")
+
+
+def hang_up(line):
+    try:
+        socket.socket.shutdown(line, socket.SHUT_RDWR)   # not the one of an encrypted line, which first changes what the other thread is using
+    except OSError:
+        pass
 
 
 # ---- Changing things
@@ -1139,14 +1292,17 @@ def spread(numbers):
 
 
 def move(ids, to):
-    """To the archive, the bin, or "back" to where it was. Returns the IDs that can go back."""
-    found, can = together_in(ids), []
+    """To the archive, the bin, or "back" to where it was. Returns the IDs that can go back, and how many were already gone."""
+    found, can, gone = together_in(ids), [], 0
     a = OWNERS[found[0]["account"]]
     if to == "back":
-        homes = {r["home"] for r in found}
-        if len(homes) != 1 or None in homes:
+        homes = list(dict.fromkeys(r["home"] for r in found))
+        if None in homes:
             raise Refused(409, "That can't be undone any more.")
-        dest, place = json.loads(homes.pop())
+        if len(homes) > 1:   # they came from several folders
+            done = [move([r["id"] for r in found if r["home"] == h], to) for h in homes]
+            return [i for some, _ in done for i in some], sum(n for _, n in done)
+        dest, place = json.loads(homes[0])
     else:
         place = to
         a.know()
@@ -1162,9 +1318,16 @@ def move(ids, to):
         for (folder, validity), some in by_folder(found):
             if folder == dest:
                 continue
-            uids, where, now = ",".join(str(r["uid"]) for r in some), {}, 0
+            where, now = {}, 0
             with a.work(folder, validity, True) as m:
                 a.version += 1
+                there = m.numbers("UID", ",".join(str(r["uid"]) for r in some))   # moving what isn't there is no error
+                lost, some = [r["id"] for r in some if r["uid"] not in there], [r for r in some if r["uid"] in there]
+                gone += len(lost)
+                forget(lost)
+                if not some:
+                    continue
+                uids = ",".join(str(r["uid"]) for r in some)
                 m.untagged_responses.pop("COPYUID", None)
                 if "MOVE" in m.caps:
                     m.do("UID MOVE", uids, quoted(dest))
@@ -1203,7 +1366,7 @@ def move(ids, to):
     finally:
         a.moving -= 1
     a.ring()
-    return can
+    return can, gone
 
 
 # ---- Finding
@@ -1251,7 +1414,8 @@ def find_there(words):
 def recipients(text):
     """What he typed into To or Cc, as addresses that can't be anything else."""
     out = []
-    for name, addr in getaddresses([plain(text).replace(";", ",")], strict=True) if text.strip() else []:
+    text = plain(text).replace(";", ",").strip(" ,")
+    for name, addr in getaddresses([text], strict=True) if text else []:
         user, _, host = addr.rpartition("@")
         try:
             host = host.encode("idna").decode()
@@ -1265,22 +1429,30 @@ def recipients(text):
     return out
 
 
-def sent_already(request):
-    """How a message that he sent is doing. When that wasn't known, it is once the message turns up in Sent."""
+def sent_already(q):
+    """How a message that he sent is doing. When that wasn't known, it is once the message turns up in Sent. "other": this number was used for
+    a message with other words, from a second window with the same draft."""
+    request = q["request"]
+    if not isinstance(request, str) or not re.fullmatch(r"[\w-]{16,64}", request):
+        raise ValueError("bad request id")
     found = db("SELECT * FROM sends WHERE request = ?", request)
     if not found:
         return {"state": "none"}
+    if found[0]["state"] != "failed" and "text" in q and found[0]["what"] != content(q):
+        return {"state": "other"}
     if found[0]["state"] == "unknown" and db("SELECT 1 FROM mail WHERE msgid = ? AND place = 'sent'", found[0]["msgid"]):
         db("UPDATE sends SET state = 'sent' WHERE request = ?", request)
         return {"state": "sent"}
     return {"state": found[0]["state"], "why": found[0]["why"]}
 
 
+def content(q):
+    return hashlib.sha256(json.dumps([str(q.get(k, "")) for k in ("account", "to", "cc", "subject", "text")]).encode()).hexdigest()
+
+
 def send(q):
-    request = q["request"]
-    if not isinstance(request, str) or not re.fullmatch(r"[\w-]{16,64}", request):
-        raise ValueError("bad request id")
-    had = sent_already(request)
+    request, _ = q["request"], q["text"]
+    had = sent_already(q)
     if had["state"] not in ("none", "failed"):
         return had
     a = OWNERS.get(q["account"])
@@ -1298,21 +1470,15 @@ def send(q):
     msg["Subject"] = plain(str(q["subject"]))[:500]
     msg["Date"] = format_datetime(datetime.now(timezone.utc))
     msg["Message-ID"] = make_msgid(domain=a.user.rpartition("@")[2])
-    if q.get("reply"):
-        r = one(int(q["reply"]))
-        if r["account"] != a.user:
-            raise ValueError("another account's message")
-        ids = [x for x in dict.fromkeys(r["refs"].split()) if x != r["msgid"]][-20:] + [r["msgid"]]
-        if not r["msgid"].endswith(("@none>", "@unreadable>")):   # written out here, as Python would code long ones, and nobody could read them
-            ids = [x for x in ids if re.fullmatch(r"<[!-;=?-~]{1,300}>", x)]
-            thread = "".join((f"In-Reply-To: {ids[-1]}\r\n", "References: ", "\r\n ".join(ids), "\r\n")).encode() if ids else b""
+    if ids := [x for x in (q.get("ids") or [])[-21:] if re.fullmatch(r"<[!-;=?-~]{1,300}>", x)]:   # what it answers. Written out here, as Python would code long ones, and nobody could read them
+        thread = "".join((f"In-Reply-To: {ids[-1]}\r\n", "References: ", "\r\n ".join(ids), "\r\n")).encode()
     msg.set_content("".join(c for c in str(q["text"]).replace("\r\n", "\n") if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cs")))
     data = thread + msg.as_bytes()
     with together():   # from here on, a second request with this ID only hears how the first is doing
-        had = sent_already(request)
+        had = sent_already(q)
         if had["state"] not in ("none", "failed"):
             return had
-        db("INSERT OR REPLACE INTO sends VALUES (?, 'sending', NULL, ?, ?)", request, str(msg["Message-ID"]), time.time())
+        db("INSERT OR REPLACE INTO sends VALUES (?, 'sending', NULL, ?, ?, ?)", request, str(msg["Message-ID"]), time.time(), content(q))
     try:
         how, why = post(a, [x.addr_spec for x in to + cc], data)
     except BaseException:
@@ -1457,14 +1623,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise Refused(404, GONE)
             # Its own frame may load nothing but this message's pictures from here, and runs no scripts. "allow-same-origin" lets our page see how
             # tall it is, and its pictures pass the login. That is only safe as long as "allow-scripts" is never added.
-            return self.reply(200, (FRAME + made.page(id_, pictures) + "</body></html>").encode("utf-8", "replace"), "text/html; charset=utf-8", **{
+            return self.reply(200, made.page(id_, pictures), "text/html; charset=utf-8", **{
                 "Content-Security-Policy": CLOSED + f"style-src 'unsafe-inline'; img-src {at}/picture/{id_}/ {f'{at}/remote/{id_}/' if pictures else ''}; frame-ancestors 'self'; sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox"})
         if what == "remote":
             made = body(r)
             if not made or not (n or "").isdigit() or int(n) >= len(made.remote):
                 raise Refused(404, "No picture")
-            data, kind = remote(made.remote[int(n)])
-            return self.reply(200, data, kind, **{"Cache-Control": "private, max-age=3600"})
+            with turn():
+                data, kind = remote(made.remote[int(n)])
+                return self.reply(200, data, kind, **{"Cache-Control": "private, max-age=3600"})
         if what == "attachment" and n == "all":
             return self.file(r, {"at": "", "way": "", "size": r["size"], "file": safe_name((r["subject"] or "message") + ".eml")})
         if not (n or "").isdigit() or int(n) >= len(r["parts"]) or not r["parts"][int(n)].get("file"):
@@ -1473,8 +1640,9 @@ class Handler(BaseHTTPRequestHandler):
         if what == "picture":
             if part["size"] > 8 * MB:
                 raise Refused(413, "That picture is too big")
-            data = unpacked(piece(r, part["at"], 0, 8 * MB), part["way"])
-            return self.reply(200, data, picture_kind(data), **{"Cache-Control": "private, max-age=3600"})
+            with turn():
+                data = unpacked(piece(r, part["at"], 0, 8 * MB), part["way"])
+                return self.reply(200, data, picture_kind(data), **{"Cache-Control": "private, max-age=3600"})
         self.file(r, part)
 
     def file(self, r, part):
@@ -1513,13 +1681,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/move":
             if q["to"] not in ("archive", "bin", "back"):
                 raise ValueError("no such place")
-            return self.reply(200, {"undo": move(q["ids"], q["to"])})
+            undo, gone = move(q["ids"], q["to"])
+            return self.reply(200, {"undo": undo, "gone": gone})
         if path == "/api/search":   # not in the address, so that it stays out of any log
             return self.reply(200, find_there(str(q["words"])) if q.get("there") else {"list": find(str(q["words"])), "sorry": []})
         if path == "/api/send":
             return self.reply(200, send(q))
         if path == "/api/sent":
-            return self.reply(200, sent_already(str(q["request"])))
+            return self.reply(200, sent_already(q))
         self.reply(404, {"error": "Not found"})
 
     def log_message(self, *args):

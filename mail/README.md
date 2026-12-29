@@ -39,7 +39,7 @@ password in your Google account: it stops working at once. Changing your Google 
 - HTML mail is written anew by the server from a short list of allowed tags, and shown in a frame that can't run scripts or load anything
 - Pictures from the web wait for "Show pictures". Then this server fetches them, so the sender doesn't see your address, and only from the
   open internet, up to 5 MB each. The sender can still tell that the message was opened
-- Behind each link stands where it really goes, with a warning when its words name another address
+- Behind each link stands where it really goes, unless its words are plainly that address, with a warning when they name another one
 - A message that you send has a number, and the same number is never sent twice. If the line breaks at the very end, the page says that
   nobody knows whether it went, and leaves it to you
 

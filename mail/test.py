@@ -80,6 +80,8 @@ class Post:
 
 
 def build(m):
+    if m["X-Build"]:   # what the server says about it, without having to make it
+        return eval(m["X-Build"], {})
     q = lambda x: "NIL" if x is None else '"' + str(x).replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", " ") + '"'
     if m.is_multipart() and m.get_content_maintype() == "multipart":
         return "(" + "".join(build(p) for p in m.get_payload()) + f" {q(m.get_content_subtype())})"
@@ -204,6 +206,8 @@ class IMAP(Lines):
                 hits = {u: m for u, m in hits.items() if r"\Seen" not in m["flags"]}
             elif key in ("TEXT", "X-GM-RAW"):
                 hits, i = {u: m for u, m in hits.items() if all(x in raw(m) for x in w[i].lower().split())}, i + 1
+            elif key == "UID":
+                hits, i = {u: hits[u] for u in self.chosen(w[i]) if u in hits}, i + 1
             elif key == "HEADER":
                 hits, i = {u: m for u, m in hits.items() if w[i + 1] in str(email.message_from_bytes(m["raw"])[w[i]])}, i + 2
             else:
@@ -351,7 +355,14 @@ class Pictures(BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", f"http://127.0.0.1:{PORT}/api/state")
             return self.end_headers()
-        body = {"big.png": PNG + b"x" * 6 * 2**20, "page.png": b"<script>alert(1)</script>"}.get(name, PNG)
+        if name == "drip.png":   # a byte now and then, for ever
+            with contextlib.suppress(OSError):
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nX: ")
+                while True:
+                    time.sleep(.2)
+                    self.wfile.write(b"x")
+            return
+        body = {"wide.png": PNG + b"x" * 4_900_000, "big.png": PNG + b"x" * 6 * 2**20, "page.png": b"<script>alert(1)</script>"}.get(name, PNG)
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -696,6 +707,141 @@ class Running(unittest.TestCase):
                 self.assertEqual(call("GET", f"/api/open/{old['id']}")[0], 200)   # a later look at the inbox doesn't lose it
                 self.assertEqual(names(look("dentist", there=True)), ["Dentist"])
 
+    def test_search_doesnt_keep_mail_out_of_the_inbox(self):
+        p = Post()
+        for i in range(60):
+            p.add(letter(f"Budget {i}"), at=NOW - i)
+        p.slow = .15
+        self.begin(p)
+        until(lambda: self.db("SELECT count(*) FROM mail")[0] >= 20)
+        self.assertEqual(post("/api/search", words="budget", there=True)[0], 200)
+        p.slow = 0
+        until(lambda: not state()["accounts"][0]["busy"])
+        self.assertEqual((self.db("SELECT place FROM mail GROUP BY place"), state()["unread"]), (["inbox"], 60))
+
+    def test_two_with_one_number(self):
+        p = Post()
+        p.add(letter("Contract", "The real terms", "Bob <bob@friends.example>", "<c@a>"), at=NOW - 9)
+        p.add(letter("Contract", "Other text entirely", "Eve <eve@evil.example>", "<c@a>"), at=NOW - 5)
+        p.add(letter("Blackmail", "I have your password", f"Someone Else <{ME}>", "<s@a>"), at=NOW - 20)
+        self.begin(p)
+        until(lambda: len(subjects()) == 2 and not state()["accounts"][0]["busy"])
+        c = self.first("Contract")
+        self.assertEqual((c["count"], len(c["ids"]), [m["text"] for m in get(f"/api/open/{c['id']}")["messages"]]), (2, 2, ["The real terms", "Other text entirely"]))
+        post("/api/mark", ids=c["ids"], seen=True)
+        self.assertEqual((state()["unread"], self.first("Contract")["unread"]), (1, False))
+        post("/api/move", ids=c["ids"], to="archive")
+        time.sleep(.3)
+        self.assertEqual(subjects(), ["Blackmail"])
+        c = self.first()   # his own address as the sender proves nothing
+        m = get(f"/api/open/{c['id']}")["messages"][0]
+        self.assertEqual((c["who"], m["mine"], m["name"]), ("Someone Else", False, "Someone Else"))
+
+    def test_moving_what_is_gone_and_from_two_folders(self):
+        for gmail in (False, True):
+            p = Post(gmail=gmail)
+            p.add(letter("One", id_="<1@a>"), at=NOW - 9)
+            p.add(letter("Re: One", id_="<2@a>", refs="<1@a>")), p.add(letter("Gone"), at=NOW - 20)
+            self.begin(p, PACE="1")
+            until(lambda: len(subjects()) == 2 and not state()["accounts"][0]["busy"])
+            gone, one = self.first("Gone")["ids"], self.first("Re: One")["ids"]
+            with p.lock:
+                for f in p.folders.values():
+                    f.mail = {u: m for u, m in f.mail.items() if b"Subject: Gone" not in m["raw"]}
+            self.assertIn(post("/api/move", ids=gone, to="archive"), ((200, {"undo": [], "gone": 1}), (404, {"error": server.GONE})))   # the second: it was noticed already
+            post("/api/move", ids=one[:1], to="archive")
+            got = post("/api/move", ids=one, to="bin")[1]
+            self.assertEqual((sorted(got["undo"]), got["gone"], subjects()), (sorted(one), 0, []))
+            self.assertEqual(post("/api/move", ids=one, to="back")[1], {"undo": one, "gone": 0})
+            places = {m["id"]: m["place"] for m in get(f"/api/open/{one[0]}")["messages"]}
+            self.assertEqual(places, {one[0]: "archive", one[1]: "inbox"})
+            for f in p.folders.values():
+                f.mail = {}
+            self.assertEqual(post("/api/move", ids=one[:1], to="bin")[1], {"undo": [], "gone": 1})
+
+    def test_nearest_archive_and_bin(self):
+        p = Post()
+        p.folders = {n: Box() for n in ("INBOX", "Clients/Archive", "Archive", "Old/Trash", "Sent", "Trash")}
+        p.add(letter("One")), p.add(letter("Two"))
+        self.begin(p)
+        self.have("One", "Two")
+        post("/api/move", ids=self.first("One")["ids"], to="archive"), post("/api/move", ids=self.first("Two")["ids"], to="bin")
+        self.assertEqual([len(f.mail) for f in p.folders.values()], [0, 0, 1, 0, 0, 1])
+
+    def test_text_after_an_attachment(self):
+        p = Post()
+        m = letter("Map", "Here is the map.")
+        m.add_attachment(b"%PDF", "application", "pdf", filename="map.pdf")
+        late = EmailMessage()
+        late.set_content("IMPORTANT: we meet at six, not seven.")
+        m.attach(late)
+        p.add(m)
+        self.begin(p)
+        self.have("Map")
+        got = get(f"/api/open/{self.first()['id']}")["messages"][0]
+        self.assertEqual((got["text"], [f["name"] for f in got["files"]], got["cut"]), ("Here is the map.\n\nIMPORTANT: we meet at six, not seven.", ["map.pdf"], False))
+        self.assertEqual(len(post("/api/search", words="seven")[1]["list"]), 1)
+
+    def test_thousands_of_parts_and_big_html_in_little_memory(self):
+        p, most = Post(), [0]   # the container has 128 MB
+        for i in range(20):
+            p.add(letter(f"Parts {i}", X_Build="'(' + '(\"a\" \"b\" NIL NIL NIL \"7bit\" 0)' * 10000 + ' \"mixed\")'"))
+        for i in range(4):
+            p.add(letter(f"Big {i}", "x", html="\U0001f600<img src='//x.example/a.png'>" + ("<a href='https://x.example/?" + "&" * 3900 + "'>x</a>\n") * 260))
+        self.begin(p)
+        def watch(it=self.p):
+            while it.poll() is None:
+                most[0] = max(most[0], int(subprocess.run(["ps", "-o", "rss=", "-p", str(it.pid)], capture_output=True, text=True).stdout or 0) // 1024)
+                time.sleep(.05)
+        threading.Thread(target=watch, daemon=True).start()
+        until(lambda: len(subjects()) == 24 and not state()["accounts"][0]["busy"], 40)
+        for i in range(4):
+            id_ = self.first(f"Big {i}")["id"]
+            self.assertTrue(get(f"/api/body/{id_}")["cut"])
+            self.assertLess(len(call("GET", f"/message/{id_}?pictures=1")[1]), 2.2 * 2**20)
+        self.assertTrue(0 < most[0] < 110, most)
+
+    def test_tries_survive_a_restart(self):
+        p = Post()
+        p.add(letter("Bad", "poison")), p.add(letter("Good"))
+        p.poison, p.cut = b"poison", True
+        self.begin(p, PACE="0.1")
+        until(lambda: self.db("SELECT max(n) FROM tries") >= [2] if self.db("SELECT count(*) FROM tries") != [0] else False)
+        self.p.kill(), self.p.wait()   # as when it runs out of memory
+        n = self.db("SELECT max(n) FROM tries")[0]
+        self.assertGreaterEqual(n, 2)
+        logins = len(p.logins)
+        self.start()
+        until(lambda: sorted(subjects()) == ["(This message couldn't be read)", "Good"], 40)
+        self.assertLessEqual(len(p.logins) - logins, 6 - n)
+        self.assertEqual(self.db("SELECT count(*) FROM tries"), [0])
+
+    def test_slow_picture_servers(self):
+        p = Post()
+        p.add(letter("Drip", "x", html='<img src="//x.example/drip.png">' * 2 + "".join(f'<img src="//x.example/{i}/drip.png">' for i in range(4)) + '<img src="//x.example/ok.png">'))
+        self.begin(p)
+        self.have("Drip")
+        id_, began, got = self.first()["id"], time.time(), {}
+        ts = [threading.Thread(target=lambda n=n: got.update({n: call("GET", f"/remote/{id_}/{n}")[0]})) for n in range(6)]
+        [t.start() for t in ts], [t.join() for t in ts]
+        self.assertEqual(got, {**dict.fromkeys(range(5), 502), 5: 200})
+        self.assertLess(time.time() - began, 6)   # two seconds each here, and three at once
+
+    def test_many_pictures_at_once(self):
+        p, lines = Post(), []
+        p.add(letter("Wide", "x", html="".join(f'<img src="//x.example/{i}/wide.png">' for i in range(40))))
+        self.begin(p)
+        self.have("Wide")
+        id_ = self.first()["id"]
+        for n in range(40):   # asked for all at once, by someone who reads nothing
+            c = http.client.HTTPConnection("localhost", PORT, timeout=30)
+            c.request("GET", f"{BASE}/remote/{id_}/{n}")
+            lines.append(c)
+        time.sleep(2)
+        self.assertLess(int(subprocess.run(["ps", "-o", "rss=", "-p", str(self.p.pid)], capture_output=True, text=True).stdout) // 1024, 110)
+        self.assertEqual([len(c.getresponse().read()) for c in lines[:4]], [len(PNG) + 4_900_000] * 4)
+        [c.close() for c in lines]
+
     def test_send(self):
         for gmail in (False, True):
             with self.subTest(gmail=gmail):
@@ -705,9 +851,9 @@ class Running(unittest.TestCase):
                 self.begin(p)
                 self.have("Hello")
                 m = get(f"/api/open/{self.first()['id']}")["messages"][0]
-                self.assertEqual(m["reply"], {"to": [["", "ann+reply@friends.example"]], "cc": [["Cy", "cy@friends.example"], ["", "di@friends.example"]]})
+                self.assertEqual(m["reply"], {"ids": ["<" + "p" * 50 + "@a>", "<p2@a>", "<q@a>"], "to": [["", "ann+reply@friends.example"]], "cc": [["Cy", "cy@friends.example"], ["", "di@friends.example"]]})
                 until(lambda: self.db("SELECT count(*) FROM mail WHERE place = 'sent'") == [1])
-                q = dict(request="a" * 20, account=ME, to='"Ann, the" <ann@friends.example>; bo@friends.example', cc="di@friends.example", subject="Re: Hello\r\nBcc: spy@evil.example", text="Grüße\n.\n.dot\nBcc: x\n", reply=m["id"])
+                q = dict(request="a" * 20, account=ME, to='"Ann, the" <ann@friends.example>; bo@friends.example', cc="di@friends.example", subject="Re: Hello\r\nBcc: spy@evil.example", text="Grüße\n.\n.dot\nBcc: x\n", ids=m["reply"]["ids"])
                 p.slow = .3
                 answers = []
                 ts = [threading.Thread(target=lambda: answers.append(post("/api/send", **q))) for _ in range(5)]   # pressed five times
@@ -731,7 +877,14 @@ class Running(unittest.TestCase):
         self.have("Hello")
         q = lambda n, **more: post("/api/send", **{**dict(request=n * 20, account=ME, to="ann@friends.example", cc="", subject="Hi", text="x"), **more})
         self.assertEqual([q("a", to=t)[0] for t in ("", "ann", "a b@c.example", "<x@y.example>\n<evil", "ä@x.example", "x@y", "a@b.example\r\nBcc: spy@evil.example")], [422] * 7)
-        self.assertEqual((q("a", request="short")[0], q("a", account="x@y.example")[0], q("a", reply=999)[0], post("/api/sent", request="a" * 20)[1]["state"]), (400, 409, 404, "none"))
+        self.assertEqual((q("a", request="short")[0], q("a", account="x@y.example")[0], q("a", ids=[7])[0], post("/api/sent", request="a" * 20)[1]["state"]), (400, 409, 400, "none"))
+        self.assertEqual([q(n, to=t)[1]["state"] for n, t in (("h", "a@b.example,"), ("i", "a@b.example; "), ("j", ", a@b.example , Bo <c@b.example>"))], ["sent"] * 3)
+        self.assertEqual(p.went[-1][0], ["a@b.example", "c@b.example"])
+        q("k", ids=["<ok@a>", "<x@a>\r\nBcc: spy@evil.example", "<y@a>"])
+        self.assertIn(b"References: <ok@a>\r\n <y@a>\r\n", p.went[-1][1])
+        self.assertNotIn(b"spy", p.went[-1][1])
+        self.assertEqual((q("k", text="other words")[1], q("k", ids=["<ok@a>", "<y@a>"])[1]["state"], len(p.went)), ({"state": "other"}, "sent", 4))   # the same draft in a second window
+        p.went.clear()
         p.smtp = "nobody"
         self.assertEqual(q("b", cc="nobody@x.example")[1], {"state": "failed", "why": "Not sent to anyone, because the mail server refused nobody@x.example."})
         p.smtp = "spam"
@@ -868,7 +1021,7 @@ class Running(unittest.TestCase):
 class Alone(unittest.TestCase):
     def clean(self, html, pictures=True):
         c = server.Clean(html, {})
-        return c.page(1, pictures), c
+        return re.search(r'<body style="[^>]*">(.*)</body></html>$', c.page(1, pictures).decode(), re.S)[1], c
 
     def test_cleaning(self):
         for bad in ('<script>x</script>', '<img src=x onerror=alert(1)>', '<svg><script>alert(1)</script></svg>', '<a href="javascript:alert(1)">x</a>', '<a href=" java\nscript:alert(1)">x</a>', '<iframe src="//x"></iframe>', '<form action="//x"><input name=q></form>',
@@ -889,13 +1042,41 @@ class Alone(unittest.TestCase):
             out, c = self.clean(f'<a href="{href}">{text}</a>')
             return bool(c.warnings), "Really goes to" in out, (re.findall(r'class="homeos[^>]*> (?:Really goes to )?(.*?) </span>', out) or [None])[0]
         for href, text, warned, shown in (
-                ("https://shop.example/a", "Our shop", False, "shop.example"), ("https://www.shop.example/a", "shop.example", False, None), ("https://login.shop.example/", "https://shop.example/login", False, None),
+                ("https://shop.example/a", "Our shop", False, "shop.example"), ("https://www.shop.example/a", "shop.example", False, None), ("https://login.shop.example/", "https://shop.example/login", False, "login.shop.example"),
                 ("https://evil.example", "https://paypal.com/login", True, "evil.example"), ("https://evil.example", "pay<b>pal</b>.com", True, "evil.example"), ("https://paypal.com@evil.example/", "paypal.com", True, "evil.example"), ("https://evil.example\\@paypal.com/", "paypal.com", True, "evil.example"),
                 ("https://paypal.com.evil.example", "paypal.com", True, "paypal.com.evil.example"), ("https://xn--pypal-4ve.com", "paypal.com", True, "xn--pypal-4ve.com"), ("https://evil.example", "<img alt='www.paypal.com'>", True, "evil.example"), ("https://evil.example", "pay\u200bpal.com", True, "evil.example"),
-                ("mailto:ann@a.example", "ann@a.example", False, None), ("mailto:thief@a.example", "ann@a.example", True, "thief@a.example"), ("https://a.example", "Read report.pdf now.Then go", False, "a.example"), ("https://a.example", "first.last@a.example", False, None), ("https://evil.example", "paypal。com", True, "evil.example")):
+                ("mailto:ann@a.example", "ann@a.example", False, None), ("mailto:thief@a.example", "ann@a.example", True, "thief@a.example"), ("https://a.example", "Read report.pdf now.Then go", False, "a.example"), ("https://a.example", "first.last@a.example", False, "a.example"), ("https://evil.example", "paypal。com", True, "evil.example"),
+                ("https://evil.example/x", 'paypal.<span style="display:none">1</span>com<span style="display:none"> evil.example</span>', True, "evil.example"), ("https://evil.example/x", 'Log in<span style="color:#fff"> evil.example</span>', False, "evil.example"),
+                ("https://evil.example/x", 'Log in<font size="1"> evil.example</font>', False, "evil.example"), ("https://evil.example/x", '<i style="font-size:0px">1</i><b>paypal.com</b>', True, "evil.example"), ("https://evil.example/x", "Log in evil.example", False, "evil.example"),
+                ("https://xn--80ak6aa92e.com/", "https://\u0430\u0440\u0440\u04cf\u0435.com", False, "xn--80ak6aa92e.com"), ("https://shop.example/a", "<b>https://www.shop.example/a?b=1</b>", False, None), ("mailto:ann@a.example", "Ann ann@a.example", False, "ann@a.example"),
+                ("https://evil.example", "https://paypal.com:443/x", True, "evil.example"), ("https://evil.example", "x..paypal.com.", True, "evil.example")):
             with self.subTest(href=href, text=text):
                 self.assertEqual(link(href, text), (warned, warned, shown))
         self.assertIn('href="https://evil.example/@paypal.com/" title="https://evil.example/@paypal.com/" target="_blank" rel="noopener noreferrer"', self.clean('<a href="https://evil.example\\@paypal.com/">x</a>')[0])
+
+    def test_heavy_links_and_sizes(self):
+        for heavy in ("<a href='mailto:x@y.example'>" + "a@" * 2000 + "</a>", "<a href='mailto:x@y.example'>" + "a" * 4000 + "</a>", "<a href='http://x.example'>" + "a." * 2000 + "</a>", "<a href='http://x.example'>" + "ä.öö " * 800 + "</a>", "<a href='http://x.example'>" + "<b>x</b>" * 500 + "</a>"):
+            began = time.time()
+            self.clean(heavy * (2**20 // len(heavy)))
+            self.assertLess(time.time() - began, 6, heavy[:40])
+        for many in ("<a href='https://x.example/?" + "&" * 3900 + "'>x</a>", "&amp;" * 1000, "<p>", "<img src='https://x.example/a.png' alt='" + "&amp;" * 200 + "'>"):
+            c = server.Clean("\U0001f600" + many * (2**20 // len(many)), {})
+            self.assertLess(len(c.page(1, True)), 2.2 * 2**20)
+            self.assertEqual(c.cut, "&" * 9 in many)
+
+    def test_colours_of_the_page(self):
+        page = server.Clean('<html><body bgcolor="#101030" text=white style="background:#101030;color:#ffffff;display:none;position:fixed;background-image:url(//x)"><p style="color:#fff">Hi</p></body></html>', {}).page(1, False)
+        self.assertIn(b'<body style="background-color:#101030;color:white;background:#101030;color:#ffffff"><p style="color:#fff">Hi</p></body>', page)
+        self.assertIn(b'<body style=""><p>', server.Clean('<body bgcolor="red;}x" style="&quot;><script>"><p>', {}).page(1, False))
+
+    def test_which_parts_are_the_message(self):
+        t, h, f = ([b"text", kind, None, None, None, b"7bit", b"5"] for kind in (b"plain", b"html", b"csv"))
+        ats = lambda node: [[p["at"] for p in server.shown(server.structure(node), view)] for view in ("text", "html")]
+        self.assertEqual(ats([t, f, t, b"mixed"]), [["1", "3"], ["1", "3"]])
+        self.assertEqual(ats([t, [h, f, h, b"mixed"], b"alternative"]), [["1"], ["2.1", "2.3"]])
+        self.assertEqual(ats([[t, h, b"alternative"], f, t, b"mixed"]), [["1.1", "3"], ["1.2", "3"]])
+        self.assertEqual(ats([[h, t, b"alternative"], b"related"]), [["1.2"], ["1.1"]])
+        self.assertEqual((ats(h), ats([f, b"mixed"])), ([["1"], ["1"]], [[], []]))
 
     def test_only_outside_addresses(self):
         self.assertTrue(server.outside("8.8.8.8") and server.outside("2606:4700::1"))
@@ -921,6 +1102,8 @@ class Alone(unittest.TestCase):
                          {5: {"UID": b"5", "FLAGS": [b"\\Seen"], "BODY[": b"a(b)", "X": b"3"}, 9: {"UID": b"9", "X": b'q"(', "Y": None}})
         for nonsense in ([b")))((("], [b"1 (UID x)"], [None], [b'"'], [(b"1 (UID 1 {3}", b"abc")], [b"(" * 5000]):
             server.fetched(nonsense)
+        got = server.fetched([b'1 (UID 5 BODYSTRUCTURE (' + b'("a" "b" ("c" "d")) ' * 30000 + b'"mixed") X-GM-THRID 7)', b"2 (UID 6 FLAGS (x))"])
+        self.assertEqual((got[5]["X-GM-THRID"], got[6]["FLAGS"], len(got[5]["BODYSTRUCTURE"]) < 8000), (b"7", [b"x"], True))
         deep = [b"text", b"plain"]
         for _ in range(3000):
             deep = [deep]

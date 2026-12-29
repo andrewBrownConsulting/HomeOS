@@ -43,7 +43,7 @@
   .short { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; gap: 12px; width: 100%; min-height: 52px; margin-bottom: 12px; border-radius: 16px; background: #1c1c26; text-align: left; font-weight: 400; } .short:hover { background: #252532; } .short span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .short b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; } .text a, .mail summary { color: #93c5fd; }
   summary { min-height: 44px; display: flex; align-items: center; width: fit-content; cursor: pointer; font-size: 14px; } summary::before { content: "▸"; margin-right: 8px; } [open] > summary::before { content: "▾"; }
-  .quote { color: #b4b4c0; }
+  .new { margin-left: 8px; padding: 2px 8px; border-radius: 8px; background: #3b82f6; color: #0b0b10; font-size: 13px; } .quote { color: #b4b4c0; }
   iframe { display: block; width: 100%; height: 120px; border: 0; border-radius: 12px; background: #fff; }
   .beware { margin: 0 0 10px; padding: 10px 14px; border-radius: 12px; background: #7f1d1d; overflow-wrap: anywhere; }
   .ask { margin-bottom: 10px; justify-content: space-between; }
@@ -115,7 +115,7 @@ function drawList() {
   $("listname").textContent = found ? `Results for “${found.words}”` : "Inbox"; $("clear").hidden = !found
   $("warnings").replaceChildren(...[...now.missing.map(m => m + " in this app's settings on the server."), ...now.accounts.filter(a => a.error).map(a => (now.accounts.length > 1 ? a.name + ": " : "") + a.error)].map(t => el("p", {className: "warn", textContent: t})))
   $("list").replaceChildren(...unsent.map(([key, d]) => {
-    const a = el("a", {className: "row", href: "#", onclick: e => { e.preventDefault(); d.reply ? go("#open/" + d.reply, {write: key}) : go("#write") }}, el("span", {className: "who", textContent: "Not sent yet"}), el("time", {textContent: day(d.at)}), el("span", {className: "wide about", textContent: named(d)}), el("span", {className: "wide soft", textContent: d.text.split("\n")[0] || " "}))
+    const a = el("a", {className: "row", href: "#", onclick: e => { e.preventDefault(); go(d.reply ? "#open/" + d.reply : "#write") }}, el("span", {className: "who", textContent: "Not sent yet"}), el("time", {textContent: day(d.at)}), el("span", {className: "wide about", textContent: named(d)}), el("span", {className: "wide soft", textContent: d.text.split("\n")[0] || " "}))
     a.dataset.id = key; return el("li", {}, a) }), ...list.map(row))
   if (found) {
     if (found.busy) under.push(el("p", {className: "soft", textContent: found.busy}))
@@ -163,7 +163,8 @@ function linked(text) {
     let at = m[0].replace(/[.,;:!?'’*_]+$/, ""), to; if (at.endsWith(")") && !at.includes("(")) at = at.slice(0, -1).replace(/[.,;:!?]+$/, "")
     try { to = new URL(at) } catch { continue }
     if (to.username) continue   // only ever there to mislead
-    out.push(text.slice(from, m.index), el("a", {href: to.href, target: "_blank", rel: "noopener noreferrer", title: to.href, textContent: (at.length > 80 ? at.slice(0, 80) + "…" : at) + (/[^\x00-\x7f]/.test(at.split("/")[2]) ? ` (${to.hostname})` : "")})); from = m.index + at.length
+    const host = at.match(/^https?:\/\/[^\/?#\\]*/)[0], most = Math.max(80, host.length)   // the host is always there whole, with its real letters where they only look like others
+    out.push(text.slice(from, m.index), el("a", {href: to.href, target: "_blank", rel: "noopener noreferrer", title: to.href, textContent: (at.length > most ? at.slice(0, most) + "…" : at) + (host.replace(/^https?:\/\//, "").replace(/:\d*$/, "").toLowerCase() !== to.hostname ? ` (${to.hostname})` : "")})); from = m.index + at.length
   }
   return [...out, text.slice(from)]
 }
@@ -194,9 +195,9 @@ function mail(m) {
     const top = got.warnings.map(w => el("p", {className: "beware", textContent: w + " Be careful: this can be a trick."})), line = el("div", {className: "line ask"})
     if (rich && got.remote) line.append(el("small", {textContent: pictures ? "Pictures are shown." : "Pictures are blocked, as they can tell the sender that you read this."}), ...pictures ? [] : [el("button", {textContent: "Show pictures", onclick: () => { show(got, true, true); body.querySelector("iframe").focus() }})])
     if (line.children.length) top.push(line)
-    if (rich) body.replaceChildren(...top, framed(m, pictures))
+    if (rich) body.replaceChildren(...top, framed(m, pictures), ...m.text ? [el("button", {className: "quiet", textContent: "Show as plain text", onclick: () => show(got, false, false)})] : [])
     else { asText(...top); body.append(el("button", {className: "quiet", textContent: "Show with its own formatting", onclick: () => show(got, true, false)})) }
-    if (got.cut) body.append(el("p", {className: "soft"}, "This message is very long, so only its start is shown. ", el("a", {className: "button", href: `attachment/${m.id}/all`, download: "", textContent: "Save all of it"})))
+    if (got.cut || !rich && m.cut && !got.text) body.append(el("p", {className: "soft"}, "This message is very long, so only its start is shown. ", el("a", {className: "button", href: `attachment/${m.id}/all`, download: "", textContent: "Save all of it"})))
   }
   asText()
   if (m.html || m.cut) {
@@ -216,6 +217,7 @@ function mails(list, again) {
     let e
     if (i === list.length - 1 || !m.seen || shown.has(String(m.id)) || m.id === talk.id) e = mail(m)
     else e = el("button", {className: "short", onclick() { const big = mail(m); big.dataset.id = m.id; big.tabIndex = -1; this.replaceWith(big); big.focus() }}, el("b", {textContent: m.mine ? "Me" : m.name || m.addr}), el("span", {className: "soft", textContent: m.snip}), el("small", {textContent: day(m.at)}))
+    if (again && !m.seen) e.querySelector("h3").append(el("span", {className: "new", textContent: "New"}))
     e.dataset.id = m.id; return e
   }))
 }
@@ -229,27 +231,32 @@ async function open(id, again, unread) {
   $("subject").textContent = named(got); mails(got.messages, again); buttons(); drawList()
   if (!again) $("subject").focus({preventScroll: true})
   const news = got.messages.filter(m => !m.seen && m.place !== "bin").map(m => m.id)
-  if (news.length && !unread) attempt(async () => { await api("mark", {ids: news, seen: true}); got.messages.forEach(m => m.seen = 1); buttons(); await load() })   // he opened it, so now it is read
+  if (news.length && !unread && !again) attempt(async () => {   // he opened it, so now it is read. One that comes in later isn't: he may not be looking
+    await api("mark", {ids: news, seen: true}); got.messages.forEach(m => m.seen = 1); buttons()
+    if (found) for (const c of found.list) if (c.ids.some(i => news.includes(i))) c.unread = false
+    await load()
+  })
 }
 const inInbox = () => talk.messages.filter(m => m.place === "inbox").map(m => m.id), last = () => talk.messages.at(-1)
 function buttons() {
   const gone = last().place === "bin"
   $("archive").hidden = !inInbox().length; $("bin").hidden = gone; $("unread").hidden = gone; $("unread").textContent = talk.messages.some(m => !m.seen) ? "Mark read" : "Mark unread"
+  for (const e of document.querySelectorAll(".new")) if (talk.messages.find(m => String(m.id) === e.closest("article").dataset.id)?.seen) e.remove()
   const r = last().reply; $("replyall").hidden = r.to.length + r.cc.length < 2
 }
-async function away(to, words) {   // archive or bin: what is in the inbox, or else the last message
-  const ids = inInbox().length ? inInbox() : [last().id], buttons = [$("archive"), $("bin")]
+async function away(to) {   // to the archive goes what is in the inbox, and to the bin all that he got
+  const got = talk.messages.filter(m => m.place !== "sent"), ids = to === "archive" ? inInbox() : (got.length ? got : [last()]).map(m => m.id), own = got.length && got.length < talk.messages.length, buttons = [$("archive"), $("bin")]
   buttons.forEach(b => b.disabled = true)
   try {
-    const {undo} = await api("move", {ids, to}), spot = found ? found.list : now.list, at = spot.findIndex(c => c.id === talk?.id || c.ids.some(i => ids.includes(i)))
+    const {undo, gone} = await api("move", {ids, to}), spot = found ? found.list : now.list, at = spot.findIndex(c => c.id === talk?.id || c.ids.some(i => ids.includes(i)))
     if (found) found.list = found.list.filter((_, i) => i !== at)
     go(found ? "#search/" + encodeURIComponent(found.words) : "#", null, true); await load()
-    say(words, ...undo.length ? [el("button", {textContent: "Undo", onclick: () => attempt(async () => { await api("move", {ids: undo, to: "back"}); if (found) await search(found.words); await load(); say("It's back.") })})] : [])
+    say(gone === ids.length ? "It was already gone from there, so nothing was moved." : to === "archive" ? "Archived." : own ? "Moved to the bin. What you sent stays with your sent mail." : "Moved to the bin.", ...undo.length ? [el("button", {textContent: "Undo", onclick: () => attempt(async () => { const back = await api("move", {ids: undo, to: "back"}); if (found) await search(found.words); await load(); say(back.gone === undo.length ? "It isn't there any more, so it can't be put back." : "It's back.") })})] : [])
     ;($("list").children[Math.max(0, Math.min(at, $("list").children.length - 1))]?.firstChild || $("new")).focus({preventScroll: true})
   } finally { buttons.forEach(b => b.disabled = false) }
 }
-$("archive").onclick = () => attempt(() => away("archive", "Archived."))
-$("bin").onclick = () => attempt(() => away("bin", "Moved to the bin."))
+$("archive").onclick = () => attempt(() => away("archive"))
+$("bin").onclick = () => attempt(() => away("bin"))
 $("unread").onclick = () => attempt(async () => {
   const seen = talk.messages.some(m => !m.seen), ids = seen ? talk.messages.filter(m => !m.seen).map(m => m.id) : [(talk.messages.findLast(m => m.place === "inbox" && !m.mine) || last()).id]
   await api("mark", {ids, seen})
@@ -262,10 +269,11 @@ $("unread").onclick = () => attempt(async () => {
 const drafts = () => { try { return JSON.parse(localStorage.mailDrafts || "{}") } catch { return {} } }
 function keep() { try { const all = drafts(); if (draft) all[draft.key] = draft; localStorage.mailDrafts = JSON.stringify(all); $("kept").hidden = false } catch { $("kept").hidden = true } }
 function drop(key) { const all = drafts(); delete all[key]; try { localStorage.mailDrafts = JSON.stringify(all) } catch {} }
+const letter = d => ({request: d.request, account: d.account, to: d.to, cc: d.cc, subject: d.subject, text: d.text, ids: d.ids})
 const fresh = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join("")
 const address = ([n, a]) => n ? `${/[^\w\s.'-]/.test(n) ? `"${n.replace(/[\\"]/g, "")}"` : n} <${a}>` : a
 function write(key, start) {
-  draft = drafts()[key] || {key, request: fresh(), account: now.accounts[0].name, to: "", cc: "", subject: "", text: "", reply: null, state: "", at: Date.now() / 1000, ...start}
+  draft = drafts()[key] || {key, request: fresh(), account: now.accounts[0].name, to: "", cc: "", subject: "", text: "", reply: null, ids: [], state: "", at: Date.now() / 1000, ...start}
   $("from").replaceChildren(...now.accounts.map(a => new Option(a.name))); $("from").value = draft.account; $("fromline").hidden = now.accounts.length < 2 || !!draft.reply
   $("to").value = draft.to; $("cc").value = draft.cc; $("about").value = draft.subject; $("words").value = draft.text
   $("writename").textContent = draft.reply ? "Reply" : "New message"; $("write").hidden = false; $("answers").hidden = true; $("none").hidden = true
@@ -275,7 +283,7 @@ function write(key, start) {
 }
 function answer(all) {
   const m = last(), r = m.reply, said = m.text.length > 20000 ? m.text.slice(0, 20000) + "\n…" : m.text
-  write("reply " + m.id, {reply: m.id, account: talk.account, to: r.to.map(address).join(", "), cc: all ? r.cc.map(address).join(", ") : "", subject: /^\s*re:/i.test(m.subject) ? m.subject : "Re: " + m.subject,
+  write("reply " + m.id, {reply: m.id, ids: r.ids, account: talk.account, to: r.to.map(address).join(", "), cc: all ? r.cc.map(address).join(", ") : "", subject: /^\s*re:/i.test(m.subject) ? m.subject : "Re: " + m.subject,
     text: `\n\nOn ${full(m.at)}, ${m.mine ? "I" : m.name || m.addr} wrote:\n${said.split("\n").map(l => l.startsWith(">") ? ">" + l : "> " + l).join("\n")}\n`})
   if (all && !draft.cc && r.cc.length) { $("cc").value = draft.cc = r.cc.map(address).join(", "); keep() }
 }
@@ -291,14 +299,15 @@ async function went(d, got) {   // what the server says about it
     drop(d.key); if (draft === d) { draft = null; $("write").hidden = true; if (d.reply && talk) { $("answers").hidden = false; const id = talk.id; setTimeout(() => talk?.id === id && attempt(() => open(id, true)), 4000) } else go("#", null, true) }
     say(got.why ? "Sent. " + got.why : "Sent."); return load()
   }
+  if (got.state === "other") d.request = fresh()   // so Send is meant for these words now
   d.state = got.state === "sending" ? "sending" : got.state === "unknown" ? "unknown" : ""
   const all = drafts(); if (all[d.key]) { all[d.key] = d; localStorage.mailDrafts = JSON.stringify(all) }
-  if (draft === d) doing(got.state === "unknown" ? "The connection broke at the very end, so it isn't known whether this was sent. Look in your sent mail before you send it again." : got.state === "failed" ? got.why : got.state === "none" ? "Not sent: there was no connection. Try again." : "", got.state !== "sending")
+  if (draft === d) doing(got.state === "unknown" ? "The connection broke at the very end, so it isn't known whether this was sent. Look in your sent mail before you send it again." : got.state === "failed" ? got.why : got.state === "other" ? "Not sent: this draft was already sent from another window, with other words. Press Send if this one should go too." : got.state === "none" ? "Not sent: there was no connection. Try again." : "", got.state !== "sending")
   if (d.state === "sending") setTimeout(() => draft === d && check(), 2000)
 }
 async function check() {
   const d = draft
-  try { await went(d, await api("sent", {request: d.request})) } catch { if (draft === d) { doing("No connection, so it isn't known yet whether this was sent. It is checked again by itself.", true); setTimeout(() => draft === d && d.state && check(), 5000) } }
+  try { await went(d, await api("sent", letter(d))) } catch { if (draft === d) { doing("No connection, so it isn't known yet whether this was sent. It is checked again by itself.", true); setTimeout(() => draft === d && d.state && check(), 5000) } }
 }
 $("write").onsubmit = async e => {
   e.preventDefault(); const d = draft
@@ -306,14 +315,14 @@ $("write").onsubmit = async e => {
   if (!d.to.trim()) { doing("Who is it for? Fill in To.", true); return $("to").focus() }
   if (!d.subject.trim() && !d.text.trim()) return doing("There is nothing in this message yet.", true)
   d.state = "sending"; $("note").hidden = true; keep(); doing()   // an old "Sent." must not stand beside this one
-  try { await went(d, await api("send", {request: d.request, account: d.account, to: d.to, cc: d.cc, subject: d.subject, text: d.text, reply: d.reply})) }
+  try { await went(d, await api("send", letter(d))) }
   catch (x) { if (x.code >= 400 && x.code < 500) { d.state = ""; keep(); if (draft === d) doing("Not sent. " + x.message, true) } else if (draft === d) check() }
 }
 $("check").onclick = () => check()
 $("again").onclick = () => { if (!confirm("If the first one did arrive, they get it twice. Send it again?")) return; draft.request = fresh(); draft.state = ""; keep(); doing(); $("write").requestSubmit() }
 $("discard").onclick = () => {
   const d = draft, had = d.text.trim() || d.to; drop(d.key); draft = null; $("write").hidden = true
-  if (d.reply) { $("answers").hidden = false; $("reply").focus(); drawList() } else go("#", null, true)
+  if (d.reply && talk) { $("answers").hidden = false; $("reply").focus(); drawList() } else go("#", null, true)
   if (had) say("Discarded.", el("button", {textContent: "Undo", onclick: () => { const all = drafts(); all[d.key] = d; localStorage.mailDrafts = JSON.stringify(all); $("note").hidden = true; if (d.reply && talk?.messages.some(m => m.id === d.reply)) write(d.key); else if (!d.reply) go("#write"); else drawList() }}))
 }
 for (const [id, what] of [["to", "to"], ["cc", "cc"], ["about", "subject"], ["words", "text"], ["from", "account"]]) $(id).oninput = () => { if (!draft || draft.state) return; draft[what] = $(id).value; draft.at = Date.now() / 1000; keep(); if (!$("how").hidden) doing() }
@@ -322,16 +331,21 @@ $("reply").onclick = () => answer(false); $("replyall").onclick = () => answer(t
 // ---- Which part is shown is in the address, so the back button works
 function go(hash, more, instead) { history[instead ? "replaceState" : "pushState"]({here: 1, ...more}, "", hash === "#" ? location.pathname + location.search : hash); turn() }
 function close() { turns++; talk = draft = null; document.body.classList.remove("open"); $("mails").replaceChildren(); for (const id of ["bar", "subject", "answers", "write"]) $(id).hidden = true; $("none").hidden = false; $("paper").scrollTop = 0 }
+function alone(key) { document.body.classList.add("open"); $("bar").hidden = false; for (const b of ["archive", "bin", "unread"]) $(b).hidden = true; write(key) }   // a draft without a conversation above it
 function turn() {
   if (!now?.accounts.length) return
   const at = location.hash, id = at.match(/^#open\/(\d{1,12})$/)?.[1], had = talk?.id
   if (id) return attempt(async () => {
-    try { await open(+id, false, history.state?.read) } catch (e) { close(); history.replaceState({here: 1}, "", location.pathname); drawList(); throw e }
+    try { await open(+id, false, history.state?.read) } catch (e) {
+      close()
+      if (e.code === 404 && drafts()["reply " + id]) { alone("reply " + id); drawList(); return say("The message that this answers isn't here any more. You can still send your reply.") }
+      history.replaceState({here: 1}, "", location.pathname); drawList(); throw e
+    }
     history.replaceState({...history.state, read: 1}, "")   // a reload doesn't mark it as read once more
-    const key = history.state.write || Object.keys(drafts()).find(k => talk.messages.some(m => k === "reply " + m.id)); if (key && drafts()[key]) write(key)
+    const key = ["reply " + id, ...Object.keys(drafts())].find(k => drafts()[k] && talk.messages.some(m => k === "reply " + m.id)); if (key) write(key)
   })
   close()
-  if (at === "#write") { document.body.classList.add("open"); $("bar").hidden = false; for (const b of ["archive", "bin", "unread"]) $(b).hidden = true; write("new") }
+  if (at === "#write") alone("new")
   let words = ""; try { words = at.startsWith("#search/") ? decodeURIComponent(at.slice(8)) : "" } catch {}
   if (words && found?.words !== words) return search(words)
   if (!words && at !== "#write") { found = null; $("sought").value = "" }
