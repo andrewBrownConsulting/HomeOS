@@ -7,7 +7,7 @@ services:
     restart: unless-stopped
     ports: ["127.0.0.1:${PORT:-3600}:3600"]
     depends_on: [immich]
-    volumes: ["state:/state", "library:/library:ro"]   # the library only to see how much space is left
+    volumes: ["state:/state", "${FILES_DIR:-library}:/library:ro"]   # the library only to see how much space is left
 
   # Pinned to 3.4, the version PhoneOS's Gallery is written against. Immich upgrades but never downgrades.
   immich:
@@ -25,7 +25,7 @@ services:
       IMMICH_CONFIG_FILE: /engine.json   # one job at a time, and nothing our viewer does not use
       TZ: Europe/London
     volumes:
-      - library:/data
+      - ${FILES_DIR:-library}:/data
       - ./engine.json:/engine.json:ro
       # An empty list of place names: loading the real one on first start needs over 1 GB. GPS positions are still kept.
       - ./no-places.txt:/build/geodata/cities500.txt:ro
