@@ -6,12 +6,13 @@ import os
 import random
 import re
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
 from collections import Counter, OrderedDict, defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
@@ -31,6 +32,12 @@ KEPT, MARKS, FOLLOWS, CARDS = 40, 3000, 300, 20   # videos kept of each channel,
 CHOICE = 4000   # videos to choose from at most, over all channels, so that choosing stays quick
 BY_ID = "YouTube wouldn't show this server a channel there. If it is one, paste its ID instead: on YouTube open the channel, tap its description, then Share channel, then Copy channel ID. It starts with UC."
 AWAY = "YouTube can't be reached right now. Try again later."
+CLAUDE = bool(os.environ.get("ANTHROPIC_API_KEY"))   # without a key, rank() does all the picking
+MONTHLY = float(os.environ.get("CLAUDE_MONTHLY") or 5)   # dollars it may spend in a calendar month
+MODEL, PRICES = "claude-opus-5-6", (4e-6, 20e-6)   # dollars for one token in and one out
+QUIET = float(os.environ.get("CLAUDE_QUIET", 120))   # seconds without a change before it picks again
+SHOWN, PICKS, TOLD, MOST, SECONDS = 300, 40, 60, 8000, 240   # videos it chooses from, picks, videos described at once, tokens in an answer, how long it may take
+DAILY = {"pick": 5, "tell": 12}   # times a day at most
 
 with open(HERE + "/starters.json") as f:
     STARTERS = {c["id"]: c for c in json.load(f)}
@@ -91,7 +98,7 @@ def read_feed(id_):
             video, title, link = e.findtext("y:videoId", "", ns), " ".join(e.findtext("a:title", "", ns).split()), e.find("a:link", ns)
             if re.fullmatch(r"[A-Za-z0-9_-]{11}", video) and title:
                 about = " ".join(l for l in e.findtext("m:group/m:description", "", ns).splitlines() if "http" not in l)   # links are adverts
-                found.append((video, title[:200], " ".join(about.split())[:400], min(time.time(), datetime.fromisoformat(e.findtext("a:published", "", ns)).timestamp()),
+                found.append((video, " ".join(about.split())[:1500], title[:200], " ".join(about.split())[:400], min(time.time(), datetime.fromisoformat(e.findtext("a:published", "", ns)).timestamp()),
                               link is not None and "/shorts/" in link.get("href", "")))
         return " ".join(root.findtext("a:title", "", ns).split())[:100], found
     except Exception:   # whatever is wrong with it, it's this feed
@@ -159,6 +166,7 @@ CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT, picture TEX
 CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, channel TEXT, title TEXT, about TEXT, at REAL, short INT);
 CREATE INDEX IF NOT EXISTS by_channel ON videos (channel, at);
 CREATE TABLE IF NOT EXISTS marks (video TEXT PRIMARY KEY, channel TEXT, title TEXT, liked INT DEFAULT 0, watched INT DEFAULT 0, at REAL);
+CREATE TABLE IF NOT EXISTS stories (video TEXT PRIMARY KEY, long TEXT, what TEXT);
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT);""")   # a mark keeps the title, so it still teaches when the video is gone
 
 
@@ -199,8 +207,10 @@ def update(id_):
     MISSED = 0
     with LOCK, DB:
         DB.execute("BEGIN")
-        for video, *rest in found:
+        for video, long, *rest in found:
             db("INSERT INTO videos VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET title = excluded.title, about = excluded.about, short = excluded.short WHERE channel = excluded.channel", video, id_, *rest)
+            if CLAUDE:
+                db("INSERT INTO stories (video, long) VALUES (?, ?) ON CONFLICT (video) DO UPDATE SET long = excluded.long", video, long)
         db("DELETE FROM videos WHERE channel = ? AND id NOT IN (SELECT id FROM videos WHERE channel = ? ORDER BY at DESC LIMIT ?)", id_, id_, KEPT)
         # followed channels about hourly, the starter ones twice a day, never all at once
         db("UPDATE channels SET name = CASE WHEN ? != '' AND NOT starter THEN ? ELSE name END, fails = 0, good = ?, due = ? + ? * CASE WHEN followed THEN 1 ELSE 12 END WHERE id = ?", name, name, now, now, HOUR * random.uniform(0.9, 1.3), id_)
@@ -209,6 +219,8 @@ def update(id_):
 def tidy():
     db("DELETE FROM channels WHERE NOT followed AND NOT starter AND since < ?", time.time() - DAY)
     db("DELETE FROM videos WHERE channel NOT IN (SELECT id FROM channels)")
+    kept = [c["id"] for c in setting("taste", [])]
+    db(f"DELETE FROM stories WHERE video NOT IN (SELECT id FROM videos) AND video NOT IN ({','.join('?' * len(kept))})", *kept)
     db("DELETE FROM marks WHERE video NOT IN (SELECT video FROM marks ORDER BY at DESC LIMIT ?)", MARKS)
 
 
@@ -376,6 +388,132 @@ def candidates():
         WHERE c.followed OR c.starter) WHERE place <= ?""", CHOICE // max(1, channels))
 
 
+# ---- Claude's picks, on top of rank()'s, which carry on by themselves whenever Claude can't be asked
+
+OPENED, CHANGED, SEEN_TASTE, RETRY, TOLD_AT, TROUBLE = 0, 0, None, 0, 0, ""   # when the page was last open, when the taste last changed, what it was, when to try again, when it last described videos, what went wrong
+
+
+def spent():
+    """This month's dollars, and how often it did each job today. A new month or day starts at 0."""
+    s, now = setting("spent", {}), datetime.now(timezone.utc)
+    return {"month": f"{now:%Y-%m}", "sum": s["sum"] if s.get("month") == f"{now:%Y-%m}" else 0, "day": f"{now:%F}", "times": s["times"] if s.get("day") == f"{now:%F}" else dict.fromkeys(DAILY, 0)}
+
+
+def question(me, marks, followed):
+    """What Claude gets to read, and the videos behind its numbers."""
+    done, everything = {m["video"] for m in marks if m["watched"] or m["liked"]}, candidates()
+    likely = [v["id"] for v in rank(everything, me, marks, followed, time.time(), SHOWN // 5)]
+    by_id = {v["id"]: v for v in everything}
+    spread = sorted(everything, key=lambda v: (v["place"] - 5 * (v["channel"] in followed), -v["at"]))   # the newest of every channel first
+    videos = [by_id[i] for i in dict.fromkeys(likely + [v["id"] for v in spread]) if i not in done][:SHOWN]
+    line = lambda s, n: " ".join(s.split())[:n]
+    titles = lambda true: "\n".join("- " + line(m["title"], 100) for m in sorted(marks, key=lambda m: -m["at"]) if true(m))[:6000] or "- nothing yet"
+    age = lambda v: f"{max(0, int((time.time() - v['at']) / DAY))} days old"
+    shown = "\n".join(f"{n}. {line(v['title'], 100)} | {line(v['name'], 40)}{', followed' if v['channel'] in followed else ''} | {age(v)}{', short' if v['short'] else ''} | {line(v['about'], 120)}" for n, v in enumerate(videos))
+    return videos, f"""About them:
+{me['bio'] or '(nothing written)'}
+
+Interested in now: {', '.join(me['interests']) or '(nothing written)'}
+
+Liked:
+{titles(lambda m: m['liked'] > 0)}
+
+Refused:
+{titles(lambda m: m['liked'] < 0)}
+
+Watched:
+{titles(lambda m: m['watched'] and not m['liked'])}
+
+The videos, as number. title | channel | age | start of its description:
+{shown}
+
+Pick up to {PICKS}."""
+
+
+def ask_claude(job, text):
+    """The list claude.py brings back, or None. Never past the month's money or the day's times."""
+    global RETRY, TROUBLE
+    s, most = spent(), len(text.encode()) / 2 * PRICES[0] + MOST * PRICES[1] + .01   # more than it can cost
+    if s["sum"] + most > MONTHLY:
+        TROUBLE = "money"
+    if s["sum"] + most > MONTHLY or s["times"][job] >= DAILY[job]:
+        return None
+    set_("spent", {**s, "sum": s["sum"] + most, "times": {**s["times"], job: s["times"][job] + 1}})   # first, so that a crash can't spend more than it counts
+    try:
+        p = subprocess.run([sys.executable, HERE + "/claude.py"], input=json.dumps({"job": job, "text": text, "model": MODEL, "most": MOST, "seconds": SECONDS}), capture_output=True, text=True, timeout=SECONDS + 60)
+        got = json.loads(p.stdout)
+    except (subprocess.TimeoutExpired, ValueError):
+        got = {"error": "broken", "free": False}
+    cost = got["used"]["in"] * PRICES[0] + got["used"]["out"] * PRICES[1] if "used" in got else 0 if got.get("free") else most
+    set_("spent", {**(s := spent()), "sum": max(0, s["sum"] - most + cost)})
+    TROUBLE = got.get("error", "")
+    print(f"claude: {job} ${cost:.3f}", TROUBLE, got.get("code", ""), flush=True)
+    if TROUBLE:
+        RETRY = time.time() + HOUR
+    return got.get("list")
+
+
+def pick():
+    """Picks again when it's worth it: the taste changed, or a day went by."""
+    global CHANGED, SEEN_TASTE
+    now, me, marks = time.time(), setting("me", NOBODY), db("SELECT * FROM marks")
+    followed = {c["id"] for c in db("SELECT id FROM channels WHERE followed")}
+    taste = json.dumps([me, sorted((m["video"], m["liked"]) for m in marks if m["liked"]), sorted(followed)])
+    if taste != SEEN_TASTE:
+        SEEN_TASTE, CHANGED = taste, now
+    had = setting("picks", {"at": 0, "taste": None})
+    known = me["bio"] or me["interests"] or followed or any(m["liked"] for m in marks)
+    if not known or had["taste"] == taste and now - had["at"] < 20 * HOUR or now - CHANGED < QUIET:
+        return
+    videos, text = question(me, marks, followed)
+    if videos and (numbers := ask_claude("pick", text)) is not None:
+        set_("picks", {"at": time.time(), "taste": taste, "list": [videos[n]["id"] for n in dict.fromkeys(numbers) if 0 <= n < len(videos)][:PICKS]})
+
+
+def tell():
+    """Says what the videos on the first pages are. Each is described once, and kept."""
+    global TOLD_AT
+    if time.time() - TOLD_AT < QUIET * 5:
+        return
+    s = state(48)
+    ids = list(dict.fromkeys([c["id"] for c in s["taste"] if not c["answer"]] + [v["id"] for v in s["best"] + s["newest"]]))
+    marks = ",".join("?" * len(ids))
+    found = {v["id"]: v for v in db(f"SELECT v.id, v.title, c.name, s.long FROM videos v JOIN channels c ON c.id = v.channel JOIN stories s ON s.video = v.id WHERE s.what IS NULL AND v.id IN ({marks})", *ids)}
+    videos = [found[i] for i in ids if i in found][:TOLD]
+    if not videos:
+        return
+    TOLD_AT = time.time()
+    line = lambda n, v: f"{n}. {v['title']} | {v['name']} | {v['long'] or '(no description)'}"
+    told = ask_claude("tell", "The videos, as number. title | channel | description:\n\n" + "\n\n".join(line(n, v) for n, v in enumerate(videos)))
+    if told is not None:
+        said = {t["number"]: " ".join(t["text"].split())[:300] for t in told}
+        for n, v in enumerate(videos):   # one it left out isn't asked about again
+            db("UPDATE stories SET what = ? WHERE video = ?", said.get(n, ""), v["id"])
+
+
+def think():
+    """Only while the page is in use, and once the first videos are here."""
+    for job in (pick, tell):
+        if time.time() - OPENED < HOUR and time.time() > RETRY and not (MISSED < 3 and db("SELECT id FROM channels WHERE starter AND NOT good AND NOT fails")):
+            job()
+
+
+def keep_thinking():
+    while True:
+        try:
+            think()
+        except Exception as e:   # as in keep_up
+            print("failed:", repr(e), flush=True)
+            time.sleep(min(60, QUIET))
+        time.sleep(min(5, QUIET))
+
+
+def picked(videos, marks, followed):
+    """Claude's picks that still stand. What was watched or refused since is out at once."""
+    done, by_id = {m["video"] for m in marks if m["watched"] or m["liked"] < 0}, {v["id"]: v for v in videos}
+    return [{**by_id[i], "new": by_id[i]["channel"] not in followed} for i in setting("picks", {"list": []})["list"] if i in by_id and i not in done] if CLAUDE else []
+
+
 # ---- The taste test
 
 def deal():
@@ -431,15 +569,18 @@ def state(count):
     channels = db("SELECT id, name, picture IS NOT NULL AS picture, good, fails FROM channels WHERE followed ORDER BY name COLLATE NOCASE")
     followed, marks, me, cards = {c["id"] for c in channels}, db("SELECT * FROM marks"), setting("me", NOBODY), setting("taste", [])
     marked = {m["video"]: m for m in marks}
-    show = lambda v: {**{k: v.get(k) for k in ("id", "title", "channel", "name", "at", "short", "reason", "new")}, "liked": marked.get(v["id"], {}).get("liked", 0), "watched": marked.get(v["id"], {}).get("watched", 0)}
+    what = {s["video"]: s["what"] for s in db("SELECT video, what FROM stories WHERE what != ''")} if CLAUDE else {}
+    show = lambda v: {**{k: v.get(k) for k in ("id", "title", "channel", "name", "at", "short", "reason", "new")}, "what": what.get(v["id"]), "liked": marked.get(v["id"], {}).get("liked", 0), "watched": marked.get(v["id"], {}).get("watched", 0)}
     videos, gone = candidates(), sorted((m for m in marks if m["watched"] or m["liked"] < 0), key=lambda m: -m["at"])[:30]
-    best = rank(videos, me, marks, followed, time.time(), count + 1)
+    first = picked(videos, marks, followed)
+    best = (first + [v for v in rank(videos, me, marks, followed, time.time(), count + 1 + len(first)) if v["id"] not in {f["id"] for f in first}])[:count + 1]
+    claude = {"at": setting("picks", {"at": 0})["at"], "spent": round(spent()["sum"], 2), "monthly": MONTHLY, "trouble": TROUBLE} if CLAUDE else None
     newest = db("SELECT v.*, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE c.followed ORDER BY v.at DESC LIMIT ?", count + 1)
     loading = db("SELECT count(*) AS n FROM channels WHERE starter AND NOT good AND NOT fails")[0]["n"]
     unmatched = [] if loading else [i for i, roots in wishes(me)[0] if not any(suits(i, roots, tells(v), v["channel"])[2] for v in videos)]
     good = db("SELECT max(good) AS at FROM channels")[0]["at"]
     return {"me": me, "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
-            "gone": [{"id": m["video"], "title": m["title"], "liked": m["liked"], "watched": m["watched"]} for m in gone], "unmatched": unmatched, "taste": cards, "lesson": lesson(cards, followed), "loading": loading, "away": {"since": good} if MISSED > 2 else None}
+            "gone": [{"id": m["video"], "title": m["title"], "liked": m["liked"], "watched": m["watched"]} for m in gone], "unmatched": unmatched, "taste": [{**c, "what": what.get(c["id"])} for c in cards], "lesson": lesson(cards, followed), "loading": loading, "claude": claude, "away": {"since": good} if MISSED > 2 else None}
 
 
 def follow(what):
@@ -600,6 +741,8 @@ class Handler(BaseHTTPRequestHandler):
             db("SELECT 1")
             return self.reply(200, {"ok": True})
         if url.path == "/api/state":
+            global OPENED
+            OPENED = time.time()
             return self.reply(200, state(max(1, min(int(parse_qs(url.query).get("count", ["48"])[0]), 500))))
         if m := re.fullmatch(r"/picture/(video|big|channel)/([A-Za-z0-9_-]{11,24})", url.path):
             data, kind = picture(*m.groups())
@@ -636,6 +779,8 @@ if __name__ == "__main__":
     os.umask(0o077)
     add_starters()
     threading.Thread(target=keep_up, daemon=True).start()
+    if CLAUDE:
+        threading.Thread(target=keep_thinking, daemon=True).start()
     print("HomeOS Watch:", f"https://{PUBLIC}" if PUBLIC else "http://localhost:3700", flush=True)
     ThreadingHTTPServer.request_queue_size = 64   # a page of pictures asks for many at once
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", 3700))), Handler).serve_forever()

@@ -31,6 +31,7 @@
   .play:hover .art { filter: brightness(1.12); }
   .play b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 10px 0 2px; font-weight: 600; overflow-wrap: anywhere; }
   .play small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .what { margin: 6px 0 0; color: #d4d4de; font-size: 15px; overflow-wrap: anywhere; } #boxwhat { max-width: 70ch; }
   .why { margin: 4px 0 0; color: #93c5fd; font-size: 14px; overflow-wrap: anywhere; }
   .acts { display: flex; gap: 8px; margin-top: auto; padding-top: 10px; } .acts button { padding: 0 14px; font-size: 15px; }
   .done { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; aspect-ratio: 16 / 9; padding: 16px; border: 1px dashed #55556a; border-radius: 12px; color: #b4b4c0; text-align: center; }
@@ -72,15 +73,16 @@
   </section>
   <section id="me" class="narrow" hidden aria-label="About me">
     <form id="wish"><label for="interest">What I'm interested in now</label><div class="line"><input id="interest" maxlength="60" placeholder="Sailing" autocomplete="off"><button>Add</button></div><ul id="chips"></ul><p class="soft" id="unmatched" role="status" hidden></p></form>
-    <form id="who"><label for="bio">About me</label><p class="soft" id="biohelp">A few sentences: what you do, what you enjoy, what you'd like to learn. It stays on this server.</p>
+    <form id="who"><label for="bio">About me</label><p class="soft" id="biohelp">A few sentences: what you do, what you enjoy, what you'd like to learn. <span id="reads">It stays on this server.</span></p>
       <textarea id="bio" aria-describedby="biohelp" rows="7" maxlength="4000" autocomplete="off" disabled></textarea><div class="soft" id="saved" role="status"></div></form>
+    <p class="soft" id="claude" hidden></p>
     <h2>Taste test</h2><p class="soft">Twenty quick videos: like it, or not for you. It takes about two minutes.</p><a class="button" href="#taste" id="totaste">Start</a>
     <details id="past" style="margin-top: 28px"><summary>What you watched or refused</summary><div id="gone"></div></details>
   </section>
   <section id="taste" class="narrow" hidden aria-label="Taste test"></section>
 </main>
 <div id="note" role="status" hidden></div>
-<dialog id="box" aria-labelledby="boxname"><div id="screen"></div><h2 id="boxname"></h2><small id="boxabout"></small>
+<dialog id="box" aria-labelledby="boxname"><div id="screen"></div><h2 id="boxname"></h2><small id="boxabout"></small><p class="what" id="boxwhat"></p>
   <div class="line"><button id="boxlike">Like</button><button id="boxno">Not for me</button><button id="boxfollow">Follow</button><a class="button" id="there" target="_blank" rel="noopener noreferrer">Open on YouTube</a><button id="shut">Close</button></div></dialog>
 <script>
 const $ = id => document.getElementById(id), PARTS = ["foryou", "newest", "channels", "me", "taste"], STEP = 48
@@ -119,7 +121,7 @@ function videoCard(v, leaves) {   // leaves: in "For you", what is watched or re
   if (v.new || v.short) art.append(el("i", {className: v.new ? "new" : "", textContent: [v.new && "New to you", v.short && "Short"].filter(Boolean).join(" · ")}))
   const like = el("button", {textContent: "Like"}), no = el("button", {textContent: "Not for me"}), seen = el("button", {textContent: "Watched"})
   const c = el("article", {className: "card"}, el("button", {className: "play", onclick: () => play(v)}, art, el("b", {textContent: v.title}), el("small", {textContent: about})),
-    ...leaves && v.reason ? [el("p", {className: "why", textContent: v.reason})] : [], el("div", {className: "acts"}, like, no, seen))
+    ...v.what ? [el("p", {className: "what", textContent: v.what})] : leaves && v.reason ? [el("p", {className: "why", textContent: v.reason})] : [], el("div", {className: "acts"}, like, no, seen))
   const body = [...c.childNodes]
   c.draw = () => {
     pressed(like, v.liked > 0); pressed(no, v.liked < 0); pressed(seen, v.watched)
@@ -144,8 +146,10 @@ const unmatched = () => now.unmatched.length ? `Nothing here is clearly about ${
 const link = (text, href, main) => el("a", {className: main ? "button main" : "button", href, textContent: text})
 const answered = () => now.taste.filter(c => c.answer).length, halfway = () => now.taste.length && answered() < now.taste.length
 
+const TROUBLE = {money: "This month's money is used up, so the plain picking has taken over until next month.", credit: "Its account has no credit left, so the plain picking has taken over.", key: "Its key was refused, so the plain picking has taken over. It needs a new key."}
 function drawForYou() {
   const at = $("foryou"); at.replaceChildren()
+  if (now.claude?.at) at.append(el("p", {className: "soft", textContent: `Claude picked these ${ago(now.claude.at)}.`}))
   if (halfway()) at.append(el("p", {className: "line"}, link(`Carry on with the taste test (${answered()} of ${now.taste.length})`, "#taste")))
   const best = now.best.filter(v => v.liked >= 0 && !v.watched)
   if (best.length) return grid(at, best, true, now.more.best)
@@ -194,6 +198,10 @@ function drawMe() {
   $("chips").replaceChildren(...interests.map(i => el("li", {}, el("button", {type: "button", ariaLabel: `Remove ${i}`, onclick: () => { waiting.push({remove: i}); save(); $("interest").focus() }}, i, el("span", {textContent: "✕"})))))
   if ($("bio").value === base && base !== now.me.bio) $("bio").value = base = now.me.bio
   $("bio").disabled = false
+  const c = now.claude
+  $("reads").textContent = c ? "Claude, from Anthropic, reads it to pick your videos, with what you liked, refused and watched." : "It stays on this server."
+  $("claude").hidden = !c
+  if (c) $("claude").textContent = `Claude has used $${c.spent.toFixed(2)} of $${c.monthly.toFixed(2)} this month. ` + (c.trouble ? TROUBLE[c.trouble] || "It can't be reached right now. It tries again within the hour." : c.at ? `It last picked ${ago(c.at)}, and picks again a few minutes after you change something.` : "It picks once it knows something about you.") + " The text under each video is its summary of the title and description. It hasn't watched them."
   $("unmatched").textContent = unmatched(); $("unmatched").hidden = !now.unmatched.length || !!waiting.length
   $("totaste").textContent = halfway() ? `Carry on (${answered()} of ${now.taste.length})` : now.lesson ? "See what it learnt, or run it again" : "Start"
   $("past").hidden = !now.gone.length
@@ -259,7 +267,7 @@ function drawTaste(moved) {
   })}); if (c.answer) pressed(b, c.answer === said); return b }
   at.replaceChildren(el("div", {className: "line"}, el("small", {textContent: `${card + 1} of ${cards.length}`}), el("progress", {max: cards.length, value: card, ariaHidden: "true"})),
     el("div", {className: "deal"}, el("button", {className: "play", ariaLabel: `Play: ${c.title}`, onclick: () => play({...c, new: true, liked: 0})}, el("span", {className: "art"}, pic("big", c.id))),
-      el("h2", {className: "play", tabIndex: -1, ariaLabel: `${card + 1} of ${cards.length}. ${c.title}, from ${c.name}`}, el("b", {textContent: c.title}), el("small", {textContent: `${c.name} · ${ago(c.at)}`}))),
+      el("h2", {className: "play", tabIndex: -1, ariaLabel: `${card + 1} of ${cards.length}. ${c.title}, from ${c.name}`}, el("b", {textContent: c.title}), el("small", {textContent: `${c.name} · ${ago(c.at)}`})), ...c.what ? [el("p", {className: "what", textContent: c.what})] : []),
     el("div", {className: "choose"}, choice("Not for me", "no"), choice("Skip", "skip"), choice("Like it", "like")),
     el("p", {className: "line"}, el("button", {textContent: "Back", disabled: !card, onclick: () => { card--; drawTaste(true) }}), link("Leave it for now", "#")))
   if (cards[card + 1]) new Image().src = `picture/big/${cards[card + 1].id}`
@@ -286,7 +294,7 @@ function play(v) {
   const known = now.channels.some(c => c.id === v.channel), marks = () => { pressed($("boxlike"), v.liked > 0); pressed($("boxno"), v.liked < 0) }
   const change = change => attempt(async () => { await shift(v, change); marks() })
   $("screen").replaceChildren(el("iframe", {title: v.title, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`}))
-  $("boxname").textContent = v.title; $("boxabout").textContent = `${v.name} · ${ago(v.at)}`; $("there").href = "https://www.youtube.com/watch?v=" + v.id
+  $("boxname").textContent = v.title; $("boxwhat").textContent = v.what || ""; $("boxwhat").hidden = !v.what; $("boxabout").textContent = `${v.name} · ${ago(v.at)}`; $("there").href = "https://www.youtube.com/watch?v=" + v.id
   $("boxlike").hidden = $("boxno").hidden = part === "taste"; $("boxlike").onclick = () => change({liked: v.liked > 0 ? 0 : 1}); $("boxno").onclick = () => change({liked: v.liked < 0 ? 0 : -1}); marks()
   $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { await follow({id: v.channel}); $("boxfollow").hidden = true; $("shut").focus(); say(`You follow ${v.name} now.`) })
   opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0

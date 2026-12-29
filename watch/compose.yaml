@@ -6,8 +6,9 @@ services:
     image: homeos-watch
     restart: unless-stopped
     ports: ["127.0.0.1:${PORT:-3700}:3700"]
-    environment: { BASE_PATH: "${BASE_PATH:-}" }
+    # CLAUDE_KEY is a key from the Claude Console. Without one the picking is done here. CLAUDE_MONTHLY is the most it may spend in a month, in dollars
+    environment: { BASE_PATH: "${BASE_PATH:-}", ANTHROPIC_API_KEY: "${CLAUDE_KEY:-}", CLAUDE_MONTHLY: "${CLAUDE_MONTHLY:-5}" }
     volumes: ["data:/data"]
-    mem_limit: 128m
+    mem_limit: 256m
 
 volumes: { data: }

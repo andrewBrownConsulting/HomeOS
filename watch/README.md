@@ -1,6 +1,6 @@
 # HomeOS Watch
 
-YouTube videos picked for you: from the channels you follow, what you write about yourself, and a quick taste test. No account, no key, no AI service.
+YouTube videos picked for you: from the channels you follow, what you write about yourself, and a quick taste test. No account and no key needed. With a Claude key, Claude does the picking.
 
 - Start here: `docker compose up -d`, then http://localhost:3700
 - Test: `python3 test.py`, and with `BASE_PATH=/videos`. It uses a stand-in YouTube, so it needs no internet
@@ -14,6 +14,11 @@ YouTube videos picked for you: from the channels you follow, what you write abou
   checked against its live feed. `about` is what a channel is about; `also` holds other everyday words that should find it.
 - **Picking** is `rank()` in `server.py`, one function with plain rules: words in common with your interests, bio, likes and refusals, the
   channel, how new it is, and variety. `candidates()`, just below it, is where other sources of videos would go.
+- **Claude** says what each video is, and picks the first 40, when `CLAUDE_KEY` is set (`claude.py`, a key from the Claude Console). It is sent the bio, the interests, the titles
+  liked, refused and watched, and up to 300 videos to choose from. It picks again once a day while the page is in use, and a few minutes after a
+  change, at most 5 times a day. What a video is comes from its title and description only, is written once for the videos on the first pages, and
+  is kept. `CLAUDE_MONTHLY` (5 dollars) is never passed: the most a request can cost is counted before it is sent, and put
+  right after. Whenever it can't be asked, `rank()` carries on alone. Set a limit in the Claude Console too.
 - **About me** saves only what changed, so two open devices don't undo each other. If the bio changed on both, it asks which one to keep.
 - **Pictures** come through this server, only from YouTube's picture hosts, and the newest few hundred stay in memory.
 - **Nothing from Google loads until you play something.** Then YouTube's own player opens. YouTube refuses to play without knowing which site

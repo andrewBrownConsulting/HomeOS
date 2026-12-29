@@ -1,6 +1,7 @@
 """Runs the real server against a stand-in YouTube on this computer. python3 test.py, and with BASE_PATH=/videos, as on a shared site"""
 import contextlib
 import http.client
+import importlib.util
 import json
 import os
 import sqlite3
@@ -84,6 +85,37 @@ def until(true, seconds=15):
         if time.time() > end:
             raise AssertionError("waited too long")
         time.sleep(0.05)
+
+
+class Claude(BaseHTTPRequestHandler):
+    """Plays the Claude API for the real library in claude.py."""
+    protocol_version, asked, say = "HTTP/1.1", [], None
+
+    def do_POST(self):
+        q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        Claude.asked.append((self.path, dict(self.headers), q))
+        code, body = Claude.say(q)
+        if not code:
+            self.close_connection = True   # hangs up without an answer
+            return
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+def said(*list_, stop="end_turn"):
+    return 200, {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-6", "stop_reason": stop, "stop_sequence": None, "usage": {"input_tokens": 10000, "output_tokens": 2000},
+                 "content": [{"type": "thinking", "thinking": "", "signature": "x"}, {"type": "text", "text": json.dumps({"list": list_})}]}
+
+
+def refusal(code, kind):
+    return code, {"type": "error", "error": {"type": kind, "message": "no"}}
 
 
 class Running(unittest.TestCase):
@@ -327,6 +359,79 @@ def ranked(videos, interests=(), bio="", marks=(), followed=(A, B, C), count=50)
 titles = lambda found: [v["title"] for v in found]
 
 
+@unittest.skipUnless(importlib.util.find_spec("anthropic"), "needs the anthropic library, see Dockerfile")
+class Picking(Running):
+    """Only the tests here, on a server that has a key. The stand-in answers, so it costs nothing."""
+    def setUp(self):
+        Claude.asked, Claude.say = [], lambda q: said({"number": 0, "text": "About <b>nought</b>"}, {"number": 1, "text": ""}, {"number": 999, "text": "Not there"}) if "description:" in q["messages"][0]["content"] else said(3, 1, 3, 999, -1)
+        super().setUp()
+
+    def start(self, **env):
+        super().start(**{"ANTHROPIC_API_KEY": "test-key", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{PORT + 2}", "CLAUDE_QUIET": "0.3", **env})
+
+    def ready(self):
+        until(lambda: not state()["loading"])
+
+    def test_picks_and_says_what_they_are(self):
+        self.ready()
+        first = self.db("SELECT id FROM videos ORDER BY at DESC")[0]
+        post("/api/mark", video=first, liked=-1)
+        post("/api/me", bio="I build bridges", was="")
+        asked = lambda what: [q["messages"][0]["content"] for _, _, q in Claude.asked if what in q["messages"][0]["content"]]
+        until(lambda: state()["claude"]["at"] and any("I build bridges" in a for a in asked("Pick up to")))
+        time.sleep(1)
+        path, headers, q = Claude.asked[0]
+        self.assertEqual((path.split("?")[0], q["model"], q["output_config"]["effort"], q["max_tokens"]), ("/v1/messages", "claude-opus-5-6", "low", 8000))
+        self.assertIn("test-key", " ".join(headers.values()))
+        listed = [l for l in asked("Pick up to")[-1].split("\n") if l.split(".")[0].isdigit()]
+        self.assertTrue(200 < len(listed) <= 300, len(listed))
+        now = state()
+        self.assertTrue(all(listed[n].startswith(f"{n}. {v['title']} | ") for n, v in zip((3, 1), now["best"])))
+        self.assertNotIn(first, [v["id"] for v in now["best"]])
+        self.assertEqual(now["claude"]["spent"], round(len(Claude.asked) * (10000 * 4e-6 + 2000 * 20e-6), 2))
+        gone = now["best"][0]["id"]   # refused, it goes at once, without asking anyone
+        post("/api/mark", video=gone, liked=-1)
+        self.assertNotIn(gone, [v["id"] for v in state()["best"]])
+        until(lambda: state() and any(v["what"] == "About <b>nought</b>" for v in state()["best"]))   # what they are, once each
+        told = [l.split(". ", 1)[1] for a in asked("description:") for l in a.split("\n") if l.split(".")[0].isdigit()]
+        self.assertEqual(len(told), len(set(told)))
+        for i in range(8):
+            post("/api/me", add=[f"thing {i}"])
+            time.sleep(0.9), state()
+        self.assertEqual(len(asked("Pick up to")), 5)   # a day's most
+        self.assertLessEqual(len(asked("description:")), 12)
+        times = len(asked("Pick up to"))
+        self.stop(), self.start(ANTHROPIC_API_KEY="")   # without the key it is as before
+        self.assertEqual((state()["claude"], [v["what"] for v in state()["best"] if v["what"]], len(asked("Pick up to"))), (None, [], times))
+
+    def test_never_past_the_money(self):
+        self.stop(), self.start(CLAUDE_MONTHLY="0.1")
+        self.ready()
+        follow(chan("a"))
+        post("/api/me", bio="I build bridges", was="")
+        until(lambda: state()["claude"]["trouble"] == "money")
+        time.sleep(1)
+        self.assertEqual((Claude.asked, state()["claude"]["spent"], bool(state()["best"])), ([], 0, True))
+        self.assertEqual({v["what"] for v in state()["best"]}, {None})
+
+    def test_when_it_goes_wrong(self):
+        self.ready()
+        follow(chan("a"))
+        for say, trouble, free in ((lambda q: refusal(401, "authentication_error"), "key", True), (lambda q: refusal(402, "billing_error"), "credit", True), (lambda q: refusal(529, "overloaded_error"), "busy", True),
+                                   (lambda q: refusal(400, "invalid_request_error"), "refused", True), (lambda q: said(stop="schema_enforcement_failed"), "unfinished", False), (lambda q: (0, 0), "away", False)):
+            self.stop(), self.db("DELETE FROM settings WHERE name = 'spent'")
+            Claude.asked, Claude.say = [], say
+            self.start()
+            until(lambda: state()["claude"]["trouble"])
+            time.sleep(0.8)   # and it isn't asked again right away
+            now = state()
+            self.assertEqual((now["claude"]["trouble"], len(Claude.asked), now["claude"]["spent"] == 0, bool(now["best"])), (trouble, 1, free, True))
+
+
+for name in [n for n in dir(Running) if n.startswith("test_")]:
+    setattr(Picking, name, None)   # those ran already
+
+
 class Ranking(unittest.TestCase):
     PLAIN = [video(f"{w} report", (A, B, C)[i % 3], 1 + i / 4) for i, w in enumerate("Tax Shoe Weather Banana Paint Carpet Tulip Bridge Salad Dentist Window Pencil Harbour Lemon Statue Tunnel Violin Pillow Cactus Ladder".split())]
 
@@ -428,4 +533,5 @@ if __name__ == "__main__":
     ThreadingHTTPServer.request_queue_size = 64
     youtube = ThreadingHTTPServer(("127.0.0.1", PORT + 1), YouTube)
     threading.Thread(target=youtube.serve_forever, daemon=True).start()
+    threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", PORT + 2), Claude).serve_forever, daemon=True).start()
     unittest.main()
