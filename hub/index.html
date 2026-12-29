@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0f14">
+<title>HomeOS</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0f0f14; color: #fff; font: 16px/1.4 system-ui, -apple-system, Roboto, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: max(28px, env(safe-area-inset-top)) 16px 48px; }
+  h1 { margin: 0 0 20px; font-size: 28px; }
+  #apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 14px; margin: 0; padding: 0; list-style: none; }
+  #apps a { display: flex; flex-direction: column; height: 100%; min-height: 190px; padding: 20px; border-radius: 20px; background: #1c1c26; color: #fff; text-decoration: none; }
+  #apps a:hover { background: #252532; }
+  :focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+  svg { width: 40px; height: 40px; margin-bottom: 14px; fill: none; stroke: #93c5fd; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  b { font-size: 20px; }
+  .soft { color: #b4b4c0; font-size: 14px; }
+  .saved { margin-top: auto; padding-top: 14px; }
+  .late { color: #fca5a5; }
+  h2 { margin: 36px 0 12px; font-size: 16px; }
+  .meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 14px 28px; }
+  .meters p { display: flex; justify-content: space-between; margin: 0 0 6px; }
+  meter { display: block; width: 100%; height: 8px; border: 0; border-radius: 4px; background: #2a2a36; appearance: none; -webkit-appearance: none; }
+  meter::-webkit-meter-inner-element { display: block; height: 8px; } meter::-webkit-meter-bar { height: 8px; border: 0; border-radius: 4px; background: #2a2a36; }
+  meter::-webkit-meter-optimum-value { border-radius: 4px; background: #3b82f6; } meter::-webkit-meter-suboptimum-value, meter::-webkit-meter-even-less-good-value { border-radius: 4px; background: #f87171; }
+  meter::-moz-meter-bar { border-radius: 4px; background: #3b82f6; }
+  #note { margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; background: #7f1d1d; }
+  footer { margin-top: 28px; } footer a { display: inline-flex; align-items: center; min-height: 44px; color: #93c5fd; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>HomeOS</h1>
+  <p id="note" role="alert" hidden></p>
+  <ul id="apps"></ul>
+  <section id="server" hidden><h2>Server</h2><div class="meters">
+    <div><p><span>Memory</span><span class="soft" id="memory"></span></p><meter id="m" aria-label="Memory used" max="1" high="0.85" optimum="0"></meter></div>
+    <div><p><span>Disk</span><span class="soft" id="disk"></span></p><meter id="d" aria-label="Disk used" max="1" high="0.85" optimum="0"></meter></div>
+  </div></section>
+  <footer><a href="https://andrewbrownconsulting.github.io/HomeOS/running/">What it costs</a></footer>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const APPS = {   // an app that isn't here still gets a tile, with its own name
+  photos: ["Photos", "Photos and videos", '<rect x="4" y="7" width="32" height="26" rx="5"/><circle cx="14" cy="16" r="3"/><path d="m5 30 9-8 6 5 7-8 8 8"/>'],
+  keep: ["Notes and files", "Notes, and copies of folders from the phone", '<path d="M10 4h14l8 8v21a3 3 0 0 1-3 3H11a3 3 0 0 1-3-3V6a2 2 0 0 1 2-2z"/><path d="M24 4v8h8M14 20h12M14 27h8"/>'],
+  shelf: ["Books and podcasts", "Read, listen, and carry on where you stopped", '<path d="M20 11c-4-3-9-4-15-4v23c6 0 11 1 15 4 4-3 9-4 15-4V7c-6 0-11 1-15 4zM20 11v23"/>'],
+  music: ["Music", "Your music library", '<path d="M15 29V8l18-4v21"/><circle cx="10.500" cy="29" r="4.500"/><circle cx="28.500" cy="25" r="4.500"/>'],
+}
+const OTHER = '<rect x="6" y="6" width="28" height="28" rx="7"/>'
+const GB = n => (n / 1e9).toFixed(n < 1e10 ? 1 : 0)
+function saved(at) {
+  if (!at) return ["Not backed up yet", true]
+  const then = new Date(at * 1000), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(then).setHours(0, 0, 0, 0)) / 864e5)
+  const time = then.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})
+  return ["Backed up " + (days < 1 ? "today at " + time : days < 2 ? "yesterday at " + time : days + " days ago"), Date.now() / 1000 - at > 2 * 86400]
+}
+function tile(app) {
+  const [title, about, icon] = Object.hasOwn(APPS, app.name) ? APPS[app.name] : [app.name[0].toUpperCase() + app.name.slice(1), "", OTHER]
+  const li = document.createElement("li"), a = document.createElement("a"), add = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; e.className = cls; a.append(e) }
+  a.href = "https://" + app.host + "/"
+  a.innerHTML = `<svg viewBox="0 0 40 40" aria-hidden="true">${icon}</svg>`
+  add("b", title, ""); add("span", about, "soft")
+  const [text, late] = saved(app.backup); add("span", text, "soft saved" + (late ? " late" : ""))
+  li.append(a); return li
+}
+async function show() {
+  try {
+    const r = await fetch("/api/hub")
+    if (r.redirected || !r.ok) throw 0
+    const s = await r.json()
+    const at = [...$("apps").querySelectorAll("a")].indexOf(document.activeElement)
+    $("apps").replaceChildren(...s.apps.map(tile)); if (at >= 0) $("apps").querySelectorAll("a")[at]?.focus()
+    for (const [id, text, v] of [["m", "memory", s.memory], ["d", "disk", s.disk]]) { $(id).value = v.used / v.total; $(text).textContent = `${GB(v.used)} of ${GB(v.total)} GB used` }
+    $("server").hidden = false; $("note").hidden = true
+  } catch { $("note").textContent = "Can't reach the server right now. Reload to try again, or to log in."; $("note").hidden = false }
+}
+show()
+document.addEventListener("visibilitychange", () => document.hidden || show())
+</script>
+</body>
+</html>

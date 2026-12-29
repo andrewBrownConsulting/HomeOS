@@ -232,7 +232,8 @@ def build(app):
     web.setdefault("restart", "unless-stopped")
     web["environment"] = {**(web.get("environment") or {}), "PUBLIC_HOST": app["host"]}
     web["volumes"] = [v for v in web.get("volumes", []) if v["target"] != "/status"]
-    web["volumes"].append({"type": "bind", "source": f"{STATE}/status/{name}", "target": "/status", "read_only": True})
+    # The front page may see every app's address and last backup. Any other app sees only its own.
+    web["volumes"].append({"type": "bind", "source": f"{STATE}/status" + ("" if name == "hub" else "/" + name), "target": "/status", "read_only": True})
     web["networks"] = {**(web.get("networks") or {"default": None}), "homeos-web": {"aliases": [app["alias"]]}}
     c.setdefault("networks", {})["homeos-web"] = {"name": app["project"] + "-web", "external": True}
 
@@ -494,6 +495,7 @@ def get_ready():
         "labels": {"homeos.config": hashlib.sha256((config + credentials).encode()).hexdigest()},
         "volumes": [folder + ":/etc/cloudflared:ro"], "networks": list(networks)}}, "networks": networks}, indent=1))
     install(s)
+    write(STATE + "/status/apps.json", json.dumps({a["name"]: a["host"] for a in s["apps"]}), 0o644)
     for app in s["apps"]:
         if run("docker", "network", "inspect", app["project"] + "-web", check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
             run("docker", "network", "create", app["project"] + "-web", stdout=subprocess.DEVNULL)
