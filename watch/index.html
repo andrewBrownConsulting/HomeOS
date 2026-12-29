@@ -80,6 +80,7 @@
     <form id="who"><label for="bio">About me</label><p class="soft" id="biohelp">A few sentences: what you do, what you enjoy, what you'd like to learn. It stays on this server.</p>
       <textarea id="bio" aria-describedby="biohelp" rows="7" maxlength="4000" autocomplete="off" disabled></textarea><div class="soft" id="saved" role="status"></div></form>
     <h2>Taste test</h2><p class="soft">Twenty quick videos: like it, or not for you. It takes about two minutes.</p><a class="button" href="#taste" id="totaste">Start</a>
+    <p class="soft" style="margin-top: 28px">Sponsored parts are skipped where viewers have marked them. Uses SponsorBlock data from <a href="https://sponsor.ajay.app/" target="_blank" rel="noopener noreferrer" style="color: #93c5fd">sponsor.ajay.app</a>.</p>
     <details id="past" style="margin-top: 28px"><summary>What you watched or refused</summary><div id="gone"></div></details>
   </section>
   <section id="taste" class="narrow" hidden aria-label="Taste test"></section>
@@ -100,8 +101,8 @@ async function api(path, body) {
   if (!r.ok) throw Object.assign(Error(got.error || "Something went wrong. Try again."), {code: r.status})
   return got
 }
-function say(text) {
-  clearTimeout(noteTimer); $("note").textContent = text
+function say(text, ...more) {
+  clearTimeout(noteTimer); $("note").replaceChildren(text, ...more)
   ;($("box").open ? $("box") : document.body).append($("note"))   // an open dialog covers everything outside it
   $("note").hidden = false; noteTimer = setTimeout(() => $("note").hidden = true, 8000)
 }
@@ -272,13 +273,19 @@ function drawTaste(moved) {
 }
 
 // ---- Watching. Only here does anything come from YouTube, and it learns which site asks, not which page
-let opened = "", shown = null, state = -1, since = 0, played = 0   // the video in the player, what the player last said it was doing, since when, and how long it has really played
+let opened = "", shown = null, state = -1, since = 0, played = 0, skips = []   // the video in the player, what the player last said it was doing, since when, how long it has really played, and its sponsored parts
 function heard(e) {   // the player tells the page around it how it goes, once asked
-  if (!shown || e.origin !== "https://www.youtube-nocookie.com" || e.source !== $("screen").firstChild?.contentWindow) return
+  if (!$("box").open || e.origin !== "https://www.youtube-nocookie.com" || e.source !== $("screen").firstChild?.contentWindow) return
   let said; try { said = JSON.parse(e.data) } catch { return }
   const is = said.event === "onStateChange" ? said.info : said.info?.playerState
   if (typeof is === "number") tick(is)
+  const at = said.info?.currentTime, part = typeof at === "number" && skips.find(([a, b]) => at >= a && at < b - .5)
+  if (part) {
+    skips = skips.filter(s => s !== part); tell("seekTo", part[1], true)   // once, so going back to it on purpose works
+    say("Skipped a sponsored part. ", el("button", {className: "undo", textContent: "Go back", onclick: () => { tell("seekTo", part[0], true); $("note").hidden = true } }))
+  }
 }
+const tell = (func, ...args) => $("screen").firstChild?.contentWindow.postMessage(JSON.stringify({event: "command", func, args, id: 1, channel: "widget"}), "https://www.youtube-nocookie.com")
 function tick(is = state) {
   const t = Date.now(); if (state === 1) played += t - since
   since = t; state = is
@@ -286,7 +293,7 @@ function tick(is = state) {
 }
 const shift = async (v, change) => { await set(v, change); document.querySelectorAll(".card").forEach(c => c.video.id === v.id && c.draw()) }
 addEventListener("message", heard)
-setInterval(() => { if (shown) { tick(); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', "https://www.youtube-nocookie.com") } }, 1000)
+setInterval(() => { if ($("box").open) { tick(); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', "https://www.youtube-nocookie.com") } }, 1000)
 function play(v) {
   const known = now.channels.some(c => c.id === v.channel), marks = () => { pressed($("boxlike"), v.liked > 0); pressed($("boxno"), v.liked < 0) }
   const change = change => attempt(async () => { await shift(v, change); marks() })
@@ -294,7 +301,8 @@ function play(v) {
   $("boxname").textContent = v.title; $("boxabout").textContent = `${v.name} · ${ago(v.at)}`; $("there").href = "https://www.youtube.com/watch?v=" + v.id
   $("boxlike").hidden = $("boxno").hidden = part === "taste"; $("boxlike").onclick = () => change({liked: v.liked > 0 ? 0 : 1}); $("boxno").onclick = () => change({liked: v.liked < 0 ? 0 : -1}); marks()
   $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { await follow({id: v.channel}); $("boxfollow").hidden = true; $("shut").focus(); say(`You follow ${v.name} now.`) })
-  opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0
+  opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []
+  api("sponsored/" + v.id).then(got => { if (opened === v.id) skips = got }).catch(() => {})   // without it, the video just plays
   $("box").showModal(); $("shut").focus()
 }
 // A phone may only let the player itself fill the screen, so there the player fills the page instead

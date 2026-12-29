@@ -194,6 +194,20 @@ class Running(unittest.TestCase):
             SAY[f"/i.ytimg.com/vi/{v}/"] = said
             self.assertEqual(call("GET", f"/picture/video/{v}")[0], 404)
 
+    def test_sponsored_parts(self):
+        id_ = "abcdefghij1"
+        at = "/sponsor.ajay.app/api/skipSegments/" + sha256(id_.encode()).hexdigest()[:4]
+        part = lambda a, b, votes=0, category="sponsor": {"category": category, "actionType": "skip", "segment": [a, b], "votes": votes}
+        SAY[at] = 200, "application/json", json.dumps([{"videoID": "another4242", "segments": [part(1, 99)]},
+            {"videoID": id_, "segments": [part(60.5, 90), part(85, 100), part(5, 5.2), part(200, 220, -1), part(300, 320, 3, "intro"), part(10, 20, 4)]}]).encode()
+        self.assertEqual(call("GET", "/api/sponsored/" + id_)[:2], (200, [[10, 20], [60.5, 100]]))
+        call("GET", "/api/sponsored/" + id_)
+        asked = [a for a in ASKED if "sponsor" in a]
+        self.assertEqual((len(asked), any(id_ in a for a in asked)), (1, False))   # kept for a while, and never named
+        self.assertEqual(call("GET", "/api/sponsored/abcdefghij2")[:2], (200, []))
+        SAY["/sponsor.ajay.app/"] = 500, "text/html", b""
+        self.assertEqual([call("GET", "/api/sponsored/" + i)[0] for i in ("abcdefghij3", "nope")], [503, 404])
+
     def test_keeps_up_gently_and_survives_without_youtube(self):
         a = chan("a")
         follow(a)

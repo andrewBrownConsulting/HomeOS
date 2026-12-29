@@ -18,6 +18,8 @@ YouTube videos picked for you: from the channels you follow, what you write abou
 - **Pictures** come through this server, only from YouTube's picture hosts, and the newest few hundred stay in memory.
 - **Nothing from Google loads until you play something.** Then YouTube's own player opens. YouTube refuses to play without knowing which site
   asks, so that one frame sends the site's address, without the page. A minute of real playing, or reaching the end, counts as watched.
+- **Sponsored parts are skipped**, with a way back, where viewers have marked them. Uses SponsorBlock data from https://sponsor.ajay.app/
+  (CC BY-NC-SA 4.0). It is sent 4 letters of a scrambled video ID, which many videos share. Only `sponsor` parts, not a channel's own adverts.
 - **Everything kept** is in one SQLite file in the volume.
 
 ## When YouTube says no

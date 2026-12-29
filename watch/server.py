@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
+from hashlib import sha256
 from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime
 from functools import lru_cache
@@ -25,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STAND_IN = os.environ.get("TEST_YOUTUBE")   # test.py only: "127.0.0.1:port" that plays every YouTube host
 PACE = float(os.environ.get("PACE", 2))   # seconds between two feeds
 PAGES = {"www.youtube.com", "consent.youtube.com"}   # in Europe YouTube sends visitors past its cookie page, and usually straight back
+SPONSORS = {"sponsor.ajay.app"}   # SponsorBlock, where viewers mark the sponsored parts of videos
 PICTURES = {"i.ytimg.com", "yt3.googleusercontent.com", "yt3.ggpht.com"}
 HOUR, DAY = 3600, 86400
 KEPT, MARKS, FOLLOWS, CARDS = 40, 3000, 300, 20   # videos kept of each channel, marks kept, channels at most, cards in a taste test
@@ -540,6 +542,24 @@ def picture(kind, id_):
     raise Refused(404, "No picture")
 
 
+@lru_cache(500)
+def sponsored(id_, hour):
+    """The sponsored parts of a video, as [from, to] in seconds. SponsorBlock only hears the first 4 letters of a scrambled ID, which many videos share."""
+    try:
+        found = json.loads(fetch(f"https://sponsor.ajay.app/api/skipSegments/{sha256(id_.encode()).hexdigest()[:4]}?category=sponsor&actionType=skip", SPONSORS, 2**22)[0])
+    except Away as e:
+        if e.args[0] == 404:   # nothing known for any of them
+            return []
+        raise Refused(503, "Sponsored parts can't be looked up right now") from None
+    parts = []
+    for a, b in sorted((float(a), float(b)) for v in found if v["videoID"] == id_ for s in v["segments"] if s["category"] == "sponsor" and s["votes"] >= 0 for a, b in [s["segment"]]):
+        if parts and a <= parts[-1][1] + 1:
+            parts[-1][1] = max(b, parts[-1][1])
+        elif b - a >= 1:
+            parts.append([a, b])
+    return parts
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 120
@@ -601,6 +621,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True})
         if url.path == "/api/state":
             return self.reply(200, state(max(1, min(int(parse_qs(url.query).get("count", ["48"])[0]), 500))))
+        if m := re.fullmatch(r"/api/sponsored/([A-Za-z0-9_-]{11})", url.path):
+            return self.reply(200, sponsored(m[1], time.time() // HOUR))
         if m := re.fullmatch(r"/picture/(video|big|channel)/([A-Za-z0-9_-]{11,24})", url.path):
             data, kind = picture(*m.groups())
             return self.reply(200, data, kind, **{"Cache-Control": "private, max-age=86400"})
