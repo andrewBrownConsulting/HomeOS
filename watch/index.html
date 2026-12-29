@@ -54,6 +54,14 @@
   dialog { border: 0; border-radius: 20px; padding: 16px; width: min(1000px, calc(100vw - 16px), calc((100dvh - 200px) * 16 / 9 + 32px)); min-width: min(100vw - 16px, 480px); max-width: none; background: #1c1c26; color: #fff; } dialog::backdrop { background: #000c; }
   dialog iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 12px; background: #000; }
   dialog h2 { margin: 12px 0 2px; font-size: 18px; } dialog .line { margin-top: 12px; } #shut { margin-left: auto; }
+  #screen:fullscreen { background: #000; } #screen:fullscreen iframe { width: 100%; height: 100%; border-radius: 0; }
+  #screen:-webkit-full-screen { width: 100%; height: 100%; background: #000; } #screen:-webkit-full-screen iframe { width: 100%; height: 100%; border-radius: 0; }
+  #pace input { flex: 1; min-width: 120px; accent-color: #3b82f6; } #pace output { min-width: 8.5em; } #pacenow { margin: 4px 0 0; min-height: 1.4em; }
+  #said { margin-top: 10px; } #said summary { cursor: pointer; padding: 8px 0; } #lines { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; }
+  #lines button { display: flex; justify-content: flex-start; gap: 12px; width: 100%; text-align: left; background: none; padding: 6px 8px; font-weight: 400; border-radius: 8px; } #lines button[aria-current] { background: #2b3a5c; } #lines time { color: #a1a1aa; min-width: 3.6em; font-variant-numeric: tabular-nums; }
+  dialog.fill { width: 100vw; height: 100dvh; max-height: none; min-width: 0; margin: 0; padding: 0; border-radius: 0; background: #000; overflow: hidden; }
+  dialog.fill iframe { height: 100dvh; aspect-ratio: auto; border-radius: 0; } dialog.fill > :not(#screen, .line), dialog.fill .line > :not(#full) { display: none; }
+  dialog.fill .line { position: absolute; top: env(safe-area-inset-top); left: env(safe-area-inset-left); margin: 8px; }
   @media (max-width: 420px) { header nav { gap: 0 16px; } header a { font-size: 18px; } }
   [hidden] { display: none !important; }
 </style>
@@ -77,13 +85,16 @@
       <textarea id="bio" aria-describedby="biohelp" rows="7" maxlength="4000" autocomplete="off" disabled></textarea><div class="soft" id="saved" role="status"></div></form>
     <p class="soft" id="claude" hidden></p>
     <h2>Taste test</h2><p class="soft">Twenty quick videos: like it, or not for you. It takes about two minutes.</p><a class="button" href="#taste" id="totaste">Start</a>
+    <p class="soft" style="margin-top: 28px">Sponsored parts are skipped where viewers have marked them. Uses SponsorBlock data from <a href="https://sponsor.ajay.app/" target="_blank" rel="noopener noreferrer" style="color: #93c5fd">sponsor.ajay.app</a>.</p>
     <details id="past" style="margin-top: 28px"><summary>What you watched or refused</summary><div id="gone"></div></details>
   </section>
   <section id="taste" class="narrow" hidden aria-label="Taste test"></section>
 </main>
 <div id="note" role="status" hidden></div>
 <dialog id="box" aria-labelledby="boxname"><div id="screen"></div><h2 id="boxname"></h2><small id="boxabout"></small><p class="what" id="boxwhat"></p>
-  <div class="line"><button id="boxlike">Like</button><button id="boxno">Not for me</button><button id="boxfollow">Follow</button><a class="button" id="there" target="_blank" rel="noopener noreferrer">Open on YouTube</a><button id="shut">Close</button></div></dialog>
+  <div class="line"><button id="full" class="main">Full screen</button><button id="boxlike">Like</button><button id="boxno">Not for me</button><button id="boxfollow">Follow</button><a class="button" id="there" target="_blank" rel="noopener noreferrer">Open on YouTube</a><button id="shut">Close</button></div>
+  <div class="line" id="pace"><button id="paceon">Set the pace</button><input type="range" id="words" min="120" max="400" step="10" aria-label="Words a minute"><output id="wordsnow" for="words"></output></div><p class="soft" id="pacenow"></p>
+  <details id="said"><summary>Transcript</summary><div id="lines"></div></details></dialog>
 <script>
 const $ = id => document.getElementById(id), PARTS = ["foryou", "newest", "channels", "me", "taste"], STEP = 48
 const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
@@ -97,8 +108,8 @@ async function api(path, body) {
   if (!r.ok) throw Object.assign(Error(got.error || "Something went wrong. Try again."), {code: r.status})
   return got
 }
-function say(text) {
-  clearTimeout(noteTimer); $("note").textContent = text
+function say(text, ...more) {
+  clearTimeout(noteTimer); $("note").replaceChildren(text, ...more)
   ;($("box").open ? $("box") : document.body).append($("note"))   // an open dialog covers everything outside it
   $("note").hidden = false; noteTimer = setTimeout(() => $("note").hidden = true, 8000)
 }
@@ -201,7 +212,7 @@ function drawMe() {
   const c = now.claude
   $("reads").textContent = c ? "Claude, from Anthropic, reads it to pick your videos, with what you liked, refused and watched." : "It stays on this server."
   $("claude").hidden = !c
-  if (c) $("claude").textContent = `Claude has used $${c.spent.toFixed(2)} of $${c.monthly.toFixed(2)} this month. ` + (c.trouble ? TROUBLE[c.trouble] || "It can't be reached right now. It tries again within the hour." : c.at ? `It last picked ${ago(c.at)}, and picks again a few minutes after you change something.` : "It picks once it knows something about you.") + " The text under each video is its summary of the title and description. It hasn't watched them."
+  if (c) $("claude").textContent = `Claude has used $${c.spent.toFixed(2)} of $${c.monthly.toFixed(2)} this month. ` + (c.trouble ? TROUBLE[c.trouble] || "It can't be reached right now. It tries again within the hour." : c.at ? `It last picked ${ago(c.at)}, and picks again a few minutes after you change something.` : "It picks once it knows something about you.") + " The text under each video is its summary of what is said in it, or of its description where there is no transcript."
   $("unmatched").textContent = unmatched(); $("unmatched").hidden = !now.unmatched.length || !!waiting.length
   $("totaste").textContent = halfway() ? `Carry on (${answered()} of ${now.taste.length})` : now.lesson ? "See what it learnt, or run it again" : "Start"
   $("past").hidden = !now.gone.length
@@ -275,32 +286,91 @@ function drawTaste(moved) {
 }
 
 // ---- Watching. Only here does anything come from YouTube, and it learns which site asks, not which page
-let opened = "", shown = null, state = -1, since = 0, played = 0   // the video in the player, what the player last said it was doing, since when, and how long it has really played
+let opened = "", shown = null, state = -1, since = 0, played = 0, skips = []   // the video in the player, what the player last said it was doing, since when, how long it has really played, and its sponsored parts
 function heard(e) {   // the player tells the page around it how it goes, once asked
-  if (!shown || e.origin !== "https://www.youtube-nocookie.com" || e.source !== $("screen").firstChild?.contentWindow) return
+  if (!$("box").open || e.origin !== "https://www.youtube-nocookie.com" || e.source !== $("screen").firstChild?.contentWindow) return
   let said; try { said = JSON.parse(e.data) } catch { return }
   const is = said.event === "onStateChange" ? said.info : said.info?.playerState
   if (typeof is === "number") tick(is)
+  if (typeof said.info?.playbackRate === "number") rate = said.info.playbackRate
+  if (typeof said.info?.currentTime === "number") follow_(said.info.currentTime)
+  const at = said.info?.currentTime, part = typeof at === "number" && skips.find(([a, b]) => at >= a && at < b - .5)
+  if (part) {
+    skips = skips.filter(s => s !== part); tell("seekTo", part[1], true)   // once, so going back to it on purpose works
+    say("Skipped a sponsored part. ", el("button", {className: "undo", textContent: "Go back", onclick: () => { tell("seekTo", part[0], true); $("note").hidden = true } }))
+  }
 }
+const tell = (func, ...args) => $("screen").firstChild?.contentWindow.postMessage(JSON.stringify({event: "command", func, args, id: 1, channel: "widget"}), "https://www.youtube-nocookie.com")
 function tick(is = state) {
   const t = Date.now(); if (state === 1) played += t - since
   since = t; state = is
   if (shown && !shown.watched && (played >= 60000 || state === 0)) { const v = shown; shown = null; shift(v, {watched: 1}).then(() => say("Marked as watched.")).catch(() => {}) }   // a minute in, or at its end
 }
+
+// ---- The pace. It follows how fast people talk, from the transcript, so that every video is heard at the same words a minute. As in Andy's own browser extension.
+let lines = null, times = [], talk = 0, rate = 1, asked = 1, line = -1   // the transcript, when each syllable is said, whether it's mostly talk, the player's speed, the one asked for, and the line being said
+const PER_WORD = 1.5, REACH = 30
+function syllables(word) {
+  const each = word.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g); if (each) return each.length
+  if (/^[\d.,:%$€£]+$/.test(word)) return Math.max(1, word.replace(/\D/g, "").length)
+  const w = word.toLowerCase().normalize("NFD").replace(/[^a-z]/g, "")
+  return w.length <= 3 ? 1 : Math.max(1, w.replace(/(?:[^laeiouy]es|[^td]ed|[^laeiouy]e)$/, "").replace(/^y/, "").match(/[aeiouy]{1,2}/g)?.length || 1)
+}
+const before = t => { let a = 0, b = times.length; while (a < b) { const m = (a + b) >> 1; times[m] < t ? a = m + 1 : b = m } return a }
+function learn(got) {
+  lines = got; times = []
+  for (const [from, to, text] of got) {
+    const words = text.replace(/\[[^\]]*\]|\([^)]*\)|♪/g, " ").split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w))
+    words.forEach((w, i) => { for (let n = syllables(w); n; n--) times.push(from + (to - from) * i / words.length) })
+  }
+  times.sort((a, b) => a - b); talk = times.length > 20 && times.length / (times.at(-1) - times[0]) > 1   // songs and such are left alone
+  $("said").hidden = !got.length
+  $("lines").replaceChildren(...got.map(([from, , text]) => el("button", {onclick: () => tell("seekTo", from, true)}, el("time", {textContent: `${Math.floor(from / 60)}:${String(Math.floor(from % 60)).padStart(2, "0")}`}), el("span", {textContent: text}))))
+}
+function follow_(t) {
+  const {on, words} = now.pace, natural = talk ? (before(t + REACH) - before(t - REACH)) / (Math.min(t, REACH) + REACH) : 0
+  if (on && talk) {
+    const want = natural ? Math.min(2, Math.max(1, words / 60 * PER_WORD / natural)) : 2, next = Math.round(Math.max(asked - .1, Math.min(asked + .1, want)) * 20) / 20   // 2 is the most YouTube allows. In small steps, so that it is hardly heard
+    if (next !== asked || Math.abs(rate - asked) > .06) tell("setPlaybackRate", asked = next)
+  }
+  $("pacenow").textContent = !on ? "" : !lines ? "Reading the transcript…" : !talk ? "Too little speech to go by, so it plays as it is." : natural ? `${rate.toFixed(2)}× · you hear ${Math.round(natural * rate / PER_WORD * 60)} words a minute${asked >= 2 ? ", as fast as YouTube goes" : asked <= 1 ? ", at normal speed" : ""}` : `${rate.toFixed(2)}× · nobody is talking`
+  if (!$("said").open || !lines) return
+  let i = lines.findLastIndex(l => l[0] <= t + .1)
+  if (i === line) return
+  $("lines").children[line]?.removeAttribute("aria-current"); line = i
+  const b = $("lines").children[i]; if (b) { b.setAttribute("aria-current", "true"); if (!$("lines").matches(":hover, :focus-within")) $("lines").scrollTop = b.offsetTop - $("lines").offsetTop - 80 }
+}
+function drawPace() { pressed($("paceon"), now.pace.on); $("words").value = now.pace.words; $("wordsnow").textContent = `${now.pace.words} words a minute` }
+const setPace = change => { Object.assign(now.pace, change); drawPace(); if (!now.pace.on) { tell("setPlaybackRate", asked = 1); $("pacenow").textContent = "" } attempt(() => api("pace", now.pace)) }
+$("paceon").onclick = () => setPace({on: !now.pace.on})
+$("words").oninput = () => { $("wordsnow").textContent = `${$("words").value} words a minute` }
+$("words").onchange = () => setPace({words: +$("words").value, on: true})
+
 const shift = async (v, change) => { await set(v, change); document.querySelectorAll(".card").forEach(c => c.video.id === v.id && c.draw()) }
 addEventListener("message", heard)
-setInterval(() => { if (shown) { tick(); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', "https://www.youtube-nocookie.com") } }, 1000)
+setInterval(() => { if ($("box").open) { tick(); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', "https://www.youtube-nocookie.com") } }, 1000)
 function play(v) {
   const known = now.channels.some(c => c.id === v.channel), marks = () => { pressed($("boxlike"), v.liked > 0); pressed($("boxno"), v.liked < 0) }
   const change = change => attempt(async () => { await shift(v, change); marks() })
-  $("screen").replaceChildren(el("iframe", {title: v.title, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`}))
+  $("screen").replaceChildren(el("iframe", {title: v.title, allowFullscreen: true, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`}))
   $("boxname").textContent = v.title; $("boxwhat").textContent = v.what || ""; $("boxwhat").hidden = !v.what; $("boxabout").textContent = `${v.name} · ${ago(v.at)}`; $("there").href = "https://www.youtube.com/watch?v=" + v.id
   $("boxlike").hidden = $("boxno").hidden = part === "taste"; $("boxlike").onclick = () => change({liked: v.liked > 0 ? 0 : 1}); $("boxno").onclick = () => change({liked: v.liked < 0 ? 0 : -1}); marks()
   $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { await follow({id: v.channel}); $("boxfollow").hidden = true; $("shut").focus(); say(`You follow ${v.name} now.`) })
-  opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0
+  opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []
+  api("sponsored/" + v.id).then(got => { if (opened === v.id) skips = got }).catch(() => {})   // without it, the video just plays
+  lines = null; times = []; talk = 0; rate = asked = 1; line = -1; $("said").hidden = true; $("said").open = false; $("pacenow").textContent = ""; drawPace()
+  api("transcript/" + v.id).then(got => { if (opened === v.id) learn(got) }).catch(() => { if (opened === v.id) learn([]) })
   $("box").showModal(); $("shut").focus()
 }
-$("box").onclose = () => { shown = null; $("screen").replaceChildren(); document.body.append($("note")); [...document.querySelectorAll(".card")].find(c => c.gone && c.video.id === opened)?.querySelector(".undo").focus() }
+// A phone may only let the player itself fill the screen, so there the player fills the page instead
+const fill = on => { $("box").classList.toggle("fill", on); $("full").textContent = on ? "Exit full screen" : "Full screen" }
+$("full").onclick = async () => {
+  if ($("box").classList.contains("fill")) return fill(false)
+  const s = $("screen"), go = s.requestFullscreen || s.webkitRequestFullscreen
+  try { if (!go) throw 0; await go.call(s); s.firstChild?.focus() } catch { fill(true) }
+}
+$("box").oncancel = e => { if ($("box").classList.contains("fill")) { e.preventDefault(); fill(false) } }
+$("box").onclose = () => { fill(false);  shown = null; $("screen").replaceChildren(); document.body.append($("note")); [...document.querySelectorAll(".card")].find(c => c.gone && c.video.id === opened)?.querySelector(".undo").focus() }
 $("shut").onclick = () => $("box").close()
 $("box").onclick = e => { if (e.target === $("box")) $("box").close() }
 

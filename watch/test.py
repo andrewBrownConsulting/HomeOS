@@ -41,6 +41,10 @@ def channel_page(id_):
 
 
 class YouTube(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.do_GET()
+
     def do_GET(self):
         ASKED.append(self.path)
         said = next((SAY[k] for k in sorted(SAY, key=len, reverse=True) if self.path.startswith(k)), None)
@@ -226,6 +230,43 @@ class Running(unittest.TestCase):
             SAY[f"/i.ytimg.com/vi/{v}/"] = said
             self.assertEqual(call("GET", f"/picture/video/{v}")[0], 404)
 
+    def test_transcripts_and_pace(self):
+        at, id_ = "/www.youtube.com/youtubei/v1/get_panel", "abcdefghij1"
+        item = lambda text, stamp: {"macroMarkersPanelItemViewModel": {"item": {"x": [{"transcriptSegmentViewModel": {"simpleText": text, "timestamp": stamp}}]}}}
+        head = {"macroMarkersPanelItemViewModel": {"item": {"header": "Chapter 1"}}}
+        page = lambda items, times: (200, "application/json", json.dumps({"content": {"contents": items}, "updates": [{"timedSyncDataList": times}]}).encode())
+        SAY["/www.youtube.com/"] = 200, "text/html", b'x "INNERTUBE_CLIENT_VERSION":"2.2026.1" x'
+        SAY[at] = page([head, item("Hello  there", "0:00"), item("<b>you</b>", "0:06"), item("", "0:09")], [{"videoTimeMs": "0"}, {"videoTimeMs": "80", "endTimeMs": "5920"}, {"videoTimeMs": "6100", "endTimeMs": "6100"}, {"videoTimeMs": "9000", "endTimeMs": "9100"}])
+        self.assertEqual(call("GET", "/api/transcript/" + id_)[:2], (200, [[.08, 5.92, "Hello there"], [6.1, 11.1, "<b>you</b>"]]))
+        SAY[at] = page([item("One", "0:05"), item("Two", "1:02:03")], [])   # without exact times, the ones that are shown
+        self.assertEqual(call("GET", "/api/transcript/abcdefghij2")[1], [[5, 3723, "One"], [3723, 3728, "Two"]])
+        SAY[at] = page([item("One", "0:05"), item("Two", "0:20")], [{"videoTimeMs": "5100", "endTimeMs": "9000"}, {"videoTimeMs": "9000", "endTimeMs": "12000"}])
+        self.assertEqual(call("GET", "/api/transcript/abcdefghij5")[1], [[5.1, 9, "One"], [20, 25, "Two"]])   # and where they disagree
+        self.assertEqual(len(call("GET", "/api/transcript/" + id_)[1]), 2)   # kept
+        SAY[at] = page([], [])
+        self.assertEqual(call("GET", "/api/transcript/abcdefghij3")[:2], (200, []))
+        for bad in ((429, "text/html", b""), (200, "text/html", b"Sign in")):
+            SAY[at] = bad
+            self.assertEqual(call("GET", "/api/transcript/abcdefghij4")[0], 503)
+        self.assertEqual(sum("get_panel" in a for a in ASKED), 6)
+        self.assertEqual(state()["pace"], {"on": False, "words": 180})
+        post("/api/pace", on=True, words=9999)
+        self.assertEqual(state()["pace"], {"on": True, "words": 500})
+
+    def test_sponsored_parts(self):
+        id_ = "abcdefghij1"
+        at = "/sponsor.ajay.app/api/skipSegments/" + sha256(id_.encode()).hexdigest()[:4]
+        part = lambda a, b, votes=0, category="sponsor": {"category": category, "actionType": "skip", "segment": [a, b], "votes": votes}
+        SAY[at] = 200, "application/json", json.dumps([{"videoID": "another4242", "segments": [part(1, 99)]},
+            {"videoID": id_, "segments": [part(60.5, 90), part(85, 100), part(5, 5.2), part(200, 220, -1), part(300, 320, 3, "intro"), part(10, 20, 4)]}]).encode()
+        self.assertEqual(call("GET", "/api/sponsored/" + id_)[:2], (200, [[10, 20], [60.5, 100]]))
+        call("GET", "/api/sponsored/" + id_)
+        asked = [a for a in ASKED if "sponsor" in a]
+        self.assertEqual((len(asked), any(id_ in a for a in asked)), (1, False))   # kept for a while, and never named
+        self.assertEqual(call("GET", "/api/sponsored/abcdefghij2")[:2], (200, []))
+        SAY["/sponsor.ajay.app/"] = 500, "text/html", b""
+        self.assertEqual([call("GET", "/api/sponsored/" + i)[0] for i in ("abcdefghij3", "nope")], [503, 404])
+
     def test_keeps_up_gently_and_survives_without_youtube(self):
         a = chan("a")
         follow(a)
@@ -363,7 +404,7 @@ titles = lambda found: [v["title"] for v in found]
 class Picking(Running):
     """Only the tests here, on a server that has a key. The stand-in answers, so it costs nothing."""
     def setUp(self):
-        Claude.asked, Claude.say = [], lambda q: said({"number": 0, "text": "About <b>nought</b>"}, {"number": 1, "text": ""}, {"number": 999, "text": "Not there"}) if "description:" in q["messages"][0]["content"] else said(3, 1, 3, 999, -1)
+        Claude.asked, Claude.say = [], lambda q: said({"number": 0, "text": "About <b>nought</b>"}, {"number": 1, "text": ""}, {"number": 999, "text": "Not there"}) if "or else its description:" in q["messages"][0]["content"] else said(3, 1, 3, 999, -1)
         super().setUp()
 
     def start(self, **env):
@@ -377,6 +418,8 @@ class Picking(Running):
         first = self.db("SELECT id FROM videos ORDER BY at DESC")[0]
         post("/api/mark", video=first, liked=-1)
         post("/api/me", bio="I build bridges", was="")
+        SAY["/www.youtube.com/"] = 200, "text/html", b'"INNERTUBE_CLIENT_VERSION":"2.1"'
+        SAY["/www.youtube.com/youtubei/"] = 200, "application/json", json.dumps({"transcriptSegmentViewModel": {"simpleText": "hello bridge " * 40, "timestamp": "0:00"}}).encode()
         asked = lambda what: [q["messages"][0]["content"] for _, _, q in Claude.asked if what in q["messages"][0]["content"]]
         until(lambda: state()["claude"]["at"] and any("I build bridges" in a for a in asked("Pick up to")))
         time.sleep(1)
@@ -393,13 +436,19 @@ class Picking(Running):
         post("/api/mark", video=gone, liked=-1)
         self.assertNotIn(gone, [v["id"] for v in state()["best"]])
         until(lambda: state() and any(v["what"] == "About <b>nought</b>" for v in state()["best"]))   # what they are, once each
-        told = [l.split(". ", 1)[1] for a in asked("description:") for l in a.split("\n") if l.split(".")[0].isdigit()]
+        self.assertIn(" | Said: hello bridge", asked("or else its description:")[0])
+        told = [l.split(". ", 1)[1] for a in asked("or else its description:") for l in a.split("\n") if l.split(".")[0].isdigit()]
         self.assertEqual(len(told), len(set(told)))
-        for i in range(8):
+        for i in range(30):
             post("/api/me", add=[f"thing {i}"])
             time.sleep(0.9), state()
+            if len(asked("Pick up to")) >= 5 and i > 8:
+                break
+        for i in range(3):
+            post("/api/me", add=[f"more {i}"])
+            time.sleep(1.5), state()
         self.assertEqual(len(asked("Pick up to")), 5)   # a day's most
-        self.assertLessEqual(len(asked("description:")), 12)
+        self.assertLessEqual(len(asked("or else its description:")), 12)
         times = len(asked("Pick up to"))
         self.stop(), self.start(ANTHROPIC_API_KEY="")   # without the key it is as before
         self.assertEqual((state()["claude"], [v["what"] for v in state()["best"] if v["what"]], len(asked("Pick up to"))), (None, [], times))

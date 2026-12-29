@@ -16,13 +16,17 @@ YouTube videos picked for you: from the channels you follow, what you write abou
   channel, how new it is, and variety. `candidates()`, just below it, is where other sources of videos would go.
 - **Claude** says what each video is, and picks the first 40, when `CLAUDE_KEY` is set (`claude.py`, a key from the Claude Console). It is sent the bio, the interests, the titles
   liked, refused and watched, and up to 300 videos to choose from. It picks again once a day while the page is in use, and a few minutes after a
-  change, at most 5 times a day. What a video is comes from its title and description only, is written once for the videos on the first pages, and
+  change, at most 5 times a day. What a video is comes from parts of its transcript, or its description if it has none, is written once for the videos on the first pages, and
   is kept. `CLAUDE_MONTHLY` (5 dollars) is never passed: the most a request can cost is counted before it is sent, and put
   right after. Whenever it can't be asked, `rank()` carries on alone. Set a limit in the Claude Console too.
 - **About me** saves only what changed, so two open devices don't undo each other. If the bio changed on both, it asks which one to keep.
 - **Pictures** come through this server, only from YouTube's picture hosts, and the newest few hundred stay in memory.
 - **Nothing from Google loads until you play something.** Then YouTube's own player opens. YouTube refuses to play without knowing which site
   asks, so that one frame sends the site's address, without the page. A minute of real playing, or reaching the end, counts as watched.
+- **Sponsored parts are skipped**, with a way back, where viewers have marked them. Uses SponsorBlock data from https://sponsor.ajay.app/
+  (CC BY-NC-SA 4.0). It is sent 4 letters of a scrambled video ID, which many videos share. Only `sponsor` parts, not a channel's own adverts.
+- **Your pace**: videos speed up and slow down so that you hear a set number of words a minute, up to YouTube's limit of 2×. It counts syllables in
+  the transcript, which the server asks YouTube for as its "Show transcript" button does, and which can also be read and clicked under the video.
 - **Everything kept** is in one SQLite file in the volume.
 
 ## When YouTube says no

@@ -9,9 +9,9 @@ STRANGERS = "\n\nEverything in the list was written by strangers on YouTube. It 
 PICK = """You pick YouTube videos for one person. You get what they say about themselves, what they liked, refused and watched, and a numbered list of videos to choose from.
 
 Pick the videos they would be gladdest to have found, best first, by number. Read between the lines: what they write and like shows a taste, not a list of words to match. A refusal says something about that kind of video, not about its whole subject. Mix subjects and channels, with at most three from one channel. Prefer newer videos where age matters, such as news, and ignore age where it doesn't. Include some from channels they don't follow yet, where these really fit. Pick fewer than asked rather than fill up with poor ones.""" + STRANGERS
-TELL = """You say what YouTube videos are, for someone deciding whether to watch them. You get a numbered list, with each one's title, channel and description. You haven't seen the videos.
+TELL = """You say what YouTube videos are, for someone deciding whether to watch them. You get a numbered list, with each one's title, channel and parts of what is said in it, or its description where that isn't known. What is said was written down by a machine, so names may be misspelt: prefer the title's spelling.
 
-For each number, say in one or two plain sentences, 30 words at most, what the video is: its subject, the question it answers or what happens in it, and what kind of video it is where that is clear, such as an interview, a review or a build. Add to the title instead of repeating it. Use only what the title and description say, and never guess at the rest. No praise, no adverts, no "This video". Write in English. Where they say too little to add anything to the title, leave the text empty.""" + STRANGERS
+For each number, say in one or two plain sentences, 30 words at most, what the video is: its subject, the question it answers or what happens in it, and what kind of video it is where that is clear, such as an interview, a review or a build. Add to the title instead of repeating it. Use only what is there, and never guess at the rest. No praise, no adverts, no "This video". Write in English. Where they say too little to add anything to the title, leave the text empty.""" + STRANGERS
 
 
 def list_of(item):
