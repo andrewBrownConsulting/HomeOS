@@ -249,9 +249,13 @@ class Running(unittest.TestCase):
             SAY[at] = bad
             self.assertEqual(call("GET", "/api/transcript/abcdefghij4")[0], 503)
         self.assertEqual(sum("get_panel" in a for a in ASKED), 6)
-        self.assertEqual(state()["pace"], {"on": False, "words": 180})
-        post("/api/pace", on=True, words=9999)
-        self.assertEqual(state()["pace"], {"on": True, "words": 500})
+        self.assertEqual(state()["pace"], {"on": False, "speed": 3})
+        for asked, kept in ((99, 8), (0, 1), (4.26, 4.3)):
+            post("/api/pace", on=True, speed=asked)
+            self.assertEqual(state()["pace"], {"on": True, "speed": kept})
+        for bad in ("fast", None):
+            self.assertEqual(post("/api/pace", on=True, speed=bad)[0], 400, bad)
+        self.assertEqual(state()["pace"], {"on": True, "speed": 4.3})
 
     def test_new(self):
         self.assertEqual(call("GET", "/api/video/zzzzzzzzzzz")[0], 404)

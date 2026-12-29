@@ -584,6 +584,11 @@ def lesson(cards, followed):
 NOBODY = {"bio": "", "interests": []}
 
 
+def pace():
+    p = setting("pace", {"on": False, "speed": 3})
+    return {"on": p["on"], "speed": p["speed"] if "speed" in p else max(1, min(round(p["words"] / 60, 1), 8))}   # it was words a minute at first
+
+
 def state(count):
     channels = db("SELECT id, name, picture IS NOT NULL AS picture, good, fails FROM channels WHERE followed ORDER BY name COLLATE NOCASE")
     followed, marks, me, cards = {c["id"] for c in channels}, db("SELECT * FROM marks"), setting("me", NOBODY), setting("taste", [])
@@ -598,7 +603,7 @@ def state(count):
     loading = db("SELECT count(*) AS n FROM channels WHERE starter AND NOT good AND NOT fails")[0]["n"]
     unmatched = [] if loading else [i for i, roots in wishes(me)[0] if not any(suits(i, roots, tells(v), v["channel"])[2] for v in videos)]
     good = db("SELECT max(good) AS at FROM channels")[0]["at"]
-    return {"me": me, "pace": setting("pace", {"on": False, "words": 180}), "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
+    return {"me": me, "pace": pace(), "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
             "gone": [{"id": m["video"], "title": m["title"], "liked": m["liked"], "watched": m["watched"]} for m in gone], "unmatched": unmatched, "taste": [{**c, "what": what.get(c["id"])} for c in cards], "lesson": lesson(cards, followed), "loading": loading, "claude": claude, "away": {"since": good} if MISSED > 2 else None}
 
 
@@ -906,7 +911,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/me":
             return self.reply(200, about_me(q))
         elif path == "/api/pace":
-            set_("pace", {"on": bool(q["on"]), "words": max(100, min(int(q["words"]), 500))})
+            set_("pace", {"on": bool(q["on"]), "speed": max(1, min(round(float(q["speed"]), 1), 8))})
         elif path == "/api/mark":
             mark(str(q["video"]), q.get("liked"), q.get("watched"))
         elif path == "/api/taste/start":

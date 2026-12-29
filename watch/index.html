@@ -96,7 +96,7 @@
 <div id="note" role="status" hidden></div>
 <dialog id="box" aria-labelledby="boxname"><div id="screen"></div><h2 id="boxname"></h2><small id="boxabout"></small><p class="what" id="boxwhat"></p>
   <div class="line"><button id="full" class="main">Full screen</button><button id="boxlike">Like</button><button id="boxno">Not for me</button><button id="boxfollow">Follow</button><a class="button" id="there" target="_blank" rel="noopener noreferrer">Open on YouTube</a><button id="shut">Close</button></div>
-  <div class="line" id="pace"><button id="paceon">Set the pace</button><input type="range" id="words" min="120" max="400" step="10" aria-label="Words a minute"><output id="wordsnow" for="words"></output></div><p class="soft" id="pacenow"></p>
+  <div class="line" id="pace"><button id="paceon">Set the pace</button><input type="range" id="words" min="1" max="8" step="0.1" aria-label="Words per second"><output id="wordsnow" for="words"></output></div><p class="soft" id="pacenow"></p>
   <details id="said"><summary>Transcript</summary><div id="lines"></div></details></dialog>
 <script>
 const $ = id => document.getElementById(id), PARTS = ["foryou", "search", "newest", "channels", "me", "taste"], STEP = 48
@@ -326,7 +326,7 @@ function tick(is = state) {
   if (shown && !shown.watched && (played >= 60000 || state === 0)) { const v = shown; shown = null; shift(v, {watched: 1}).then(() => say("Marked as watched.")).catch(() => {}) }   // a minute in, or at its end
 }
 
-// ---- The pace. It follows how fast people talk, from the transcript, so that every video is heard at the same words a minute. As in Andy's own browser extension.
+// ---- The pace. It follows how fast people talk, from the transcript, so that every video is heard at the same words per second. As in Andy's own browser extension.
 let lines = null, times = [], talk = 0, rate = 1, asked = 1, line = -1   // the transcript, when each syllable is said, whether it's mostly talk, the player's speed, the one asked for, and the line being said
 const PER_WORD = 1.5, REACH = 30
 function syllables(word) {
@@ -347,23 +347,24 @@ function learn(got) {
   $("lines").replaceChildren(...got.map(([from, , text]) => el("button", {onclick: () => tell("seekTo", from, true)}, el("time", {textContent: `${Math.floor(from / 60)}:${String(Math.floor(from % 60)).padStart(2, "0")}`}), el("span", {textContent: text}))))
 }
 function follow_(t) {
-  const {on, words} = now.pace, natural = talk ? (before(t + REACH) - before(t - REACH)) / (Math.min(t, REACH) + REACH) : 0
+  const {on, speed} = now.pace, natural = talk ? (before(t + REACH) - before(t - REACH)) / (Math.min(t, REACH) + REACH) : 0
   if (on && talk) {
-    const want = natural ? Math.min(2, Math.max(1, words / 60 * PER_WORD / natural)) : 2, next = Math.round(Math.max(asked - .1, Math.min(asked + .1, want)) * 20) / 20   // 2 is the most YouTube allows. In small steps, so that it is hardly heard
+    const want = natural ? Math.min(2, Math.max(1, speed * PER_WORD / natural)) : 2, next = Math.round(Math.max(asked - .1, Math.min(asked + .1, want)) * 20) / 20   // 2 is the most YouTube allows. In small steps, so that it is hardly heard
     if (next !== asked || Math.abs(rate - asked) > .06) tell("setPlaybackRate", asked = next)
   }
-  $("pacenow").textContent = !on ? "" : !lines ? "Reading the transcript…" : !talk ? "Too little speech to go by, so it plays as it is." : natural ? `${rate.toFixed(2)}× · you hear ${Math.round(natural * rate / PER_WORD * 60)} words a minute${asked >= 2 ? ", as fast as YouTube goes" : asked <= 1 ? ", at normal speed" : ""}` : `${rate.toFixed(2)}× · nobody is talking`
+  $("pacenow").textContent = !on ? "" : !lines ? "Reading the transcript…" : !talk ? "Too little speech to go by, so it plays as it is." : natural ? `${rate.toFixed(2)}× · you hear ${(natural * rate / PER_WORD).toFixed(1)} words per second${asked >= 2 ? ", as fast as YouTube goes" : asked <= 1 ? ", at normal speed" : ""}` : `${rate.toFixed(2)}× · nobody is talking`
   if (!$("said").open || !lines) return
   let i = lines.findLastIndex(l => l[0] <= t + .1)
   if (i === line) return
   $("lines").children[line]?.removeAttribute("aria-current"); line = i
   const b = $("lines").children[i]; if (b) { b.setAttribute("aria-current", "true"); if (!$("lines").matches(":hover, :focus-within")) $("lines").scrollTop = b.offsetTop - $("lines").offsetTop - 80 }
 }
-function drawPace() { pressed($("paceon"), now.pace.on); $("words").value = now.pace.words; $("wordsnow").textContent = `${now.pace.words} words a minute` }
+function drawPace() { pressed($("paceon"), now.pace.on); $("words").value = now.pace.speed; showPace() }
 const setPace = change => { Object.assign(now.pace, change); drawPace(); if (!now.pace.on) { tell("setPlaybackRate", asked = 1); $("pacenow").textContent = "" } attempt(() => api("pace", now.pace)) }
 $("paceon").onclick = () => setPace({on: !now.pace.on})
-$("words").oninput = () => { $("wordsnow").textContent = `${$("words").value} words a minute` }
-$("words").onchange = () => setPace({words: +$("words").value, on: true})
+const showPace = () => { $("wordsnow").textContent = `${(+$("words").value).toFixed(1)} words per second` }
+$("words").oninput = showPace
+$("words").onchange = () => setPace({speed: +$("words").value, on: true})
 
 const shift = async (v, change) => { await set(v, change); document.querySelectorAll(".card").forEach(c => c.video.id === v.id && c.draw()) }
 addEventListener("message", heard)
