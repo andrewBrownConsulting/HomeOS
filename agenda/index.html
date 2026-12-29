@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0f14">
+<title>Calendar and contacts</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0f0f14; color: #fff; font: 16px/1.45 system-ui, -apple-system, Roboto, sans-serif; color-scheme: dark; }
+  button, input, select, textarea { font: inherit; color: #fff; }
+  button { font-weight: 600; min-height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: #2a2a36; cursor: pointer; }
+  button:hover { background: #343442; }
+  .main, .main:hover { background: #3b82f6; color: #0b0b10; }
+  .quiet { background: none; color: #93c5fd; padding: 0 10px; }
+  .bad { color: #fca5a5; }
+  input, select, textarea { min-height: 44px; min-width: 0; padding: 8px 12px; border-radius: 12px; border: 1px solid #3a3a48; background: #14141b; }
+  input[type=checkbox] { min-height: 0; width: 22px; height: 22px; margin: 0; accent-color: #3b82f6; }
+  :focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+  .soft { color: #b4b4c0; font-size: 14px; }
+  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 68px; padding: 12px 16px; }
+  .top h1 { flex: 1; margin: 0; font-size: 24px; min-width: 190px; }
+  .pair { display: flex; } .pair button { border-radius: 0; } .pair button:first-child { border-radius: 12px 0 0 12px; } .pair button:last-child { border-radius: 0 12px 12px 0; }
+  .pair [aria-pressed=true] { background: #dbeafe; color: #0b0b10; }
+  #own { display: flex; gap: 20px; padding: 8px 16px 0; } #own a { display: flex; align-items: center; min-height: 44px; font-size: 22px; font-weight: 700; color: #b4b4c0; text-decoration: none; } #own a[aria-current=page] { color: #fff; }
+  .tabs #own { display: none; }   /* the site's own tabs do this */
+
+  #both { display: grid; grid-template-columns: 1fr 320px; }
+  #month { min-width: 0; border-top: 1px solid #22222c; }
+  .names, .week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .names span { padding: 6px 8px; color: #b4b4c0; font-size: 13px; font-weight: 600; }
+  .week { position: relative; height: var(--high); grid-template-rows: 32px; grid-auto-rows: 22px; overflow: hidden; }
+  .day { grid-row: 1 / 30; min-height: 0; display: flex; align-items: flex-start; padding: 5px; border-radius: 0; background: none; border-top: 1px solid #22222c; border-left: 1px solid #22222c; font-weight: 500; font-size: 14px; }
+  .day:hover { background: #16161d; } .day.out { color: #8a8a99; } .day[aria-current=true] { background: #1c1c26; } .day:focus-visible { outline-offset: -3px; }
+  .day span { min-width: 24px; line-height: 24px; text-align: center; border-radius: 12px; } .day.today span { background: #3b82f6; color: #0b0b10; font-weight: 700; }
+  .chip { z-index: 1; margin: 0 3px 2px; padding: 0 6px; height: 20px; line-height: 20px; border-radius: 5px; overflow: hidden; white-space: nowrap; text-overflow: clip; font-size: 13px; cursor: pointer; color: #ededf2; background: color-mix(in srgb, var(--c) 26%, #0f0f14); border-left: 3px solid var(--c); }
+  .chip.full { background: var(--c); color: #0b0b10; font-weight: 600; } .chip.before { margin-left: 0; border-radius: 0 5px 5px 0; border-left: 0; } .chip.after { margin-right: 0; border-radius: 5px 0 0 5px; } .chip.before.after { border-radius: 0; }
+  .chip time { color: #c9c9d4; margin-right: 5px; }
+  .more { z-index: 1; padding: 0 8px; font-size: 12px; line-height: 20px; color: #b4b4c0; pointer-events: none; }
+  .off { text-decoration: line-through; opacity: .65; }
+  #panel { border-top: 1px solid #22222c; border-left: 1px solid #22222c; padding: 12px; }
+  h2 { font-size: 17px; margin: 4px 8px 8px; }
+  .row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 8px; text-align: left; background: none; font-weight: 400; }
+  .row:hover, .row[aria-current=true] { background: #1c1c26; }
+  .row i { flex: none; width: 5px; align-self: stretch; border-radius: 3px; background: var(--c); }
+  .row div { min-width: 0; flex: 1; } .row b { display: block; font-weight: 600; overflow-wrap: anywhere; } .row div span { display: block; color: #b4b4c0; font-size: 14px; overflow-wrap: anywhere; }
+  #list { max-width: 760px; margin: 0 auto; padding: 0 8px 60px; } #list h2 { margin: 22px 8px 4px; font-size: 15px; } #list h2.today { color: #93c5fd; }
+
+  #con { display: grid; grid-template-columns: 340px 1fr; height: calc(100dvh - var(--tabs, 0px) - var(--own, 0px)); }
+  #side { overflow: auto; padding: 12px 8px 40px; } #side .bar { display: flex; gap: 8px; padding: 0 8px; margin-bottom: 8px; } #find { flex: 1; }
+  #side h2 { font-size: 13px; color: #b4b4c0; margin: 14px 8px 2px; }
+  .face { flex: none; width: 40px; height: 40px; border-radius: 50%; object-fit: cover; display: grid; place-items: center; background: #2a2a36; color: #dbeafe; font-weight: 600; font-size: 15px; } .face.big { width: 96px; height: 96px; font-size: 34px; }
+  #paper { overflow: auto; border-left: 1px solid #22222c; padding: 16px 24px 60px; } #paper > .none { display: grid; place-items: center; height: 60%; color: #b4b4c0; }
+  #paper h1 { margin: 0; font-size: 26px; overflow-wrap: anywhere; } .who { display: flex; align-items: center; gap: 18px; margin: 12px 0 20px; }
+  dl { margin: 0; max-width: 620px; } dt { color: #b4b4c0; font-size: 14px; margin-top: 14px; } dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; } dd a { color: #93c5fd; display: inline-flex; align-items: center; min-height: 32px; }
+  .does { display: flex; flex-wrap: wrap; gap: 8px; } #back { display: none; }
+
+  dialog { border: 0; border-radius: 20px; padding: 20px; width: min(540px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; background: #1c1c26; color: #fff; }
+  dialog::backdrop { background: #000b; }
+  dialog h2 { margin: 0 0 14px; font-size: 20px; overflow-wrap: anywhere; } dialog h3 { margin: 22px 0 6px; font-size: 15px; }
+  dialog footer { position: sticky; bottom: -20px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 18px -20px -20px; padding: 12px 20px 20px; background: #1c1c26; }
+  dialog p { margin: 0 0 10px; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .field { display: grid; gap: 4px; margin-bottom: 12px; } .field > span { color: #b4b4c0; font-size: 14px; } .field > input, .field > textarea, .field > select { width: 100%; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; } .when { display: flex; gap: 8px; } .when input[type=date] { flex: 1; }
+  .check { display: flex; align-items: center; gap: 10px; min-height: 44px; } .days { display: flex; flex-wrap: wrap; gap: 6px; }
+  .days label { position: relative; } .days input { position: absolute; opacity: 0; width: 100%; height: 100%; } .days span { display: grid; place-items: center; min-width: 46px; min-height: 44px; border-radius: 12px; background: #2a2a36; } .days :checked + span { background: #dbeafe; color: #0b0b10; font-weight: 600; } .days :focus-visible + span { outline: 3px solid #93c5fd; }
+  .swatch span { min-width: 44px; background: var(--c) !important; } .swatch :checked + span::after { content: "✓"; color: #0b0b10; font-weight: 800; }
+  .many { display: grid; grid-template-columns: 1fr 120px 44px; gap: 6px; margin-bottom: 8px; } .many button { padding: 0; } .many .place { display: grid; gap: 6px; }
+  .error { padding: 10px 14px; border-radius: 12px; background: #7f1d1d; }
+  .line { display: flex; align-items: center; gap: 10px; min-height: 48px; } .line > span { flex: 1; overflow-wrap: anywhere; } .dot { flex: none !important; width: 14px; height: 14px; border-radius: 50%; background: var(--c); }
+  code { background: #0f0f14; padding: 8px 12px; border-radius: 10px; display: block; overflow-wrap: anywhere; user-select: all; }
+  #note { position: fixed; z-index: 20; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 8px 16px; min-height: 48px; border-radius: 14px; background: #343442; width: max-content; max-width: calc(100vw - 24px); box-shadow: 0 6px 24px #000a; }
+  @media (max-width: 760px) {
+    .top { padding: 8px 12px; min-height: 0; } .top h1 { flex-basis: 100%; font-size: 22px; } .top button { padding: 0 12px; }
+    #both { display: block; } #panel { border-left: 0; padding-bottom: 90px; }
+    .names span { text-align: center; padding: 4px 0; } .week { height: 56px; grid-template-rows: 34px; grid-auto-rows: 6px; } .day { justify-content: center; border-left: 0; }
+    .chip, .chip.full { height: 4px; padding: 0; border: 0; border-radius: 2px; margin: 0 4px 2px; background: var(--c); font-size: 0; } .chip * { display: none; } .more { display: none; }
+    #con { grid-template-columns: 1fr; } #paper { display: none; border: 0; padding: 12px 16px 60px; } .open #paper { display: block; } .open #side { display: none; } #back { display: block; }
+    .many { grid-template-columns: 1fr 96px 44px; }
+  }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<!-- tabs -->
+<nav id="own" aria-label="Parts"><a href="#calendar">Calendar</a><a href="#contacts">Contacts</a></nav>
+<main id="cal" hidden>
+  <div class="top"><h1 id="name" aria-live="polite"></h1>
+    <div class="pair"><button id="prev" aria-label="Earlier">‹</button><button id="today">Today</button><button id="next" aria-label="Later">›</button></div>
+    <div class="pair" role="group" aria-label="View"><button id="asmonth">Month</button><button id="aslist">List</button></div>
+    <button id="calmore">Calendars</button><button id="new" class="main">New event</button></div>
+  <p id="broken" class="error" hidden></p>
+  <div id="both"><div id="month"></div><section id="panel" aria-live="polite"></section></div>
+  <div id="list"></div>
+</main>
+<main id="con" hidden>
+  <nav id="side" aria-label="Contacts"><div class="bar"><input id="find" type="search" placeholder="Search contacts" aria-label="Search contacts"><button id="add" class="main">New</button></div><div class="bar"><button id="conmore">Import, export and more</button></div><div id="people"></div></nav>
+  <section id="paper" aria-label="Contact"></section>
+</main>
+<dialog id="box"></dialog>
+<div id="note" role="status" hidden><span id="notetext"></span><button id="undo" class="quiet">Undo</button></div>
+<script>
+const $ = id => document.getElementById(id), ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+const REMIND = [[null, "None"], [0, "When it starts"], [5, "5 minutes before"], [10, "10 minutes before"], [15, "15 minutes before"], [30, "30 minutes before"], [60, "1 hour before"], [120, "2 hours before"], [1440, "1 day before"], [10080, "1 week before"]]
+let all = {calendars: [], books: [], colours: [], events: []}, people = null, person = null, noteTimer = 0, asked = 0, list = false
+const hidden = new Set((() => { try { return JSON.parse(localStorage.agendaHidden || "[]") } catch { return [] } })())
+
+// Days are plain text such as "2026-03-29", counted in UTC, so that no clock change can move one. The server gives times in this clock.
+const at = day => new Date(day.slice(0, 10) + "T00:00Z"), plus = (day, n) => { const d = at(day); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10) }
+const say_ = (day, how) => at(day).toLocaleDateString([], {timeZone: "UTC", ...how}), long = day => say_(day, {weekday: "long", day: "numeric", month: "long", ...(day.slice(0, 4) !== now().slice(0, 4) && {year: "numeric"})})
+const now = () => { const d = new Date(), p = n => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}` }
+const monday = day => plus(day, -((at(day).getUTCDay() + 6) % 7)), nextMonth = (day, n) => { const d = at(day.slice(0, 7) + "-01"); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10) }
+const lastDay = e => e.allday || e.end.endsWith("T00:00") && e.end > e.start ? plus(e.end, -1) : e.end.slice(0, 10)
+const mins = t => at(t) / 6e4 + (t.length > 10 ? +t.slice(11, 13) * 60 + +t.slice(14, 16) : 0), later = (t, n) => new Date((mins(t) + n) * 6e4).toISOString().slice(0, 16)
+let day = now().slice(0, 10), first = day.slice(0, 7) + "-01"
+
+function make(tag, props = {}, ...inside) {
+  const e = document.createElement(tag)
+  for (const [k, v] of Object.entries(props)) if (k === "style") e.style.cssText = v; else if (k in e) e[k] = v; else e.setAttribute(k, v)
+  e.append(...inside.filter(i => i !== null && i !== undefined)); return e
+}
+function say(text, undo) {
+  ($("box").open ? $("box") : document.body).append($("note")); $("notetext").textContent = text; $("undo").hidden = !undo; $("note").hidden = false
+  $("undo").onclick = async () => { $("note").hidden = true; try { await undo(); await refresh(); say("Undone.") } catch (e) { say(e.message) } }
+  clearTimeout(noteTimer); noteTimer = setTimeout(() => $("note").hidden = true, undo ? 12000 : 6000)
+}
+class Clash extends Error {}
+async function ask(path, body) {
+  let r
+  try { r = await fetch(path, {redirect: "manual", ...body !== undefined && {method: "POST", headers: {"X-HomeOS": "1"}, body: body instanceof Blob ? body : JSON.stringify(body)}}) } catch { throw Error("Can't reach the server right now.") }
+  if (r.type === "opaqueredirect") { location.reload(); throw Error("Signing in again") }
+  const got = await r.json().catch(() => ({}))
+  if (!r.ok) throw Object.assign(new (r.status === 409 ? Clash : Error)(got.error || "That didn't work. Try again."), {etag: got.etag})
+  return got
+}
+const back = id => id ? etag => ask("api/restore", {id, ...etag !== undefined && {etag}}) : null
+
+function shut() { if ($("note").parentNode === $("box")) document.body.append($("note")); $("box").close() }
+$("box").addEventListener("close", () => $("box").contains($("note")) && document.body.append($("note")))
+function show(name, ...inside) {
+  document.body.append($("note"))
+  $("box").replaceChildren(make("h2", {id: "boxname", textContent: name}), ...inside.filter(i => i !== null)); $("box").setAttribute("aria-labelledby", "boxname")
+  if (!$("box").open) $("box").showModal(); $("box").scrollTop = 0
+}
+const button = (text, click, cls = "") => make("button", {type: "button", textContent: text, className: cls, onclick: async e => { const b = e.currentTarget; b.disabled = true; try { await click(b) } catch (x) { fail(x) } finally { b.disabled = false } }})
+function fail(e) { const old = $("box").open && $("box").querySelector(".error"); if (old) { old.textContent = e.message; old.hidden = false; old.scrollIntoView({block: "nearest"}) } else say(e.message) }
+const form = (...inside) => make("form", {onsubmit: e => e.preventDefault(), onkeydown: e => { if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); e.currentTarget.querySelector(".main").click() } }}, ...inside)   // Enter saves
+const wrong = () => make("p", {className: "error", role: "alert", hidden: true}), field = (name, input) => { input.ariaLabel = name; return make("label", {className: "field"}, make("span", {textContent: name}), input) }
+const pick = (choices, value) => { const s = make("select", {}, ...choices.map(([v, t]) => make("option", {value: String(v), textContent: t}))); s.value = String(value); return s }
+
+// Calendar
+
+async function load() {
+  const n = ++asked, from = list ? first === now().slice(0, 7) + "-01" ? now().slice(0, 10) : first : monday(first), to = list ? plus(from, 62) : plus(monday(plus(nextMonth(first, 1), -1)), 7)
+  const got = await ask("api/events?" + new URLSearchParams({from, to, zone: ZONE}))
+  if (n !== asked) return   // an older answer than the one now waited for
+  all = {...got, from, to}; draw()
+}
+const colour = e => e.calendar ? all.calendars.find(c => c.id === e.calendar)?.colour ?? "#94a3b8" : "#f9a8d4"
+const seen = () => all.events.filter(e => !hidden.has(e.calendar ?? "birthdays"))
+const on = (d, events) => events.filter(e => e.start.slice(0, 10) <= d && lastDay(e) >= d)
+function draw() {
+  $("name").textContent = say_(first, {month: "long", year: "numeric"})
+  $("asmonth").setAttribute("aria-pressed", !list); $("aslist").setAttribute("aria-pressed", list); $("both").hidden = list; $("list").hidden = !list
+  $("broken").hidden = !all.broken?.length; $("broken").textContent = all.broken?.length ? "Can't show: " + all.broken.map(b => b.title || "an event without a name").join(", ") + ". It is kept as it is." : ""
+  list ? drawList() : (drawMonth(), drawPanel())
+}
+function drawMonth() {
+  if (!all.from) return
+  const small = innerWidth <= 760, weeks = (at(all.to) - at(all.from)) / 6048e5, focus = document.activeElement?.classList.contains("day"), events = seen()
+  const high = Math.max(94, Math.floor((innerHeight - $("month").getBoundingClientRect().top - scrollY - 34) / weeks)), most = small ? 3 : Math.floor((high - 34) / 22)
+  $("month").style.setProperty("--high", high + "px")
+  const names = make("div", {className: "names", ariaHidden: "true"}, ...DAYS.map((_, i) => make("span", {textContent: say_(plus(all.from, i), {weekday: small ? "narrow" : "short"})})))
+  $("month").replaceChildren(names, ...Array.from({length: weeks}, (_, w) => {
+    const start = plus(all.from, w * 7), end = plus(start, 6), week = make("div", {className: "week"}), lanes = [], left = Array(7).fill(0)
+    for (let i = 0; i < 7; i++) {
+      const d = plus(start, i), count = on(d, events).length
+      const cell = make("button", {className: `day${d.slice(0, 7) === first.slice(0, 7) ? "" : " out"}${d === now().slice(0, 10) ? " today" : ""}`, style: `grid-column:${i + 1}`, tabIndex: d === day ? 0 : -1, onclick: () => choose(d), ondblclick: () => edit(null, d)}, make("span", {textContent: +d.slice(8)}))
+      cell.dataset.day = d; cell.setAttribute("aria-label", `${long(d)}, ${count || "no"} ${count === 1 ? "event" : "events"}`); if (d === day) cell.setAttribute("aria-current", "true")
+      week.append(cell)
+    }
+    const span = e => lastDay(e) > e.start.slice(0, 10) || e.allday
+    for (const e of events.filter(e => e.start.slice(0, 10) <= end && lastDay(e) >= start).sort((a, b) => span(b) - span(a) || a.start.localeCompare(b.start) || lastDay(b).localeCompare(lastDay(a)))) {
+      const a = e.start.slice(0, 10) < start ? 0 : (at(e.start) - at(start)) / 864e5, b = lastDay(e) > end ? 6 : (at(lastDay(e)) - at(start)) / 864e5
+      let lane = 0; while (lanes[lane]?.slice(a, b + 1).some(Boolean)) lane++
+      lanes[lane] ??= Array(7).fill(false); lanes[lane].fill(true, a, b + 1)
+      if (lane >= most) { for (let i = a; i <= b; i++) left[i]++; continue }
+      const chip = make("div", {className: "chip" + (span(e) ? " full" : "") + (e.start.slice(0, 10) < start ? " before" : "") + (lastDay(e) > end ? " after" : "") + (e.off ? " off" : ""), style: `--c:${colour(e)};grid-column:${a + 1}/${b + 2};grid-row:${lane + 2}`, title: e.title, onclick: () => small ? choose(plus(start, a)) : open_(e)})
+      if (!span(e)) chip.append(make("time", {textContent: e.start.slice(11)})); chip.append(e.title || "No title"); chip.lane = lane; chip.a = a; chip.b = b; week.append(chip)
+    }
+    if (left.some(Boolean)) {   // the last line then says how many more there are
+      for (const chip of week.querySelectorAll(".chip")) if (chip.lane === most - 1 && left.slice(chip.a, chip.b + 1).some(Boolean)) { for (let i = chip.a; i <= chip.b; i++) left[i]++; chip.remove() }
+      left.forEach((n, i) => n && week.append(make("div", {className: "more", textContent: `${n} more`, ariaHidden: "true", style: `grid-column:${i + 1};grid-row:${most + 1}`})))
+    }
+    return week
+  }))
+  if (focus) $("month").querySelector(".day[tabindex='0']")?.focus({preventScroll: true})
+}
+function times(e, d) {
+  if (e.allday) return lastDay(e) > e.start ? `${say_(e.start, {day: "numeric", month: "short"})} to ${say_(lastDay(e), {day: "numeric", month: "short"})}` : "All day"
+  const a = e.start.slice(0, 10) < d ? say_(e.start, {day: "numeric", month: "short"}) + " " + e.start.slice(11) : e.start.slice(11), b = e.end.slice(0, 10) > d && lastDay(e) !== d ? say_(e.end, {day: "numeric", month: "short"}) + " " + e.end.slice(11) : e.end.slice(11)
+  return e.start === e.end ? a : `${a} to ${b}`
+}
+const row = (e, d) => make("button", {className: "row" + (e.off ? " off" : ""), style: `--c:${colour(e)}`, onclick: () => open_(e)}, make("i"), make("div", {}, make("b", {textContent: e.title || "No title"}), make("span", {textContent: [times(e, d), e.place].filter(Boolean).join(" · ")})))
+function drawPanel() {
+  const events = on(day, seen())
+  $("panel").replaceChildren(make("h2", {textContent: long(day)}), ...events.map(e => row(e, day)), events.length ? "" : make("p", {className: "soft", style: "margin:8px", textContent: "Nothing on this day."}), make("button", {textContent: "Add an event", className: "quiet", onclick: () => edit(null, day)}))
+}
+function drawList() {
+  const events = seen(), out = []
+  for (let d = all.from; d < all.to; d = plus(d, 1)) { const here = on(d, events); if (here.length) out.push(make("h2", {textContent: (d === now().slice(0, 10) ? "Today, " : "") + long(d), className: d === now().slice(0, 10) ? "today" : ""}), ...here.map(e => row(e, d))) }
+  $("list").replaceChildren(...out.length ? out : [make("p", {className: "soft", style: "margin:20px 8px", textContent: `Nothing from ${long(all.from)} to ${long(plus(all.to, -1))}.`})])
+}
+function choose(d, focus) {
+  day = d
+  if (d.slice(0, 7) !== first.slice(0, 7)) { first = d.slice(0, 7) + "-01"; return load().then(() => focus && $("month").querySelector(`[data-day="${d}"]`)?.focus()).catch(fail) }
+  draw(); if (focus) $("month").querySelector(`[data-day="${d}"]`)?.focus()
+}
+$("month").onkeydown = e => {
+  const by = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7}[e.key]
+  if (by) { e.preventDefault(); choose(plus(day, by), true) }
+  if (e.key === "PageUp" || e.key === "PageDown") { e.preventDefault(); choose(nextMonth(first, e.key === "PageUp" ? -1 : 1), true) }
+  if (e.key === "Enter" && e.target.dataset.day) { e.preventDefault(); choose(e.target.dataset.day); $("panel").querySelector("button").focus() }
+}
+const turn = n => { first = n ? nextMonth(first, n) : now().slice(0, 7) + "-01"; day = first === now().slice(0, 7) + "-01" ? now().slice(0, 10) : first; load().catch(fail) }
+$("prev").onclick = () => turn(-1); $("next").onclick = () => turn(1); $("today").onclick = () => turn(0)
+$("asmonth").onclick = () => { list = false; load().catch(fail) }; $("aslist").onclick = () => { list = true; load().catch(fail) }
+$("new").onclick = () => edit(null, day)
+
+function rule(r) {
+  if (!r) return ""
+  if (r === "other") return "Repeats in a way of its own"
+  const words = {day: "day", week: "week", month: "month", year: "year"}[r.every]
+  return `Every ${r.step > 1 ? `${r.step} ${words}s` : words}` + (r.days ? " on " + r.days.map(d => say_(plus("2024-01-01", DAYS.indexOf(d)), {weekday: "long"})).join(", ") : "") + (r.by === "last" ? ", on the last such weekday" : r.by === "weekday" ? ", on the same weekday" : "") + (r.count ? `, ${r.count} times` : r.until ? `, until ${say_(r.until, {day: "numeric", month: "long", year: "numeric"})}` : "")
+}
+const zoneName = z => z.replaceAll("_", " ").split("/").pop()
+async function open_(e) {
+  if (!e.calendar) { location.hash = `contacts/${encodeURIComponent(e.book)}/${encodeURIComponent(e.name)}`; return }
+  try {
+    const id = {calendar: e.calendar, name: e.name}, one = await ask("api/event?" + new URLSearchParams({...id, ...e.at && {at: e.at}})), whole = e.at ? await ask("api/event?" + new URLSearchParams(id)) : one
+    const d = e.start.slice(0, 10), elsewhere = !one.time.allday && one.time.zone && one.time.zone !== ZONE && one.time.start !== e.start ? `\n${one.time.start.slice(11)} in ${zoneName(one.time.zone)}` : ""
+    const gone = where => async () => { const done = await ask("api/event/delete", {...id, etag: one.etag, at: where}); shut(); await load(); say("Deleted.", () => back(done.undo)(where && done.etag ? done.etag : undefined)) }
+    show(one.title || "No title", make("p", {textContent: `${long(d)}\n${times(e, d)}${elsewhere}`}), whole.repeat ? make("p", {textContent: rule(whole.repeat)}) : null, one.place ? make("p", {textContent: one.place}) : null, one.notes ? make("p", {textContent: one.notes}) : null,
+      make("p", {className: "soft", textContent: all.calendars.find(c => c.id === e.calendar)?.title ?? ""}), wrong(),
+      make("footer", {}, button("Close", shut), ...e.at ? [button("Delete this one", gone(e.at), "bad"), button("Delete all", gone(null), "bad"), button("Edit this one", () => edit({...id, at: e.at, ...one})), button("Edit all", () => edit({...id, ...whole}), "main")]
+        : [button("Delete", gone(null), "bad"), button("Edit", () => edit({...id, ...one}), "main")]))
+  } catch (x) { say(x.message); load().catch(() => {}) }
+}
+
+function edit(e, d) {
+  if (!all.calendars.length) return say("Make a calendar first, under Calendars.")
+  const hour = now() >= d ? String(Math.min(+now().slice(11, 13) + 1, 23)).padStart(2, "0") : "09"
+  const was = e ?? {title: "", place: "", notes: "", remind: null, repeat: null, time: {allday: false, start: `${d}T${hour}:00`, end: later(`${d}T${hour}:00`, 60), zone: ZONE}}, t = was.time, clock = s => s.length > 10 ? s.slice(11) : "09:00"
+  const title = make("input", {value: was.title, maxLength: 500, autocomplete: "off"}), place = make("input", {value: was.place, maxLength: 1000}), notes = make("textarea", {value: was.notes, rows: 3})
+  const whole = make("input", {type: "checkbox", checked: t.allday}), date = v => make("input", {type: "date", value: v.slice(0, 10), required: true}), hours = v => make("input", {type: "time", value: v, required: true})
+  const a = date(t.start), b = date(t.end), at_ = hours(clock(t.start)), bt = hours(t.allday ? "10:00" : clock(t.end)); a.ariaLabel = "First day"; b.ariaLabel = "Last day"; at_.ariaLabel = "Starts at"; bt.ariaLabel = "Ends at"
+  const zones = [...new Set([ZONE, "UTC", ...Intl.supportedValuesOf("timeZone")])].map(z => [z, z.replaceAll("_", " ")]), z0 = t.allday ? ZONE : t.zone
+  if (!zones.some(z => z[0] === z0)) zones.unshift([z0, z0 || "Local time, wherever you are"])
+  const zone = pick(zones, z0), home = pick(all.calendars.map(c => [c.id, c.title]), e?.calendar ?? (all.calendars.some(c => c.id === localStorage.agendaLast) ? localStorage.agendaLast : all.calendars[0].id))
+  const remind = pick(REMIND.some(r => r[0] === was.remind) ? REMIND : [[was.remind, was.remind === "other" ? "As it is" : `${was.remind} minutes before`], ...REMIND], was.remind)
+  const r0 = was.repeat, r = r0 && r0 !== "other" ? r0 : {}, every = pick([["", "Doesn't repeat"], ["day", "Every day"], ["week", "Every week"], ["month", "Every month"], ["year", "Every year"], ...r0 === "other" ? [["other", "In a way of its own (as it is)"]] : []], r0 === "other" ? "other" : r.every ?? "")
+  const step = make("input", {type: "number", min: 1, max: 999, value: r.step ?? 1}), stepName = make("span"), days = DAYS.map((k, i) => { const c = make("input", {type: "checkbox", checked: !!r.days?.includes(k)}); c.dataset.day = k; c.setAttribute("aria-label", say_(plus("2024-01-01", i), {weekday: "long"})); return c })
+  const by = pick([["date", ""], ["weekday", ""], ["last", ""]], r.by ?? "date"), stop = pick([["", "Never"], ["until", "On a day"], ["count", "After a number of times"]], r.count ? "count" : r.until ? "until" : ""), until = date(r.until ?? plus(a.value, 90)), count = make("input", {type: "number", min: 1, max: 5000, value: r.count ?? 10}); until.ariaLabel = "Last day of the repeats"; count.ariaLabel = "Number of times"
+  step.ariaLabel = "How often"
+  const stepBox = make("div", {className: "field"}, make("span", {textContent: "How often"}), make("div", {className: "when"}, make("span", {className: "check", textContent: "Every"}), step, stepName)), dayBox = make("div", {className: "field"}, make("span", {textContent: "On"}), make("div", {className: "days"}, ...days.map((c, i) => make("label", {}, c, make("span", {textContent: say_(plus("2024-01-01", i), {weekday: "short"})}))))), byBox = field("On", by), stopBox = field("Ends", stop)
+  const more = make("div", {}, stepBox, dayBox, byBox, stopBox, until, count); stepName.className = "check"
+  const zoneBox = field("Time zone", zone), repeatBox = field("Repeat", every), error = wrong()
+  let length = mins(`${b.value}T${bt.value}`) - mins(`${a.value}T${at_.value}`), weekday = DAYS[(at(a.value).getUTCDay() + 6) % 7]
+  const start = () => `${a.value}T${at_.value}`, end = () => `${b.value}T${bt.value}`
+  function tidy() {
+    if (!a.value) return
+    at_.hidden = bt.hidden = zoneBox.hidden = whole.checked
+    const k = every.value, nth = Math.ceil(+a.value.slice(8) / 7), name = say_(a.value, {weekday: "long"})
+    more.hidden = !k || k === "other"; dayBox.hidden = k !== "week"; byBox.hidden = k !== "month"; until.hidden = stop.value !== "until"; count.hidden = stop.value !== "count"; stepName.textContent = +step.value > 1 ? k + "s" : k
+    by.options[0].textContent = `Day ${+a.value.slice(8)} of the month`; by.options[1].textContent = `The ${["first", "second", "third", "fourth", "fifth"][nth - 1]} ${name}`; by.options[2].textContent = `The last ${name}`; by.options[2].hidden = plus(a.value, 7).slice(0, 7) === a.value.slice(0, 7)
+    if (by.options[2].hidden && by.value === "last") by.value = "weekday"
+    if (!days.some(c => c.checked)) days.find(c => c.dataset.day === weekday).checked = true
+  }
+  const moved = () => {   // the end keeps its distance, and a weekly repeat on one day goes along to the new one
+    if (!a.value || !at_.value) return
+    const to = later(start(), Math.max(length, 0)); b.value = to.slice(0, 10); bt.value = to.slice(11)
+    const now_ = DAYS[(at(a.value).getUTCDay() + 6) % 7], ticked = days.filter(c => c.checked)
+    if (now_ !== weekday && ticked.length === 1 && ticked[0].dataset.day === weekday) { ticked[0].checked = false; days.find(c => c.dataset.day === now_).checked = true }
+    weekday = now_; tidy()
+  }
+  a.onchange = at_.onchange = moved; b.onchange = bt.onchange = () => { if (b.value && bt.value) length = mins(end()) - mins(start()) }
+  whole.onchange = every.onchange = stop.onchange = step.oninput = tidy; tidy()
+  const time = () => whole.checked ? {allday: true, start: a.value, end: b.value, zone: ""} : {allday: false, start: start(), end: end(), zone: zone.value}
+  const repeat = () => !every.value ? null : every.value === "other" ? "other" : {every: every.value, step: +step.value || 1, ...every.value === "week" && {days: days.filter(c => c.checked).map(c => c.dataset.day)}, ...every.value === "month" && {by: by.value}, ...stop.value === "count" && {count: +count.value}, ...stop.value === "until" && {until: until.value}}
+  const same = (x, y) => { const s = o => JSON.stringify(o && typeof o === "object" ? Object.entries(o).sort() : o); return s(x) === s(y) }
+  let etag = e?.etag
+  const save = async () => {
+    if ([a, b, ...whole.checked ? [] : [at_, bt]].some(i => !i.value)) throw Error("Choose the day and the time.")
+    if (whole.checked ? b.value < a.value : zone.value === z0 && end() < start()) throw Error("It ends before it starts.")
+    const full = {title: title.value.trim(), place: place.value.trim(), notes: notes.value, remind: remind.value === "other" ? "other" : remind.value === "null" ? null : +remind.value, time: time(), ...!e?.at && {repeat: repeat()}}
+    const changes = e ? Object.fromEntries(Object.entries(full).filter(([k, v]) => !same(v, k === "title" || k === "place" ? was[k].trim() : was[k]))) : full, to = e?.at ? undefined : home.value
+    if (e && !Object.keys(changes).length && (!to || to === e.calendar)) return shut()
+    let done
+    try { done = await ask("api/event", {calendar: e?.calendar ?? home.value, name: e?.name, etag, at: e?.at, to, changes}) } catch (x) { if (x.etag) etag = x.etag; throw x }
+    if (!e) { try { localStorage.agendaLast = home.value } catch {} day = a.value; first = day.slice(0, 7) + "-01" }
+    shut(); await load(); const undo = back(done.undo); say(e ? "Saved." : "Added.", e ? undo && (() => undo(done.etag)) : () => ask("api/event/delete", {calendar: done.calendar, name: done.name, etag: done.etag}))
+  }
+  show(e ? e.at ? "Edit this one only" : was.repeats ? "Edit all of them" : "Edit event" : "New event", form(field("Title", title), make("label", {className: "check"}, whole, "All day"),
+    make("div", {className: "field"}, make("span", {textContent: "Starts"}), make("div", {className: "when"}, a, at_)), make("div", {className: "field"}, make("span", {textContent: "Ends"}), make("div", {className: "when"}, b, bt)), zoneBox, ...e?.at ? [] : [repeatBox, more],
+    field("Place", place), make("div", {className: "two"}, field("Reminder on the phone", remind), e?.at ? null : field("Calendar", home)), field("Notes", notes), error, make("footer", {}, button("Cancel", shut), button("Save", save, "main"))))
+  title.focus()
+}
+
+// Contacts
+
+const params = p => new URLSearchParams({book: p.book, name: p.name})
+function face(p, big) {
+  const letters = p.title.split(/\s+/).filter(Boolean).map(w => [...w][0]).filter(c => /\p{L}|\d/u.test(c)), e = make(p.photo ? "img" : "span", {className: "face" + (big ? " big" : "")})
+  if (p.photo) { e.src = `photo?${params(p)}&v=${encodeURIComponent(p.etag)}`; e.alt = ""; e.loading = "lazy" } else { e.textContent = [letters[0], letters.length > 1 ? letters.at(-1) : ""].join("").toUpperCase() || "?"; e.ariaHidden = "true" }
+  return e
+}
+async function loadPeople() { const got = await ask("api/people"); people = got.people.sort((a, b) => a.sort.localeCompare(b.sort) || a.title.localeCompare(b.title)); all = {...all, ...got, people: undefined}; drawPeople() }
+function drawPeople() {
+  if (!people) return
+  const words = $("find").value.toLowerCase().split(/\s+/).filter(Boolean), digits = s => s.replace(/\D/g, ""), out = []; let letter = "", n = 0
+  for (const p of people) {
+    const text = [p.title, p.company, ...p.emails, ...p.phones].join(" ").toLowerCase()
+    if (!words.every(w => text.includes(w)) && !(/^[\d\s+()-]{3,}$/.test($("find").value) && p.phones.some(t => digits(t).includes(digits($("find").value).replace(/^0/, ""))))) continue
+    if (++n > 500) continue
+    const c = (p.sort.normalize("NFD")[0] ?? "").toUpperCase(), head = /\p{L}/u.test(c) ? c : "#"
+    if (head !== letter && !words.length) out.push(make("h2", {textContent: letter = head}))
+    const b = make("button", {className: "row", onclick: () => location.hash = `contacts/${encodeURIComponent(p.book)}/${encodeURIComponent(p.name)}`}, face(p), make("div", {}, make("b", {textContent: p.title}), make("span", {textContent: p.company && p.company !== p.title ? p.company : p.phones[0] ?? p.emails[0] ?? ""})))
+    if (person?.name === p.name && person.book === p.book) b.setAttribute("aria-current", "true")
+    out.push(b)
+  }
+  if (n > 500) out.push(make("p", {className: "soft", style: "margin:8px", textContent: `Only the first 500 of ${n} are shown. Search to find the others.`}))
+  $("people").replaceChildren(...out.length ? out : [make("p", {className: "soft", style: "margin:12px 8px", textContent: words.length ? "No contacts match." : "No contacts yet. Add one, or import a .vcf file."})])
+}
+const born = ([y, m, d]) => say_(`${y ?? 2000}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`.padStart(10, "0"), {day: "numeric", month: "long", ...y && {year: "numeric"}})
+const street = v => [v.box, v.more, v.street, v.town, v.county, v.postcode, v.country].filter(s => s?.trim()).join("\n")
+async function openPerson(book, name) {
+  const p = {book, name, ...await ask("api/person?" + new URLSearchParams({book, name}))}
+  person = p; document.body.classList.add("open")
+  const put = (label, value, href) => value ? [make("dt", {textContent: label}), make("dd", {}, href ? make("a", {href, textContent: value}) : value)] : []
+  const gone = async () => { const done = await ask("api/person/delete", {book, name, etag: p.etag}); location.hash = "contacts"; await loadPeople(); say("Deleted.", () => back(done.undo)()) }
+  $("paper").replaceChildren(make("div", {className: "does"}, make("button", {id: "back", textContent: "‹ Contacts", onclick: () => location.hash = "contacts"}), button("Edit", () => editPerson(p), "main"), button("Delete", gone, "bad")),
+    make("div", {className: "who"}, face(p, true), make("div", {}, make("h1", {textContent: p.title}), make("div", {className: "soft", textContent: [p.job, p.company !== p.title && p.company].filter(Boolean).join(", ")}))),
+    make("dl", {}, ...p.phones.flatMap(r => put(r.label || "Phone", r.value, "tel:" + r.value.replace(/[^\d+*#]/g, ""))), ...p.emails.flatMap(r => put(r.label || "Email", r.value, "mailto:" + encodeURIComponent(r.value).replaceAll("%40", "@"))), ...p.addresses.flatMap(r => put(r.label || "Address", street(r.value))), ...put("Birthday", p.birthday && born(p.birthday)), ...put("Notes", p.notes)))
+  drawPeople()
+}
+function editPerson(p) {
+  if (!p && !all.books.length) return say("There is no address book. You can bring one back from the list of deleted things.")
+  const was = p ?? {first: "", last: "", company: "", job: "", notes: "", birthday: null, phones: [], emails: [], addresses: []}, rows = {}
+  const text = k => make(k === "notes" ? "textarea" : "input", {value: was[k], maxLength: 20000, autocomplete: "off"}), [first_, last, company, job, notes] = ["first", "last", "company", "job", "notes"].map(text)
+  const labels = make("datalist", {id: "labels"}, ...["Mobile", "Home", "Work", "Other"].map(v => make("option", {value: v})))
+  function group(k, name, type) {
+    const holder = make("div"); rows[k] = []
+    const add = r => {
+      const label = make("input", {value: r.label, placeholder: "Kind", maxLength: 60}); label.setAttribute("list", "labels"); label.ariaLabel = "Kind of " + name.toLowerCase()
+      const parts = k === "addresses" ? [["street", "Street"], ["town", "Town"], ["county", "County"], ["postcode", "Postcode"], ["country", "Country"]].map(([f, t]) => { const i = make(f === "street" ? "textarea" : "input", {value: r.value[f] ?? "", placeholder: t, ariaLabel: t}); if (f === "street") i.rows = 2; i.dataset.f = f; return i }) : [make("input", {value: r.value, type, ariaLabel: name})]
+      const line = make("div", {className: "many"}, k === "addresses" ? make("div", {className: "place"}, ...parts) : parts[0], label, button("✕", () => { rows[k] = rows[k].filter(x => x !== me); line.remove() }))
+      line.lastChild.ariaLabel = "Remove"; const me = {read: () => ({line: r.line, label: label.value.trim(), value: k === "addresses" ? {...r.value, ...Object.fromEntries(parts.map(i => [i.dataset.f, i.value]))} : parts[0].value.trim()})}
+      rows[k].push(me); holder.append(line); return parts[0]
+    }
+    was[k].forEach(add)
+    return [make("h3", {textContent: name}), holder, button("Add", () => add({label: k === "phones" ? "Mobile" : "Home", value: k === "addresses" ? {} : ""}).focus(), "quiet")]
+  }
+  const [y, m, d] = was.birthday ?? [null, "", null], dd = make("input", {type: "number", min: 1, max: 31, value: d ?? "", placeholder: "Day", ariaLabel: "Day"}), mm = pick([["", "Month"], ...Array.from({length: 12}, (_, i) => [i + 1, say_(`2024-${String(i + 1).padStart(2, "0")}-01`, {month: "long"})])], m), yy = make("input", {type: "number", min: 1000, max: 9999, value: y ?? "", placeholder: "Year, if known", ariaLabel: "Year, if known"}); mm.ariaLabel = "Month"
+  const same = (x, z) => JSON.stringify(x) === JSON.stringify(z); let etag = p?.etag
+  const save = async () => {
+    if (!dd.value !== !mm.value || yy.value && !dd.value) throw Error("A birthday needs a day and a month.")
+    const full = {first: first_.value.trim(), last: last.value.trim(), company: company.value.trim(), job: job.value.trim(), notes: notes.value, birthday: dd.value ? [+yy.value || null, +mm.value, +dd.value] : null, ...Object.fromEntries(Object.entries(rows).map(([k, r]) => [k, r.map(x => x.read())]))}
+    const changes = Object.fromEntries(Object.entries(full).filter(([k, v]) => p ? !same(v, was[k]) && !(typeof v === "string" && v === was[k].trim()) : v?.length)); if (!p && !Object.keys(changes).length) throw Error("Give a name first.")
+    if (!Object.keys(changes).length) return shut()
+    let done
+    try { done = await ask("api/person", {book: p?.book ?? all.books[0].id, name: p?.name, etag, changes}) } catch (x) { if (x.etag) etag = x.etag; throw x }
+    const undo = p ? back(done.undo) : null; shut(); await loadPeople(); const to = `#contacts/${encodeURIComponent(done.calendar)}/${encodeURIComponent(done.name)}`; location.hash === to ? await route() : location.hash = to
+    say(p ? "Saved." : "Added.", p ? undo && (() => undo(done.etag)) : async () => { await ask("api/person/delete", {book: done.calendar, name: done.name, etag: done.etag}); location.hash = "contacts" })
+  }
+  show(p ? "Edit contact" : "New contact", form(labels, make("div", {className: "two"}, field("First name", first_), field("Last name", last), field("Company", company), field("Job", job)),
+    ...group("phones", "Phone", "tel"), ...group("emails", "Email", "text"), ...group("addresses", "Address"), make("h3", {textContent: "Birthday"}), make("div", {className: "when field"}, dd, mm, yy), field("Notes", notes), wrong(), make("footer", {}, button("Cancel", shut), button("Save", save, "main"))))
+  first_.focus()
+}
+$("find").oninput = drawPeople; $("add").onclick = () => editPerson(null)
+
+// Calendars, import and export, and what was deleted
+
+function exports(id) { const a = make("a", {href: "export?of=" + encodeURIComponent(id), download: ""}); a.click() }
+function importer(choices, kind) {
+  const to = pick(choices.map(c => [c.id, c.title]), choices[0]?.id), file = make("input", {type: "file", accept: kind}), told = make("p", {className: "soft", role: "status"}); file.ariaLabel = "File to import"; to.ariaLabel = "Import into"
+  return choices.length ? [make("h3", {textContent: `Import a ${kind} file`}), make("div", {className: "two"}, to, file), button("Import", async () => {
+    if (!file.files[0]) throw Error("Choose a file first."); told.textContent = "Importing. This can take a minute."
+    try { const n = await ask("api/import?" + new URLSearchParams({to: to.value}), file.files[0]); told.textContent = `${n.added} added.` + (n.there ? ` ${n.there} were already here and stayed as they are.` : "") + (n.bad ? ` ${n.bad} couldn't be read.` : ""); await refresh() } catch (e) { told.textContent = ""; throw e }
+  }), told] : []
+}
+const phone = () => [make("h3", {textContent: "On a phone"}), make("p", {className: "soft", textContent: "Add an account of the kind CalDAV or CardDAV with this address. The phone must get past this site's login by itself: the app's README says how."}), make("code", {textContent: new URL("dav/", location.href.split("#")[0]).href})]
+function moreCalendars() {
+  const shownBox = id => { const c = make("input", {type: "checkbox", checked: !hidden.has(id)}); c.onchange = () => { c.checked ? hidden.delete(id) : hidden.add(id); try { localStorage.agendaHidden = JSON.stringify([...hidden]) } catch {} draw() }; return c }
+  show("Calendars", ...all.calendars.map(c => make("div", {className: "line"}, make("label", {className: "check", style: "flex:1"}, shownBox(c.id), make("span", {className: "dot", style: `--c:${c.colour}`}), c.title), button("Change", () => editCalendar(c), "quiet"), button("Export", () => exports(c.id), "quiet"))),
+    make("label", {className: "check"}, shownBox("birthdays"), make("span", {className: "dot", style: "--c:#f9a8d4"}), "Birthdays, from Contacts"), button("New calendar", () => editCalendar(null), "quiet"), ...importer(all.calendars, ".ics"), ...phone(), wrong(), make("footer", {}, button("Deleted and older", bin), button("Close", shut, "main")))
+}
+function editCalendar(c) {
+  const name = make("input", {value: c?.title ?? "", maxLength: 100}), start = c?.colour.toLowerCase() ?? all.colours.find(x => !all.calendars.some(o => o.colour === x)) ?? all.colours[0]
+  const radios = [...new Set([...all.colours, start])].map((x, i) => { const r = make("input", {type: "radio", name: "colour", value: x, checked: x === start}); r.setAttribute("aria-label", "Colour " + (i + 1)); return r })
+  show(c ? "Change calendar" : "New calendar", form(field("Name", name), make("div", {className: "days swatch"}, ...radios.map(r => make("label", {style: `--c:${r.value}`}, r, make("span")))), wrong(),
+    make("footer", {}, button("Back", moreCalendars), c ? button("Delete", async () => { const done = await ask("api/calendar/delete", {id: c.id}); shut(); await load(); say(`${c.title} and its ${c.count} ${c.count === 1 ? "event" : "events"} deleted.`, () => back(done.undo)()) }, "bad") : null,
+      button("Save", async () => { await ask("api/calendar", {id: c?.id, title: name.value, colour: radios.find(r => r.checked).value}); await load(); moreCalendars() }, "main"))))
+  name.focus()
+}
+function moreContacts() { show("Import, export and more", ...all.books.map(b => make("div", {className: "line"}, make("span", {textContent: `${b.title}, ${b.count}`}), button("Export", () => exports(b.id), "quiet"))), ...importer(all.books, ".vcf"), ...phone(), wrong(), make("footer", {}, button("Deleted and older", bin), button("Close", shut, "main"))) }
+async function bin() {
+  const {bin: old} = await ask("api/bin"), when = t => new Date(t * 1000).toLocaleString([], {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"})
+  show("Deleted and older", make("p", {className: "soft", textContent: "Everything deleted or changed in the last 30 days, here or on a phone."}), wrong(), ...old.slice(0, 300).map(o => make("div", {className: "line"}, make("div", {style: "flex:1;min-width:0"}, make("b", {textContent: o.title || "No title"}), make("div", {className: "soft", textContent: `${o.kind === "all" ? `With ${o.count} inside. ` : ""}${o.deleted ? "Deleted" : "As it was before a change"} on the ${o.by}, ${when(o.at)}${o.home ? `, ${o.home}` : ""}`})),
+    button("Bring back", async () => { await ask("api/restore", {id: o.id}); await refresh(); await bin(); say("Brought back.") }, "quiet"))), old.length ? null : make("p", {textContent: "Nothing yet."}), old.length > 300 ? make("p", {className: "soft", textContent: `The newest 300 of ${old.length} are shown.`}) : null, make("footer", {}, button("Close", shut, "main")))
+}
+$("calmore").onclick = moreCalendars; $("conmore").onclick = moreContacts
+
+// Which part to show is in the address, so the back button works
+
+const contacts = () => location.hash.startsWith("#contacts")
+const refresh = async () => { if (contacts()) { await loadPeople(); if (person) await openPerson(person.book, person.name).catch(() => location.hash = "contacts") } else await load() }
+async function route() {
+  const [, book, name] = location.hash.slice(1).split("/").map(p => { try { return decodeURIComponent(p) } catch { return "" } })
+  $("cal").hidden = contacts(); $("con").hidden = !contacts(); if ($("box").open) shut()
+  document.querySelectorAll("#own a").forEach(a => (a.hash === "#contacts") === contacts() ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"))
+  document.documentElement.style.setProperty("--own", $("own").offsetHeight + "px")
+  try {
+    if (!contacts()) { document.body.classList.remove("open"); return await load() }
+    if (!people) await loadPeople()
+    if (name) return await openPerson(book, name)
+    person = null; document.body.classList.remove("open"); $("paper").replaceChildren(make("p", {className: "none", textContent: "Choose a contact, or add a new one."})); drawPeople()
+  } catch (e) { say(e.message) }
+}
+addEventListener("hashchange", route)
+addEventListener("resize", () => contacts() || list || drawMonth())
+addEventListener("visibilitychange", () => document.hidden || $("box").open || refresh().catch(() => {}))
+setInterval(() => document.hidden || $("box").open || refresh().catch(() => {}), 60000)
+route()
+</script>
+</body>
+</html>

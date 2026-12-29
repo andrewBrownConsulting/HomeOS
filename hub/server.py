@@ -8,7 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 STATUS, HOST = os.environ.get("STATUS", "/status"), os.environ.get("PUBLIC_HOST", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Each app's tabs: name, and the part of its page. In this order; an app that isn't here still gets one, with its own name.
-TABS = {"photos": [("Photos", "")], "shelf": [("Books", "#books"), ("Podcasts", "#podcasts")], "music": [("Music", "")], "watch": [("Videos", "")], "keep": [("Notes", "#"), ("Files", "#Files/")]}
+TABS = {"photos": [("Photos", "")], "shelf": [("Books", "#books"), ("Podcasts", "#podcasts")], "music": [("Music", "")], "watch": [("Videos", "")], "keep": [("Notes", "#"), ("Files", "#Files/")],
+        "agenda": [("Calendar", "#calendar"), ("Contacts", "#contacts")]}
 RULES = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 
