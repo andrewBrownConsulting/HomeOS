@@ -15,7 +15,10 @@ CardDAV, with our own page in front.
 - The address is the app's own plus `dav/`, such as `https://HOSTNAME/agenda/dav/`. The page shows it. There is no `.well-known`
 - Any username and password will do, as neither is looked at. **The site's login is the only lock**: every request needs the headers
   `CF-Access-Client-Id` and `CF-Access-Client-Secret` of the phone's service token, and that login needs a Service Auth policy for it
-- vdirsyncer and most calendar apps can't send those headers. They need something small on the phone that adds them on the way
+- vdirsyncer and most calendar apps can't send those headers. They need something small on the phone that adds them on the way, as
+  PhoneOS has in `apps/agendaserver.py`
+- `GET /api/history?seen=X` says whether this store has the change `X`, and which is its last one (`at`). A phone keeps `at` after a sync
+  and asks before the next: if it isn't known, this is a new store or an older copy, and nothing missing from it may be taken for deleted
 - Changing or deleting something needs its `If-Match`, or the answer is 412. With `conflict_resolution = "a wins"` vdirsyncer then
   replaces the server's version with the phone's. The replaced one can be brought back
 
@@ -23,7 +26,8 @@ CardDAV, with our own page in front.
 
 - Radicale runs inside `server.py` and has no port, so nothing gets around the login, the checks or the old versions
 - The page changes only the lines of a file that it means to, so what other apps wrote stays. For that, `server.py` also makes Radicale
-  store the text as it was sent. That uses Radicale's inner parts: run the test before moving to another version
-- The volume has only plain files, each written whole and then put in place: `engine/` from Radicale and `bin/` with old versions
+  store the text as it was sent, and look up UIDs in memory. That uses Radicale's inner parts: run the test before moving to another version
+- The volume has only plain files, each written whole and then put in place: `engine/` from Radicale, `bin/` with old versions and
+  `changes` with one line for every change
 - One event or contact can be 4 MB, an import 30 MB. 5000 events took 45 seconds
 - About 50 MB of memory, for a while up to 170 MB with a very big import. Over 200 MB it is restarted

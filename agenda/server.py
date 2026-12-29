@@ -24,6 +24,7 @@ from lines import one
 from radicale import config
 from radicale.app import Application
 from radicale.pathutils import sanitize_path
+from radicale.storage.multifilesystem import Collection
 
 DATA, HERE = os.environ.get("DATA", "/data"), os.path.dirname(os.path.abspath(__file__))
 BASE = os.environ.get("BASE_PATH", "")   # such as "/agenda", when it shares its site with other apps
@@ -60,6 +61,15 @@ def _written(item, real=radicale.item.Item.serialize):
 radicale.item.read_components, radicale.item.Item.serialize = _read, _written
 
 
+# For every new file Radicale reads all the others, to see if its UID is there already. A phone's first 5000 events would take hours.
+def _has_uid(col, uid, real=Collection.has_uid):
+    known = UIDS.get(col.path.split("/")[-1])
+    return real(col, uid) if known is None else uid in known.values()
+
+
+Collection.has_uid = _has_uid
+
+
 def start_engine():
     c = config.load()
     c.update({"auth": {"type": "remote_user", "delay": "0"}, "rights": {"type": "owner_only", "permit_overwrite_collection": "False"}, "web": {"type": "none"},
@@ -87,6 +97,7 @@ def opened(name, mode="r"):
 
 
 # What the page needs of every file, in memory: {name of the calendar or book: {"kind", "title", "colour", "items": {file: ...}}}
+UIDS = {}   # {name of the calendar or book: {file: UID}}
 ALL, GATE = {}, threading.RLock()   # every change, whoever makes it, goes through this gate one by one
 
 
@@ -106,14 +117,17 @@ def look(name, file=None):
     """Reads one file, or a whole calendar or book, again after a change."""
     with GATE, opened(name) as col:
         if not col:
-            ALL.pop(name, None)
+            ALL.pop(name, None), UIDS.pop(name, None)
         elif file and name in ALL:
             item = next(iter(col.get_multi([file])))[1]
             seen = item and note(col, item)
             items = dict(ALL[name]["items"])   # replaced and never changed, as others may be reading it
-            items.pop(file, None)
+            items.pop(file, None), UIDS[name].pop(file, None)
+            if item:
+                UIDS[name][file] = item.uid
             ALL[name] = {**ALL[name], "items": {**items, file: seen} if seen else items}
         else:
+            UIDS[name] = {i.href: i.uid for i in col.get_all()}
             colour = re.match("#[0-9a-fA-F]{6}", col.get_meta("ICAL:calendar-color") or "")
             ALL[name] = {"kind": "calendar" if col.tag == "VCALENDAR" else "book", "title": col.get_meta("D:displayname") or name, "colour": colour[0] if colour else COLOURS[0],
                          "items": {i.href: n for i in col.get_all() if (n := note(col, i))}}
@@ -124,6 +138,35 @@ def text_of(name, file):
     with opened(name) as col:
         item = col and next(iter(col.get_multi([file])))[1]
         return (item.serialize(), item.etag) if item else (None, None)
+
+
+# One line of 8 letters for every change. A phone keeps the last one it saw, and asks for it before it syncs: if it isn't here, this is a
+# new store or an older copy that was put back, and what is missing from it was not deleted. A backup reads this file before the folder
+# "engine", as it goes by name, so it never tells of a change that isn't in the backup.
+HISTORY = DATA + "/changes"
+
+
+def history_start():
+    with open(HISTORY, "ab") as f:
+        f.truncate(f.tell() // 9 * 9)   # half a line, if the power went
+    if not os.path.getsize(HISTORY):
+        history_add()
+
+
+def history_add():
+    try:
+        with open(HISTORY, "a") as f:
+            f.write(secrets.token_hex(4) + "\n")
+    except OSError as e:   # the change itself is stored, and a missing line does no harm
+        print("can't note a change:", e, flush=True)
+
+
+def history(seen):
+    with open(HISTORY, "rb") as f:
+        n = f.seek(0, 2) // 9
+        line = lambda i: (f.seek(i * 9), f.read(8).decode())[1]
+        m = re.fullmatch(r"(\d{1,12})-([0-9a-f]{8})", seen)
+        return {"known": bool(m) and 0 < int(m[1]) <= n and line(int(m[1]) - 1) == m[2], "at": f"{n}-{line(n - 1)}"}
 
 
 # The bin: what was deleted or replaced, one file for each, for 30 days
@@ -216,6 +259,7 @@ def change(method, path, body=b"", by="web", **headers):
             bin_drop(old)
             old = None
         if status < 300:
+            history_add()
             look(name, file)
             if method == "MOVE":
                 look(*unquote(headers["Destination"][len(BASE + "/dav/me/"):]).split("/"))
@@ -433,6 +477,7 @@ def import_(to, data):
                     there.add(uid)
                     counts["added"] += 1
         finally:
+            history_add()
             look(to)
     return counts
 
@@ -548,6 +593,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/health":
             os.stat(DATA + "/engine")
             return self.reply(200, {"ok": True})
+        if url.path == "/api/history":
+            return self.reply(200, history(q.get("seen", "")))
         if url.path == "/api/events":
             return self.reply(200, month(q))
         if url.path == "/api/event":
@@ -596,6 +643,7 @@ class Handler(BaseHTTPRequestHandler):
 os.umask(0o077)
 os.makedirs(DATA + "/bin", exist_ok=True)
 ENGINE = start_engine()
+history_start()
 if __name__ == "__main__":
     ask("PROPFIND", "/me/", Depth="0")   # makes the account's own folder, once
     with ENGINE._storage.acquire_lock("r", "me"):

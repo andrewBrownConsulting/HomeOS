@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -383,6 +384,43 @@ END:VCARD
         token = re.search("<sync-token>(.*?)<", sync())[1]
         post("event/delete", calendar="calendar", name=e["name"], etag=e["etag"])
         self.assertIn("404", sync(token))
+
+    def test_a_phone_notices_a_new_or_older_store(self):
+        ask = lambda seen="": call("GET", "/api/history?" + urlencode({"seen": seen}))[1]
+        first = ask()
+        self.assertEqual((first["known"], ask(first["at"])), (False, {"known": True, "at": first["at"]}))
+        self.stop()
+        shutil.copytree(self.dir.name + "/data", self.dir.name + "/older")
+        self.start()
+        self.assertTrue(ask(first["at"])["known"])
+        add("Tea", "2026-03-24T10:00", "2026-03-24T11:00")
+        later = ask(first["at"])
+        self.assertEqual((later["known"], later["at"] != first["at"]), (True, True))
+        call("POST", "/api/import?to=calendar", vevent("x", "DTSTART:20260324T100000Z", "SUMMARY:Cake"), {"X-HomeOS": "1"})
+        self.assertNotEqual(ask()["at"], later["at"])
+        self.stop()
+        shutil.rmtree(self.dir.name + "/data")
+        os.rename(self.dir.name + "/older", self.dir.name + "/data")
+        with open(self.dir.name + "/data/changes", "a") as f:
+            f.write("abc")   # cut short
+        self.start()
+        self.assertEqual((ask(first["at"])["known"], ask(later["at"])["known"]), (True, False))
+        for n in range(3):   # as many changes as before, but others
+            add(f"Other {n}", "2026-03-24T10:00", "2026-03-24T11:00")
+        self.assertEqual([ask(x)["known"] for x in (later["at"], "0-" + later["at"][-8:], "99-aaaaaaaa", "x")], [False] * 4)
+
+    def test_a_uid_is_in_a_calendar_once(self):
+        tea = lambda uid: vevent(uid, "DTSTART:20260324T100000Z", "SUMMARY:Tea")
+        put = lambda name, text, **h: dav("PUT", f"/me/calendar/{name}", text, **(h or {"If_None_Match": "*"}))[0]
+        call("POST", "/api/import?to=calendar", tea("a"), {"X-HomeOS": "1"})
+        todo = tea("todo").replace("VEVENT", "VTODO")   # the page doesn't show it, but it is there
+        self.assertEqual([put("b.ics", tea("b")), put("t.ics", todo), put("1.ics", tea("a")), put("2.ics", tea("b")), put("3.ics", todo)], [201, 201, 409, 409, 409])
+        self.stop()
+        self.start()
+        self.assertEqual([put("2.ics", tea("b")), put("3.ics", todo)], [409, 409])
+        etag = dav("GET", "/me/calendar/b.ics")[1]["ETag"]
+        self.assertEqual((put("b.ics", tea("c"), If_Match=etag), dav("DELETE", "/me/calendar/b.ics", If_Match=etag)[0]), (409, 200))
+        self.assertEqual((put("2.ics", tea("b")), put("b.ics", tea("b"))), (201, 409))
 
     def test_what_a_phone_may_not_do(self):
         e = add("Tea", "2026-03-24T10:00", "2026-03-24T11:00")
