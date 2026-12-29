@@ -253,6 +253,37 @@ class Running(unittest.TestCase):
         post("/api/pace", on=True, words=9999)
         self.assertEqual(state()["pace"], {"on": True, "words": 500})
 
+    def test_new(self):
+        self.assertEqual(call("GET", "/api/video/zzzzzzzzzzz")[0], 404)
+        follow(chan("a"))
+        got = call("GET", "/api/new")[1]
+        self.assertEqual(got, sorted(got, key=lambda v: -v["at"]))
+        self.assertTrue(got and all(set(v) == {"title", "from", "at", "picture", "open"} for v in got))
+        id_ = got[0]["open"][6:]
+        self.assertEqual([call("GET", "/api/video/" + id_)[1][k] for k in ("id", "title", "name", "watched")], [id_, got[0]["title"], got[0]["from"], 0])
+        post("/api/mark", video=id_, watched=1)
+        self.assertNotIn(id_, [v["open"][6:] for v in call("GET", "/api/new")[1]])
+        self.assertEqual(call("GET", "/api/video/" + id_)[1]["watched"], 1)
+
+    def test_search(self):
+        at, id_, ch = "/www.youtube.com/youtubei/v1/search", "abcdefghij1", chan("someone")
+        one = lambda i, **more: {"videoRenderer": {"videoId": i, "title": {"runs": [{"text": "<b>How</b> it"}, {"text": " works"}]}, "ownerText": {"runs": [{"text": "Some One", "navigationEndpoint": {"browseEndpoint": {"browseId": ch}}}]},
+                                                    "publishedTimeText": {"simpleText": "Streamed 2 years ago"}, "lengthText": {"simpleText": "35:53"}, **more}}
+        SAY["/www.youtube.com/"] = 200, "text/html", b'"INNERTUBE_CLIENT_VERSION":"2.1"'
+        SAY[at] = 200, "application/json", json.dumps({"contents": [one(id_), one("../../../etc"), one("abcdefghij2", publishedTimeText=None, lengthText=None), one("abcdefghij3", ownerText={}), {"videoRenderer": {}}, one(id_)]}).encode()
+        self.assertEqual(call("GET", "/picture/video/" + id_)[0], 404)
+        code, got = call("POST", "/api/search", {"words": " How  it works "})[:2]
+        self.assertEqual((code, [(v["id"], v["title"], v["name"], v["channel"], v["long"], v["liked"]) for v in got]), (200, [(id_, "<b>How</b> it works", "Some One", ch, "35:53", 0), ("abcdefghij2", "<b>How</b> it works", "Some One", ch, "", 0)]))
+        self.assertTrue(abs(time.time() - got[0]["at"] - 2 * 365.25 * 86400) < 100 and got[1]["at"] is None)
+        self.assertEqual(call("GET", "/picture/video/" + id_)[0], 200)   # what was found can be seen and marked
+        post("/api/mark", video=id_, liked=1)
+        self.assertEqual([v["liked"] for v in call("POST", "/api/search", {"words": "how it works"})[1]], [1, 0])
+        self.assertEqual(sum(a.startswith(at) for a in ASKED), 1)   # asked once
+        self.assertFalse(any("works" in a for a in ASKED))
+        self.assertEqual(call("POST", "/api/search", {"words": "  "})[:2], (200, []))
+        SAY[at] = 429, "text/html", b""
+        self.assertEqual(call("POST", "/api/search", {"words": "other"})[0], 503)
+
     def test_sponsored_parts(self):
         id_ = "abcdefghij1"
         at = "/sponsor.ajay.app/api/skipSegments/" + sha256(id_.encode()).hexdigest()[:4]

@@ -11,6 +11,7 @@
   restic ...               look into the backups: "restic snapshots"
   mounts, reattach         used by box.service: show the apps their files, and restart those that can't see them
   folders                  used by setup.sh
+  space                    used by space.timer: note how full the Storage Box is, for the front page
 """
 import errno
 import fcntl
@@ -398,7 +399,7 @@ def install(s):
     """The systemd side: memory limits, the Storage Box and the nightly backup."""
     for app in s["apps"]:
         write(f"{UNITS}/{slice_name(app)}", f"[Unit]\nDescription=HomeOS {app['name']}, all of it together\n[Slice]\nMemoryMax={app['memory']}\nMemorySwapMax={SWAP}\n", 0o644)
-    for unit in ("box.service", "backup.service", "backup.timer"):
+    for unit in ("box.service", "backup.service", "backup.timer", "space.service", "space.timer"):
         with open(f"{HERE}/{unit}") as f:
             write(f"{UNITS}/homeos-{unit}", f.read(), 0o644)
     if s["box"]:
@@ -410,6 +411,16 @@ def install(s):
         mounts()
         reattach()
     run("systemctl", "enable" if backup_folder() else "disable", "-q", "--now", "homeos-backup.timer")
+    run("systemctl", "enable" if s["box"] else "disable", "-q", "--now", "homeos-space.timer")
+
+
+def space():
+    """In a process of its own with a time limit, as asking a box that has gone away can wait forever."""
+    if settings()["box"]:
+        found = run("timeout", "20", "sh", "-c", f"mountpoint -q {BOX} && df -B1 --output=used,avail {BOX}", check=False, stdout=subprocess.PIPE, text=True)
+        need(not found.returncode, "The Storage Box can't be measured right now")
+        used, free = map(int, found.stdout.split()[-2:])
+        write(STATE + "/status/box.json", json.dumps({"used": used, "total": used + free}), 0o644)
 
 
 def ask(app, host, path):
@@ -719,7 +730,7 @@ def load_database(sql):
 # --------------------------------------------------------------------------------------------------------------------------
 
 def main(what="", *args):
-    simple = {"check": check, "prepare": prepare, "up": up, "backup": backup, "mounts": mounted, "reattach": reattach}
+    simple = {"check": check, "prepare": prepare, "up": up, "backup": backup, "mounts": mounted, "reattach": reattach, "space": space}
     if what in simple and not args:
         simple[what]()
     elif what == "restore" and len(args) in (1, 2):

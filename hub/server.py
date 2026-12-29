@@ -3,13 +3,14 @@ how full the server is."""
 import json
 import os
 import re
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STATUS, HOST = os.environ.get("STATUS", "/status"), os.environ.get("PUBLIC_HOST", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Each app's tabs: name, and the part of its page. In this order; an app that isn't here still gets one, with its own name.
 TABS = {"photos": [("Photos", "")], "shelf": [("Books", "#books"), ("Podcasts", "#podcasts")], "music": [("Music", "")], "watch": [("Videos", "")], "keep": [("Notes", "#"), ("Files", "#Files/")]}
-RULES = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+RULES = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 
 def memory():
@@ -21,6 +22,15 @@ def memory():
 def disk():
     d = os.statvfs(STATUS)
     return {"used": (d.f_blocks - d.f_bfree) * d.f_frsize, "total": (d.f_blocks - d.f_bfree + d.f_bavail) * d.f_frsize}
+
+
+def box():
+    """How full the Storage Box is, as the server last noted it. Nothing without a box, or when the note is old: then it can't be reached."""
+    try:
+        with open(STATUS + "/box.json") as f:
+            return {**json.load(f), "old": time.time() - os.fstat(f.fileno()).st_mtime > 1800}
+    except (OSError, ValueError):
+        return None
 
 
 def backed_up(name):
@@ -48,7 +58,7 @@ def tabs():
 
 def hub():
     return {"apps": [{"name": n, "at": at, "backup": backed_up(n)} for n, at in apps().items()],
-            "memory": memory(), "disk": disk()}
+            "memory": memory(), "disk": disk(), "box": box()}
 
 
 class Handler(BaseHTTPRequestHandler):

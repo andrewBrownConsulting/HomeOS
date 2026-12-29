@@ -53,11 +53,12 @@ def lie(name, true, said):
         f.write(data.replace(struct.pack("<I", true), struct.pack("<I", said)))
 
 
-def feed(name, title, episodes, when=lambda n: formatdate(1.79e9 + n * 86400), about="", called="Episode {}"):
-    """episodes: (number, address). A higher number is newer."""
-    rows = "".join(f'<item><title>{called.format(n)}</title><guid>{name}-{n}</guid><description>&lt;b&gt;About&lt;/b&gt; number {n} &lt;script&gt;bad()&lt;/script&gt;{about}</description><pubDate>{when(n)}</pubDate><enclosure url="{a}" type="audio/mpeg" length="1000"/></item>' for n, a in episodes)
+def feed(name, title, episodes, when=lambda n: formatdate(1.79e9 + n * 86400), about="", called="Episode {}", more=lambda n: ""):
+    """episodes: (number, address). A higher number is newer. "about" and "more" are extra notes and tags."""
+    about = about if callable(about) else lambda n, same=about: same
+    rows = "".join(f'<item><title>{called.format(n)}</title><guid>{name}-{n}</guid><description>&lt;b&gt;About&lt;/b&gt; number {n} &lt;script&gt;bad()&lt;/script&gt;{about(n)}</description>{more(n)}<pubDate>{when(n)}</pubDate><enclosure url="{a}" type="audio/mpeg" length="1000"/></item>' for n, a in episodes)
     with open(f"{T}/feeds/{name}.part", "w") as f:
-        f.write(f'<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>{title}</title><itunes:author>HomeOS Tests</itunes:author><description>Made for testing</description><itunes:image href="http://feeds:8000/cover.png"/>{rows}</channel></rss>')
+        f.write(f'<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>{title}</title><itunes:author>HomeOS Tests</itunes:author><description>Made for testing</description><itunes:image href="http://feeds:8000/cover.png"/>{rows}</channel></rss>')
     os.replace(f"{T}/feeds/{name}.part", f"{T}/feeds/{name}.xml")
 
 
@@ -107,5 +108,26 @@ else:
     feed("huge", "Huge Show", [here(n) for n in range(1, 1001)], about="Very long notes. " * 700)
     # Episodes that point back inside: our own app, the engine, a home router, a cloud server's private address.
     feed("sneaky", "Sneaky Show", [(1, "http://shelf:3700/"), (2, "http://shelf-engine/healthcheck"), (3, "http://192.168.0.1/a.mp3"), (4, "http://169.254.169.254/a.mp3"), (5, "file:///etc/passwd")])
+    # Chapters: in the file, in the notes, and none. Then notes whose times aren't chapters. Then a file of chapters the feed
+    # points to: a good one, and one at a private address, named outright or reached by a redirect.
+    page = lambda text: "<![CDATA[" + text + "]]>"
+    lists = {2: "<p>Hello</p><p><a href='http://x.example/'>00:00</a> Intro</p><ul><li>(0:20) - <b>Guest</b> &amp; friend, at 10:30</li></ul>[00:00:40] &lt;img src=x onerror=pwned=1&gt; Goodbye<br>",
+             4: "<p>0:05 One</p><p>0:40 Two</p><p>0:20 Three</p>", 5: "<p>0:10 Doors open</p><p>19:30 Music</p>", 6: "<p>Out at 0:10. Back at 0:30.</p><p>0:20 The only one</p><p>0:30 am, somewhere</p>",
+             7: "<h3>Timestamps</h3>00:00 Intro<br>00:20 News<br>00:40 End", 8: "<p><strong>Chapters:</strong> 00:05 Intro<br>00:20-00:40 News</p><p>Tickets: 0:30 Friday</p>", 9: "<p>0:10-0:20 am Keynote</p><p>0:20-0:30 am Panel</p>"}
+    notes = lambda n: "</description><content:encoded xmlns:content='http://purl.org/rss/1.0/modules/content/'>" + page(lists[n]) + "</content:encoded><description>" if n in lists else ""
+    feed("chapters", "Chapter Show", [(3, "http://feeds:8000/marked.mp3"), here(2), here(1)], about=notes)
+    feed("wrong", "Wrong Times", [here(n) for n in (6, 5, 4)], about=notes)
+    feed("headed", "Headed Show", [(n, f"http://feeds:8000/{n - 6}.mp3") for n in (9, 8, 7)], about=notes)
+    points = {3: "http://feeds:8000/list.json", 2: "http://feeds:8000/away", 1: "http://inside:8000/list.json"}
+    feed("points", "Pointing Show", [here(n) for n in (3, 2, 1)], more=lambda n: f'<podcast:chapters url="{points[n]}" type="application/json+chapters"/>')
+    json.dump({"version": "1.2.0", "chapters": [{"startTime": 0, "title": "From the feed"}, {"startTime": 5, "title": "A picture", "toc": False}, {"startTime": 30.5, "title": "Later on"}]}, open(T + "/feeds/list.json", "w"))
+    open(T + "/feeds/serve.py", "w").write('''from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+class Feeds(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/away": return super().do_GET()
+        self.send_response(302); self.send_header("Location", "http://inside:8000/list.json"); self.send_header("Content-Length", "0"); self.end_headers()
+ThreadingHTTPServer(("", 8000), lambda *a: Feeds(*a, directory="/feeds")).serve_forever()
+''')
+    open(T + "/marks.txt", "w").write(";FFMETADATA1\n" + "".join(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={a}\nEND={b}\ntitle={t}\n" for a, b, t in ((2000, 20500, "The start"), (20500, 45000, "<b>The middle</b> of a chapter whose name is far too long to fit on a phone"), (45000, 60000, "The end"))))
     open(T + "/feeds/search", "w").write(json.dumps({"results": [{"collectionName": "The Test Garden", "artistName": "HomeOS Tests", "feedUrl": "http://feeds:8000/garden.xml", "artworkUrl100": "http://evil.example/a.jpg"}, {"collectionName": "No feed"}]}))
     open(T + "/list.opml", "w").write('<?xml version="1.0"?><opml version="1.0"><body><outline text="Folder"><outline type="rss" text="Second" xmlUrl="http://feeds:8000/second.xml"/><outline type="rss" text="Garden again" xmlUrl="http://feeds:8000/garden.xml"/></outline><outline type="rss" text="Inside" xmlUrl="http://192.168.0.1/feed"/></body></opml>')

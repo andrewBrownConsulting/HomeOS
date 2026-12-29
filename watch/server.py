@@ -602,6 +602,24 @@ def state(count):
             "gone": [{"id": m["video"], "title": m["title"], "liked": m["liked"], "watched": m["watched"]} for m in gone], "unmatched": unmatched, "taste": [{**c, "what": what.get(c["id"])} for c in cards], "lesson": lesson(cards, followed), "loading": loading, "claude": claude, "away": {"since": good} if MISSED > 2 else None}
 
 
+def new():
+    """For the front page: the latest from the channels he follows, or else what suits him, without what he has seen or refused."""
+    done = {m["video"] for m in db("SELECT video FROM marks WHERE watched OR liked < 0")}
+    found = db("SELECT v.*, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE c.followed AND NOT v.short ORDER BY v.at DESC LIMIT 200")
+    if not found:
+        found = sorted(rank(candidates(), setting("me", NOBODY), db("SELECT * FROM marks"), set(), time.time(), 20), key=lambda v: -v["at"])
+    return [{"title": v["title"], "from": v["name"], "at": v["at"], "picture": "picture/video/" + v["id"], "open": "#play/" + v["id"]} for v in found if v["id"] not in done][:40]
+
+
+def one(video):
+    found = db("SELECT v.id, v.title, v.channel, v.at, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE v.id = ?", video)
+    if not found:
+        raise Refused(404, "That video isn't here any more")
+    marks = db("SELECT liked, watched FROM marks WHERE video = ?", video) or [{"liked": 0, "watched": 0}]
+    what = db("SELECT what FROM stories WHERE video = ?", video) if CLAUDE else []
+    return {**found[0], **marks[0], "what": what[0]["what"] if what else None}
+
+
 def follow(what):
     known = db("SELECT id FROM channels WHERE id = ? AND good", what)   # a starter, one just removed, or a button on this page
     if not known and db("SELECT count(*) AS n FROM channels WHERE followed")[0]["n"] >= FOLLOWS:
@@ -623,6 +641,7 @@ def mark(video, liked=None, watched=None):
     if liked not in (None, -1, 0, 1) or watched not in (None, 0, 1):
         raise ValueError("bad mark")
     known = db("SELECT channel, title FROM videos WHERE id = ? UNION SELECT channel, title FROM marks WHERE video = ?", video, video)
+    known = known or [FOUND[video]] if video in FOUND else known
     if not known:
         raise Refused(404, "That video isn't here any more")
     with LOCK:
@@ -676,7 +695,7 @@ def picture(kind, id_):
     if kind == "channel":
         addresses = [c["picture"] for c in db("SELECT picture FROM channels WHERE id = ?", id_) if c["picture"]]
     else:
-        known = db("SELECT id FROM videos WHERE id = ?", id_) or any(c["id"] == id_ for c in setting("taste", []))
+        known = db("SELECT id FROM videos WHERE id = ?", id_) or any(c["id"] == id_ for c in setting("taste", [])) or id_ in FOUND
         addresses = [f"https://i.ytimg.com/vi/{id_}/{size}.jpg" for size in ("hq720" if kind == "big" else "sddefault", "hqdefault")] if known else []
     with SEEN_LOCK:
         if (kind, id_) in SEEN:
@@ -763,6 +782,39 @@ def transcript(id_):
     return lines
 
 
+FOUND = {}   # what the last searches found, by ID, so that those can be shown, liked and refused too
+
+
+@lru_cache(50)
+def search(words, hour):
+    """What YouTube itself finds. Only ever when he asks."""
+    try:
+        got = json.loads(fetch("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", PAGES, 2**23, ask={"context": {"client": {"clientName": "WEB", "clientVersion": version(time.time() // DAY), "hl": "en"}}, "query": words})[0])
+    except (Away, ValueError):
+        raise Refused(503, "YouTube's search can't be reached right now") from None
+    text, found = lambda x: " ".join(((x or {}).get("simpleText") or "".join(r.get("text", "") for r in (x or {}).get("runs", []))).split())[:200], {}
+    for v in inside(got, "videoRenderer"):
+        id_, by = str(v.get("videoId")), (v.get("ownerText") or {}).get("runs") or [{}]
+        channel = str(next(inside(by, "browseId"), ""))
+        if re.fullmatch(r"[A-Za-z0-9_-]{11}", id_) and re.fullmatch(r"UC[A-Za-z0-9_-]{22}", channel) and text(v.get("title")):
+            age = re.search(r"(\d+) (minute|hour|day|week|month|year)s? ago", text(v.get("publishedTimeText")))
+            found[id_] = {"id": id_, "title": text(v["title"]), "channel": channel, "name": text(v["ownerText"]), "long": text(v.get("lengthText")),
+                          "at": time.time() - int(age[1]) * {"minute": 60, "hour": HOUR, "day": DAY, "week": 7 * DAY, "month": 30.5 * DAY, "year": 365.25 * DAY}[age[2]] - 60 if age else None}
+    for id_, v in found.items():
+        FOUND.pop(id_, None)
+        FOUND[id_] = v
+    for id_ in list(FOUND)[:-500]:
+        FOUND.pop(id_, None)
+    return list(found.values())
+
+
+def look_for(words):
+    if not (words := " ".join(words.split())[:200]):
+        return []
+    marks = {m["video"]: m for m in db("SELECT video, liked, watched FROM marks")}
+    return [{**v, "liked": marks.get(v["id"], {}).get("liked", 0), "watched": marks.get(v["id"], {}).get("watched", 0)} for v in search(words.lower(), time.time() // HOUR)]
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 120
@@ -826,6 +878,10 @@ class Handler(BaseHTTPRequestHandler):
             global OPENED
             OPENED = time.time()
             return self.reply(200, state(max(1, min(int(parse_qs(url.query).get("count", ["48"])[0]), 500))))
+        if url.path == "/api/new":
+            return self.reply(200, new())
+        if m := re.fullmatch(r"/api/video/([A-Za-z0-9_-]{11})", url.path):
+            return self.reply(200, one(m[1]))
         if m := re.fullmatch(r"/api/sponsored/([A-Za-z0-9_-]{11})", url.path):
             return self.reply(200, sponsored(m[1], time.time() // HOUR))
         if m := re.fullmatch(r"/api/transcript/([A-Za-z0-9_-]{11})", url.path):
@@ -843,6 +899,8 @@ class Handler(BaseHTTPRequestHandler):
         path, q = urlsplit(self.path).path, json.loads(self.rfile.read(size) or b"{}")
         if path == "/api/follow":
             return self.reply(200, follow(str(q["what"])[:500]))
+        if path == "/api/search":   # not in the address, so that it stays out of any log
+            return self.reply(200, look_for(str(q["words"])))
         if path == "/api/unfollow":
             db("UPDATE channels SET followed = 0, since = ? WHERE id = ?", time.time(), str(q["id"]))
         elif path == "/api/me":

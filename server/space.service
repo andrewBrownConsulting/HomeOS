@@ -1,0 +1,7 @@
+[Unit]
+Description=HomeOS notes how full the Storage Box is
+After=homeos-box.service
+
+[Service]
+Type=oneshot
+ExecStart=/root/homeos/server/homeos space

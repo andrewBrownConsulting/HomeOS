@@ -8,7 +8,7 @@
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; background: #0f0f14; color: #fff; font: 16px/1.4 system-ui, -apple-system, Roboto, sans-serif; }
-  header { max-width: 1132px; margin: 0 auto; padding: 12px 16px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 22px; max-width: 1132px; margin: 0 auto; padding: 12px 16px; }
   header nav { display: flex; flex-wrap: wrap; gap: 0 22px; }
   header a { display: flex; align-items: center; min-height: 44px; font-size: 20px; font-weight: 600; color: #b4b4c0; text-decoration: none; }
   header a[aria-current] { color: #fff; }
@@ -62,16 +62,19 @@
   dialog.fill { width: 100vw; height: 100dvh; max-height: none; min-width: 0; margin: 0; padding: 0; border-radius: 0; background: #000; overflow: hidden; }
   dialog.fill iframe { height: 100dvh; aspect-ratio: auto; border-radius: 0; } dialog.fill > :not(#screen, .line), dialog.fill .line > :not(#full) { display: none; }
   dialog.fill .line { position: absolute; top: env(safe-area-inset-top); left: env(safe-area-inset-left); margin: 8px; }
+  #seek { display: flex; gap: 8px; flex: 1 1 260px; max-width: 460px; margin: 0 0 0 auto; } #sought { flex: 1; min-width: 0; width: auto; margin: 0; }
+  @media (max-width: 700px) { #seek { flex-basis: 100%; max-width: none; } }
   @media (max-width: 420px) { header nav { gap: 0 16px; } header a { font-size: 18px; } }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <!-- tabs -->
-<header><h1>Videos</h1><nav aria-label="Videos"><a href="#">For you</a><a href="#newest">Newest</a><a href="#channels">Channels</a><a href="#me">About me</a></nav></header>
+<header><h1>Videos</h1><nav aria-label="Videos"><a href="#">For you</a><a href="#newest">Newest</a><a href="#channels">Channels</a><a href="#me">About me</a></nav><form id="seek" role="search"><input type="search" id="sought" maxlength="200" placeholder="Search YouTube" aria-label="Search YouTube" autocomplete="off" enterkeyhint="search"><button>Search</button></form></header>
 <main>
   <p class="warn" id="away" role="status" hidden></p>
   <section id="foryou" hidden aria-label="For you"></section>
+  <section id="search" hidden aria-label="Search"></section>
   <section id="newest" hidden aria-label="Newest"></section>
   <section id="channels" class="narrow" hidden aria-label="Channels">
     <form id="add"><label for="which">Add channels</label><p class="soft" id="whichhelp">A channel's address, its @handle, or the address of one of its videos. One on each line.</p>
@@ -96,7 +99,7 @@
   <div class="line" id="pace"><button id="paceon">Set the pace</button><input type="range" id="words" min="120" max="400" step="10" aria-label="Words a minute"><output id="wordsnow" for="words"></output></div><p class="soft" id="pacenow"></p>
   <details id="said"><summary>Transcript</summary><div id="lines"></div></details></dialog>
 <script>
-const $ = id => document.getElementById(id), PARTS = ["foryou", "newest", "channels", "me", "taste"], STEP = 48
+const $ = id => document.getElementById(id), PARTS = ["foryou", "search", "newest", "channels", "me", "taste"], STEP = 48
 const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
 let now = null, part = "foryou", count = STEP, noteTimer = 0, card = null, changes = 0   // now: the server's last answer. card: which one of the taste test is shown. changes: how many were sent
 
@@ -128,7 +131,7 @@ function face(c) {   // the first letter, until or instead of the picture
 const pressed = (b, on) => b.setAttribute("aria-pressed", String(!!on))
 async function set(v, change) { await api("mark", {video: v.id, ...change}); Object.assign(v, change); for (const list of [now.best, now.newest]) for (const o of list) if (o.id === v.id) Object.assign(o, change) }
 function videoCard(v, leaves) {   // leaves: in "For you", what is watched or refused goes away
-  const about = `${v.name} · ${ago(v.at)}`, art = el("span", {className: "art"}, pic("video", v.id))
+  const about = [v.name, v.at && ago(v.at), v.long].filter(Boolean).join(" · "), art = el("span", {className: "art"}, pic("video", v.id))
   if (v.new || v.short) art.append(el("i", {className: v.new ? "new" : "", textContent: [v.new && "New to you", v.short && "Short"].filter(Boolean).join(" · ")}))
   const like = el("button", {textContent: "Like"}), no = el("button", {textContent: "Not for me"}), seen = el("button", {textContent: "Watched"})
   const c = el("article", {className: "card"}, el("button", {className: "play", onclick: () => play(v)}, art, el("b", {textContent: v.title}), el("small", {textContent: about})),
@@ -174,6 +177,22 @@ function drawNewest() {
   if (now.newest.length) grid(at, now.newest, false, now.more.newest)
   else at.append(el("div", {className: "hello"}, el("h2", {textContent: now.channels.length ? "No videos yet" : "You don't follow any channels yet"}), el("p", {className: "soft", textContent: "Everything new from the channels you follow is listed here."}), el("div", {className: "line"}, link("Add channels", "#channels", true))))
 }
+
+// ---- Search
+let hits = {words: "", list: null}   // the last search and what it found
+function drawSearch() {
+  const words = decodeURIComponent(location.hash.slice(8)), at = $("search"), hello = text => at.replaceChildren(el("p", {className: "soft", role: "status", textContent: text}))
+  if (document.activeElement !== $("sought")) $("sought").value = words
+  if (!words.trim()) return hello("What are you looking for?")
+  if (hits.words !== words) {
+    const mine = hits = {words, list: null}
+    api("search", {words}).then(list => { mine.list = list }, e => { mine.words = ""; mine.trouble = e.message }).then(() => { if (hits === mine && part === "search") mine.trouble ? hello(mine.trouble) : drawSearch() })
+  }
+  if (!hits.list) return hello("Searching…")
+  if (!hits.list.length) return hello(`YouTube found nothing for “${words}”.`)
+  at.replaceChildren(); grid(at, hits.list, false, false)
+}
+$("seek").onsubmit = e => { e.preventDefault(); const words = $("sought").value.trim(); if (!words) return $("sought").focus(); $("sought").blur(); const to = "#search/" + encodeURIComponent(words); if (location.hash === to) turn(); else location.hash = to }
 
 // ---- Channels
 const follow = async c => { await api("follow", {what: c.id}); await load(part === "channels") }
@@ -353,7 +372,7 @@ function play(v) {
   const known = now.channels.some(c => c.id === v.channel), marks = () => { pressed($("boxlike"), v.liked > 0); pressed($("boxno"), v.liked < 0) }
   const change = change => attempt(async () => { await shift(v, change); marks() })
   $("screen").replaceChildren(el("iframe", {title: v.title, allowFullscreen: true, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`}))
-  $("boxname").textContent = v.title; $("boxwhat").textContent = v.what || ""; $("boxwhat").hidden = !v.what; $("boxabout").textContent = `${v.name} · ${ago(v.at)}`; $("there").href = "https://www.youtube.com/watch?v=" + v.id
+  $("boxname").textContent = v.title; $("boxwhat").textContent = v.what || ""; $("boxwhat").hidden = !v.what; $("boxabout").textContent = [v.name, v.at && ago(v.at)].filter(Boolean).join(" · "); $("there").href = "https://www.youtube.com/watch?v=" + v.id
   $("boxlike").hidden = $("boxno").hidden = part === "taste"; $("boxlike").onclick = () => change({liked: v.liked > 0 ? 0 : 1}); $("boxno").onclick = () => change({liked: v.liked < 0 ? 0 : -1}); marks()
   $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { await follow({id: v.channel}); $("boxfollow").hidden = true; $("shut").focus(); say(`You follow ${v.name} now.`) })
   opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []
@@ -375,7 +394,7 @@ $("shut").onclick = () => $("box").close()
 $("box").onclick = e => { if (e.target === $("box")) $("box").close() }
 
 // ---- The page
-function draw() { ({foryou: drawForYou, newest: drawNewest, channels: drawChannels, me: drawMe, taste: drawTaste})[part]() }
+function draw() { ({foryou: drawForYou, search: drawSearch, newest: drawNewest, channels: drawChannels, me: drawMe, taste: drawTaste})[part]() }
 async function load(show = true) {   // without show, the page stays as it is, so nothing moves under his hand
   let at, got
   do { at = changes; got = await api("state?count=" + count) } while (at !== changes)   // something was sent meanwhile, so this may be from before it
@@ -385,7 +404,8 @@ async function load(show = true) {   // without show, the page stays as it is, s
   if (show) draw()
 }
 async function turn() {   // which part to show is in the address, so the back button works
-  const at = location.hash.slice(1)
+  const at = location.hash.slice(1).split("/")[0]
+  if (at !== "search") $("sought").value = ""
   part = PARTS.includes(at) ? at : "foryou"; count = STEP; card = null
   for (const p of PARTS) $(p).hidden = p !== part
   document.querySelectorAll("header a").forEach(a => a.hash.slice(1) === (part === "foryou" ? "" : part) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"))
@@ -394,11 +414,18 @@ async function turn() {   // which part to show is in the address, so the back b
   await load().catch(e => { if (now) return say(e.message); $("away").textContent = e.message; $("away").hidden = false })
 }
 addEventListener("hashchange", turn)
+async function arrive() {   // from the front page, straight to one video. The address is changed back, so a reload doesn't open it again
+  const id = location.hash.match(/^#play\/([\w-]{11})$/)?.[1]
+  if (!id) return turn()
+  history.replaceState(null, "", location.pathname)
+  await turn()
+  if (now) attempt(async () => play(await api("video/" + id)))
+}
 document.querySelector("header a").onclick = e => { e.preventDefault(); if (location.hash.length > 1) location.hash = ""; else turn() }
 setInterval(() => { if (!document.hidden && !$("box").open && (!now || part === "foryou" && !now.best.length)) load(!now).then(() => part === "foryou" && now.best.length && draw()).catch(() => {}) }, 5000)
 const renew = () => { if (!document.hidden && !$("box").open) load(false).then(() => part === "me" && !$("gone").contains(document.activeElement) && drawMe()).catch(() => {}) }
 setInterval(renew, 300000); addEventListener("visibilitychange", renew)   // also on coming back to it, as another device may have changed something
-turn()
+arrive()
 </script>
 </body>
 </html>
