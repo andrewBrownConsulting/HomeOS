@@ -10,6 +10,7 @@ STATUS, HOST = os.environ.get("STATUS", "/status"), os.environ.get("PUBLIC_HOST"
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Each app's tabs: name, and the part of its page. In this order; an app that isn't here still gets one, with its own name.
 TABS = {"photos": [("Photos", "")], "shelf": [("Books", "#books"), ("Podcasts", "#podcasts")], "music": [("Music", "")], "watch": [("Videos", "")], "keep": [("Notes", "#"), ("Files", "#Files/")]}
+FEEDS = {"paper", "watch", "shelf"}   # the apps with new things to show, as in index.html
 RULES = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 
@@ -51,7 +52,8 @@ def apps():
 
 def tabs():
     """The tabs, written into the script, so they are there from the first moment."""
-    found = [["Home", "/"]] + [[name, at + part] for n, at in apps().items() if at[0] == "/" for name, part in TABS.get(n, [(n.capitalize(), "")])]
+    here = {n: at for n, at in apps().items() if at[0] == "/"}
+    found = [["Home", "/"]] + ([["What's new", "/#whats-new"]] if FEEDS & {*here} else []) + [[name, at + part] for n, at in here.items() for name, part in TABS.get(n, [(n.capitalize(), "")])]
     with open(HERE + "/tabs.js") as f:
         return f.read().replace("/* tabs */ []", json.dumps(found)).encode()
 
