@@ -41,6 +41,7 @@
   .episode p { margin: 4px 0 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .episode button { flex: none; }
   .carry .episode { border: 0; border-radius: 14px; background: #1c1c26; margin-bottom: 10px; }
+  .views { display: flex; gap: 8px; margin: 8px 0 14px; } .views button { min-height: 40px; border-radius: 20px; } .views [aria-current] { background: #fff; color: #0b0b10; }
   .foot { padding: 10px 14px; border-top: 1px solid #2a2a36; text-align: right; }
   .empty { display: grid; place-items: center; min-height: 55vh; text-align: center; color: #b4b4c0; } .empty b { font-size: 22px; color: #fff; }
   #keepline { margin: 28px 0; }
@@ -88,7 +89,8 @@
   <section id="podcasts" hidden>
     <p class="soft" id="waiting" role="status" hidden></p>
     <p class="warn" id="failed" hidden><span></span><button id="seen">OK</button></p>
-    <div class="carry" id="carry"></div>
+    <nav class="views" id="views" aria-label="Podcasts"><button id="viewlatest">Latest</button><button id="viewshows">Your shows</button></nav>
+    <div id="latest"><div class="carry" id="carry"></div><div class="carry" id="fresh"></div></div>
     <div id="shows"></div>
     <p class="soft" id="keepline">Keep the newest <select id="keep" aria-label="Episodes to keep of each show"></select> episodes of each show. One you're part-way through is always kept.</p>
     <div class="carry" id="showsgone"></div>
@@ -120,7 +122,10 @@
 <script>
 const $ = id => document.getElementById(id), audio = $("audio");
 const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e; };
-let shelf = null, tab = location.hash === "#podcasts" ? "podcasts" : "books", noteTimer, loadTimer, shown = new Set();
+let shelf = null, tab, view, many = 15, noteTimer, loadTimer, shown = new Set();
+
+const where = () => { tab = location.hash.startsWith("#podcasts") ? "podcasts" : "books"; view = location.hash === "#podcasts/shows" ? "shows" : "latest"; };
+where();
 
 async function api(path, body, options = {}) {
   const r = await fetch(path, { ...(body === undefined ? {} : { method: "POST", body: typeof body === "object" && !(body instanceof Blob) ? JSON.stringify(body) : body }), ...options, headers: { "X-HomeOS": "1" } });
@@ -165,13 +170,14 @@ const empty = (title, text, action, run) => el("div", { className: "empty" }, el
 
 function episodeRow(show, e, full) {
   const minutes = Math.max(1, Math.round((e.long - (e.done ? 0 : e.at)) / 60)), length = e.done ? "Played" : e.at ? `${minutes} min left` : `${minutes} min`;
-  const words = el("div", { className: "two" }, el("b", { textContent: e.title }), el("small", { textContent: [full ? show.title : day(e.when), length].filter(Boolean).join(" · ") }));
+  const words = el("div", { className: "two" }, el("b", { textContent: e.title }), el("small", { textContent: [full && show.title, (!full || !e.at) && day(e.when), length].filter(Boolean).join(" · ") }));
   if (!full && e.about) words.append(el("p", { className: "soft", textContent: e.about }));
-  return el("div", { className: "episode" }, words, el("button", { textContent: e.at && !e.done ? "Carry on" : "Play", onclick: () => listen(show, e.id), ariaLabel: `Play ${e.title}` }));
+  return el("div", { className: "episode" }, ...(full ? [art(show, true)] : []), words, el("button", { textContent: e.at && !e.done ? "Carry on" : "Play", onclick: () => listen(show, e.id), ariaLabel: `Play ${e.title}` }));
 }
 function draw() {
   for (const t of ["books", "podcasts"]) tab === t ? $("tab" + t).setAttribute("aria-current", "page") : $("tab" + t).removeAttribute("aria-current");
-  $("books").hidden = tab !== "books"; $("podcasts").hidden = tab !== "podcasts"; $("add").textContent = tab === "books" ? "Add books" : "Add podcast";
+  $("books").hidden = tab !== "books"; $("podcasts").hidden = tab !== "podcasts"; for (const v of ["latest", "shows"]) view === v ? $("view" + v).setAttribute("aria-current", "page") : $("view" + v).removeAttribute("aria-current");
+  $("add").textContent = tab === "books" ? "Add books" : "Add podcast";
   if (!shelf) return;
   $("lost").hidden = shelf.drive;
   const grid = el("div", { className: "grid" }, ...shelf.books.map(b => {
@@ -187,8 +193,13 @@ function draw() {
   $("waiting").hidden = !shelf.waiting; $("waiting").textContent = `Adding your podcasts: ${shelf.waiting} to go…`;
   $("failed").hidden = !shelf.failed.length; $("failed").firstChild.textContent = "Couldn't add " + shelf.failed.join("; ") + " ";
   const part = shelf.shows.flatMap(s => s.episodes.filter(e => e.at && !e.done).map(e => [s, e])).sort((a, b) => b[1].used - a[1].used);
-  $("carry").replaceChildren(...(part.length ? [el("h3", { textContent: "Carry on" }), ...part.map(([s, e]) => episodeRow(s, e, true)), el("h3", { textContent: "Your shows" })] : []));
-  $("keepline").hidden = !shelf.shows.length; $("keep").value = shelf.keep;
+  const fresh = shelf.shows.flatMap(s => s.episodes.filter(e => !e.at && !e.done).map(e => [s, e])).sort((a, b) => (b[1].when || 0) - (a[1].when || 0));
+  $("carry").replaceChildren(...(part.length ? [el("h3", { textContent: "Listening now" }), ...part.map(([s, e]) => episodeRow(s, e, true))] : []));
+  $("fresh").replaceChildren(el("h3", { textContent: "New episodes" }), ...(fresh.length ? fresh.slice(0, many).map(([s, e]) => episodeRow(s, e, true)) : [el("p", { className: "soft", textContent: shelf.waiting || shelf.shows.some(s => s.coming) ? "Getting the latest episodes…" : "You've heard everything. New ones show up here by themselves." })]),
+    ...(fresh.length > many ? [el("button", { textContent: "Show more", onclick: () => { const at = many; many += 15; draw(); $("fresh").querySelectorAll(".episode button")[at].focus(); } })] : []));
+  const none = !shelf.shows.length;   // then there is nothing to choose between
+  $("views").hidden = none; $("latest").hidden = none || view !== "latest"; $("shows").hidden = $("showsgone").hidden = !none && view !== "shows";
+  $("keepline").hidden = none || view !== "shows"; $("keep").value = shelf.keep;
   $("shows").replaceChildren(...(shelf.shows.length || shelf.waiting ? shelf.shows.map(s => {
     const latest = s.episodes[0], state = s.coming ? "Getting the latest episodes…" : latest ? "Latest " + day(latest.when) : "No episodes yet";
     const box = el("details", { open: shown.has(s.id) }, el("summary", {}, art(s, true), el("div", { className: "two" }, el("b", { textContent: s.title }), el("small", { textContent: state }))),
@@ -430,7 +441,8 @@ $("keep").onchange = async () => { try { await api("api/keep", { keep: +$("keep"
 $("seen").onclick = async () => { try { await api("api/seen", {}); } catch (e) { note(e.message); } load(); };
 
 function go(where) { history.replaceState(null, "", "#" + where); dispatchEvent(new Event("hashchange")); }
-addEventListener("hashchange", () => { tab = location.hash === "#podcasts" ? "podcasts" : "books"; draw(); });
+addEventListener("hashchange", () => { where(); draw(); });
+$("viewlatest").onclick = () => go("podcasts"); $("viewshows").onclick = () => go("podcasts/shows");
 $("tabbooks").onclick = () => go("books"); $("tabpodcasts").onclick = () => go("podcasts");
 $("add").onclick = () => tab === "books" ? $("pick").click() : $("find").showModal();
 $("pick").onchange = e => { const files = [...e.target.files]; e.target.value = ""; upload(files); };

@@ -97,8 +97,15 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
 
   // Playing
   await small.click("#tabpodcasts"); await wide.click("#tabpodcasts");
+  const lists = page => page.evaluate(() => { const part = shelf.shows.flatMap(s => s.episodes.filter(e => e.at && !e.done)), fresh = shelf.shows.flatMap(s => s.episodes.filter(e => !e.at && !e.done)), when = [...fresh].map(e => e.when || 0).sort((a, b) => b - a).slice(0, 15);
+    const rows = id => [...document.querySelectorAll(`#${id} .episode b`)].map(b => b.textContent), times = rows("fresh").map(t => Math.max(...fresh.filter(e => e.title === t).map(e => e.when || 0)));
+    return [document.querySelector("#carry h3").textContent, rows("carry").length === part.length && part.length > 0, document.querySelector("#fresh h3").textContent, rows("fresh").length === Math.min(15, fresh.length) && fresh.length > 0, !rows("fresh").some(t => !fresh.some(e => e.title === t)), times[0] === when[0], $("shows").checkVisibility(), $("latest").scrollWidth <= innerWidth]; });
+  ok("podcasts open on what is being listened to, then new episodes, newest first", await lists(small), ["Listening now", true, "New episodes", true, true, true, false, true]);
+  await shot(small, "phone-podcasts"); await shot(wide, "desktop-podcasts");
+  await small.click("#viewshows"); await wide.click("#viewshows");
+  ok("the shows have their own page, with its own address", [await small.evaluate(() => [location.hash, $("latest").checkVisibility(), $("viewshows").getAttribute("aria-current")])], [["#podcasts/shows", false, "page"]]);
   await small.click("summary:has-text('The Test Garden')"); await wide.click("summary:has-text('The Test Garden')");
-  await shot(small, "phone-podcasts");
+  await shot(small, "phone-shows"); await small.click("#viewlatest");
   await small.click("#carry button:has-text('Carry on')");
   await small.waitForFunction(() => document.getElementById("audio").currentTime > 30.6);
   ok("an episode carries on where it was left", await small.evaluate(() => { const a = document.getElementById("audio"); return a.currentTime < 40 && !a.paused; }), true);
@@ -108,11 +115,11 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   await small.click("#on"); await small.waitForTimeout(300); await small.click("#play"); await small.waitForTimeout(800);
   await shot(small, "phone-playing");
   const at = await small.evaluate(() => document.getElementById("audio").currentTime);
-  await wide.reload(); await wide.waitForSelector("#carry button:has-text('Carry on')"); await wide.click("#carry button:has-text('Carry on')");
+  await wide.click("#viewlatest"); await wide.reload(); await wide.waitForSelector("#carry button:has-text('Carry on')"); await wide.click("#carry button:has-text('Carry on')");
   await wide.waitForFunction(() => playing.ready && playing.checked && audio.currentTime > 1);
   ok("another device carries on from there", Math.abs(await wide.evaluate(() => document.getElementById("audio").currentTime) - at) < 2, true);
-  await wide.click("summary:has-text('The Test Garden')");
-  await shot(wide, "desktop-podcasts");
+  await wide.click("#viewshows"); await wide.click("summary:has-text('The Test Garden')");
+  await shot(wide, "desktop-shows");
   // Both pages stay open and in view from here, so neither is told what the other does.
   await wide.evaluate(() => { document.getElementById("audio").currentTime = 20; }); await wide.waitForTimeout(500); await wide.click("#play"); await wide.waitForTimeout(500);
   await small.click("#play"); await small.waitForFunction(() => playing.checked); await small.waitForTimeout(300);
@@ -129,7 +136,7 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   // Chapters. Each episode is played by the button beside its title.
   const pick = async (page, n) => { await page.click(`.episode:has(b:text-is("Episode ${n}")) button[aria-label="Play Episode ${n}"]:visible`); await page.waitForFunction(() => playing.ready && playing.chapters && playing.checked); };
   const now = page => page.evaluate(() => [Math.round(audio.currentTime), document.getElementById("chapter").textContent.slice(0, 18), chapter]);
-  for (const page of [small, wide]) { await page.reload(); await page.waitForSelector("#shows summary"); await page.click("summary:has-text('Chapter Show')"); }
+  for (const page of [small, wide]) { await page.click("#viewshows"); await page.reload(); await page.waitForSelector("#shows summary"); await page.click("summary:has-text('Chapter Show')"); }
   await pick(small, 3); await small.click("#play");
   ok("before the first chapter it only says there are some", await small.evaluate(() => { audio.currentTime = 0; return new Promise(r => setTimeout(() => r([document.getElementById("chapter").textContent, chapter]), 500)); }), ["Chapters", -1]);
   await small.click("#later"); await small.waitForTimeout(300); await small.click("#later"); await small.waitForTimeout(300);
