@@ -40,6 +40,10 @@ def channel_page(id_):
 
 
 class YouTube(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.do_GET()
+
     def do_GET(self):
         ASKED.append(self.path)
         said = next((SAY[k] for k in sorted(SAY, key=len, reverse=True) if self.path.startswith(k)), None)
@@ -193,6 +197,29 @@ class Running(unittest.TestCase):
         for v, said in zip(others, ((200, "text/html", b"<script>"), (200, "image/jpeg", b"<svg onload=alert(1)>"), (200, "image/jpeg", JPEG * 2000), (302, "https://evil.example/x.jpg", b""))):
             SAY[f"/i.ytimg.com/vi/{v}/"] = said
             self.assertEqual(call("GET", f"/picture/video/{v}")[0], 404)
+
+    def test_transcripts_and_pace(self):
+        at, id_ = "/www.youtube.com/youtubei/v1/get_panel", "abcdefghij1"
+        item = lambda text, stamp: {"macroMarkersPanelItemViewModel": {"item": {"x": [{"transcriptSegmentViewModel": {"simpleText": text, "timestamp": stamp}}]}}}
+        head = {"macroMarkersPanelItemViewModel": {"item": {"header": "Chapter 1"}}}
+        page = lambda items, times: (200, "application/json", json.dumps({"content": {"contents": items}, "updates": [{"timedSyncDataList": times}]}).encode())
+        SAY["/www.youtube.com/"] = 200, "text/html", b'x "INNERTUBE_CLIENT_VERSION":"2.2026.1" x'
+        SAY[at] = page([head, item("Hello  there", "0:00"), item("<b>you</b>", "0:06"), item("", "0:09")], [{"videoTimeMs": "0"}, {"videoTimeMs": "80", "endTimeMs": "5920"}, {"videoTimeMs": "6100", "endTimeMs": "6100"}, {"videoTimeMs": "9000", "endTimeMs": "9100"}])
+        self.assertEqual(call("GET", "/api/transcript/" + id_)[:2], (200, [[.08, 5.92, "Hello there"], [6.1, 11.1, "<b>you</b>"]]))
+        SAY[at] = page([item("One", "0:05"), item("Two", "1:02:03")], [])   # without exact times, the ones that are shown
+        self.assertEqual(call("GET", "/api/transcript/abcdefghij2")[1], [[5, 3723, "One"], [3723, 3728, "Two"]])
+        SAY[at] = page([item("One", "0:05"), item("Two", "0:20")], [{"videoTimeMs": "5100", "endTimeMs": "9000"}, {"videoTimeMs": "9000", "endTimeMs": "12000"}])
+        self.assertEqual(call("GET", "/api/transcript/abcdefghij5")[1], [[5.1, 9, "One"], [20, 25, "Two"]])   # and where they disagree
+        self.assertEqual(len(call("GET", "/api/transcript/" + id_)[1]), 2)   # kept
+        SAY[at] = page([], [])
+        self.assertEqual(call("GET", "/api/transcript/abcdefghij3")[:2], (200, []))
+        for bad in ((429, "text/html", b""), (200, "text/html", b"Sign in")):
+            SAY[at] = bad
+            self.assertEqual(call("GET", "/api/transcript/abcdefghij4")[0], 503)
+        self.assertEqual(sum("get_panel" in a for a in ASKED), 6)
+        self.assertEqual(state()["pace"], {"on": False, "words": 180})
+        post("/api/pace", on=True, words=9999)
+        self.assertEqual(state()["pace"], {"on": True, "words": 500})
 
     def test_sponsored_parts(self):
         id_ = "abcdefghij1"

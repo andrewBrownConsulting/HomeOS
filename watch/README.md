@@ -20,6 +20,8 @@ YouTube videos picked for you: from the channels you follow, what you write abou
   asks, so that one frame sends the site's address, without the page. A minute of real playing, or reaching the end, counts as watched.
 - **Sponsored parts are skipped**, with a way back, where viewers have marked them. Uses SponsorBlock data from https://sponsor.ajay.app/
   (CC BY-NC-SA 4.0). It is sent 4 letters of a scrambled video ID, which many videos share. Only `sponsor` parts, not a channel's own adverts.
+- **Your pace**: videos speed up and slow down so that you hear a set number of words a minute, up to YouTube's limit of 2×. It counts syllables in
+  the transcript, which the server asks YouTube for as its "Show transcript" button does, and which can also be read and clicked under the video.
 - **Everything kept** is in one SQLite file in the volume.
 
 ## When YouTube says no

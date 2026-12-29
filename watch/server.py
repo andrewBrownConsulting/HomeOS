@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
+from base64 import b64encode
 from hashlib import sha256
 from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime
@@ -48,9 +49,9 @@ class Away(Exception):
 
 # ---- YouTube
 
-def fetch(url, hosts, limit, until=None):
+def fetch(url, hosts, limit, until=None, ask=None):
     """The only way out to the internet: only over https, only to these hosts, also after a redirect, with a limit on size and time.
-    Stops reading once `until` is found, as YouTube's pages are 3 MB."""
+    Stops reading once `until` is found, as YouTube's pages are 3 MB. Sends `ask` as JSON, where there is one."""
     end = time.monotonic() + 25
     for _ in range(5):
         u = urlsplit(url)
@@ -59,7 +60,7 @@ def fetch(url, hosts, limit, until=None):
         path = u.path + ("?" + u.query if u.query else "")
         web = http.client.HTTPConnection(STAND_IN, timeout=5) if STAND_IN else http.client.HTTPSConnection(u.netloc, timeout=10)
         try:
-            web.request("GET", f"/{u.netloc}{path}" if STAND_IN else path, headers={"User-Agent": "HomeOS", "Accept-Language": "en"})
+            web.request("POST" if ask else "GET", f"/{u.netloc}{path}" if STAND_IN else path, json.dumps(ask) if ask else None, {"User-Agent": "HomeOS", "Accept-Language": "en", **({"Content-Type": "application/json"} if ask else {})})
             r = web.getresponse()
             if r.status in (301, 302, 303, 307, 308):
                 url = urljoin(url, r.headers.get("Location", ""))
@@ -161,6 +162,7 @@ CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT, picture TEX
 CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, channel TEXT, title TEXT, about TEXT, at REAL, short INT);
 CREATE INDEX IF NOT EXISTS by_channel ON videos (channel, at);
 CREATE TABLE IF NOT EXISTS marks (video TEXT PRIMARY KEY, channel TEXT, title TEXT, liked INT DEFAULT 0, watched INT DEFAULT 0, at REAL);
+CREATE TABLE IF NOT EXISTS transcripts (video TEXT PRIMARY KEY, lines TEXT, at REAL);
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT);""")   # a mark keeps the title, so it still teaches when the video is gone
 
 
@@ -211,6 +213,7 @@ def update(id_):
 def tidy():
     db("DELETE FROM channels WHERE NOT followed AND NOT starter AND since < ?", time.time() - DAY)
     db("DELETE FROM videos WHERE channel NOT IN (SELECT id FROM channels)")
+    db("DELETE FROM transcripts WHERE at < ? AND (lines = '[]' OR video NOT IN (SELECT id FROM videos))", time.time() - DAY)
     db("DELETE FROM marks WHERE video NOT IN (SELECT video FROM marks ORDER BY at DESC LIMIT ?)", MARKS)
 
 
@@ -440,7 +443,7 @@ def state(count):
     loading = db("SELECT count(*) AS n FROM channels WHERE starter AND NOT good AND NOT fails")[0]["n"]
     unmatched = [] if loading else [i for i, roots in wishes(me)[0] if not any(suits(i, roots, tells(v), v["channel"])[2] for v in videos)]
     good = db("SELECT max(good) AS at FROM channels")[0]["at"]
-    return {"me": me, "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
+    return {"me": me, "pace": setting("pace", {"on": False, "words": 180}), "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
             "gone": [{"id": m["video"], "title": m["title"], "liked": m["liked"], "watched": m["watched"]} for m in gone], "unmatched": unmatched, "taste": cards, "lesson": lesson(cards, followed), "loading": loading, "away": {"since": good} if MISSED > 2 else None}
 
 
@@ -560,6 +563,51 @@ def sponsored(id_, hour):
     return parts
 
 
+def inside(o, key):
+    """Everything under this name, however deep, in order."""
+    for k, v in o.items() if isinstance(o, dict) else enumerate(o) if isinstance(o, list) else ():
+        if k == key:
+            yield v
+        else:
+            yield from inside(v, key)
+
+
+@lru_cache(1)
+def version(day):
+    """What YouTube's own page calls itself today. Its transcripts are asked for in that name."""
+    found = re.search(rb'"INNERTUBE_CLIENT_VERSION":"([\d.]+)"', fetch("https://www.youtube.com/", PAGES, 2**22, rb'"INNERTUBE_CLIENT_VERSION":"[\d.]+"')[0])
+    if not found:
+        raise Away(None)
+    return found[1].decode()
+
+
+def transcript(id_):
+    """What is said in a video, as [from, to, text] in seconds, as YouTube's own "Show transcript" gives it. Empty when it has none."""
+    if had := db("SELECT lines FROM transcripts WHERE video = ?", id_):
+        return json.loads(had[0]["lines"])
+    try:
+        ask = b"\x0a\x0b" + id_.encode() + b"\x18\x01"
+        got = json.loads(fetch("https://www.youtube.com/youtubei/v1/get_panel?prettyPrint=false", PAGES, 2**24, ask={"context": {"client": {"clientName": "WEB", "clientVersion": version(time.time() // DAY), "hl": "en"}},
+            "panelId": "PAmodern_transcript_view", "params": b64encode(b"\xaa\x09" + bytes([len(ask)]) + ask).decode()})[0])
+    except (Away, ValueError):
+        raise Refused(503, "The transcript can't be reached right now") from None
+    items, lines = list(inside(got, "transcriptSegmentViewModel")), []
+    times = [t for part in inside(got, "timedSyncDataList") for t in part if "endTimeMs" in t]   # the others are chapter headings
+    for n, said in enumerate(items):
+        text = " ".join((said.get("simpleText") or (said.get("text") or {}).get("content") or "").split())[:1000]
+        shown = sum(int(x) * 60**i for i, x in enumerate(reversed(said["timestamp"].split(":"))))
+        start, end = (int(times[n]["videoTimeMs"]) / 1000, int(times[n]["endTimeMs"]) / 1000) if len(times) == len(items) else (shown, 0)
+        if abs(start - shown) > 2:   # the exact times are in some other order
+            start, end = shown, 0
+        if text:
+            lines.append([start, end, text])
+    for line, after in zip(lines, lines[1:] + [[lines[-1][0] + 5]] if lines else []):
+        if line[1] <= line[0]:
+            line[1] = max(after[0], line[0] + .1)
+    db("INSERT OR REPLACE INTO transcripts VALUES (?, ?, ?)", id_, json.dumps(lines, ensure_ascii=False), time.time())
+    return lines
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 120
@@ -623,6 +671,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, state(max(1, min(int(parse_qs(url.query).get("count", ["48"])[0]), 500))))
         if m := re.fullmatch(r"/api/sponsored/([A-Za-z0-9_-]{11})", url.path):
             return self.reply(200, sponsored(m[1], time.time() // HOUR))
+        if m := re.fullmatch(r"/api/transcript/([A-Za-z0-9_-]{11})", url.path):
+            return self.reply(200, transcript(m[1]))
         if m := re.fullmatch(r"/picture/(video|big|channel)/([A-Za-z0-9_-]{11,24})", url.path):
             data, kind = picture(*m.groups())
             return self.reply(200, data, kind, **{"Cache-Control": "private, max-age=86400"})
@@ -640,6 +690,8 @@ class Handler(BaseHTTPRequestHandler):
             db("UPDATE channels SET followed = 0, since = ? WHERE id = ?", time.time(), str(q["id"]))
         elif path == "/api/me":
             return self.reply(200, about_me(q))
+        elif path == "/api/pace":
+            set_("pace", {"on": bool(q["on"]), "words": max(100, min(int(q["words"]), 500))})
         elif path == "/api/mark":
             mark(str(q["video"]), q.get("liked"), q.get("watched"))
         elif path == "/api/taste/start":
