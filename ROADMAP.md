@@ -61,6 +61,8 @@ Staying at home: Videos and Alfred's AI, which are too heavy for the small serve
 - [x] One site for everything: a front page (`hub/`) and the same tabs on top of every app, each app under its own path, one login. Live, branch `homeos-live`
 - [x] Files on the web: the Files tab, in `keep/`. Live
 - [x] **No song twice**: uploading leaves out songs that are there already, going by their sound, and Music lists the ones you have twice. Live
+- [x] **Songs at the end of a playlist**: ones you have that go with it, from the same and similar artists. Live
+- [x] **Haiku describes the videos**, Opus still picks them. Live
 - [x] Measure memory with everything running: 1.9 of 3.8 GB used on 29 December 2026, with a backup and a music check going on. Mail, Calendar and Contacts should fit; measure again after each
 
 An app is done when it opens only after login, survives a server restart, is in the nightly backup, and has been restored
