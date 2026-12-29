@@ -12,11 +12,11 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 - [ ] Bring in the whole iCloud library
 - [ ] A second copy away from the Storage Box, on a home server later. Until then, everything stays in iCloud too
 
-**Live since 29 December 2026**, from branch `homeos-live`: the shared server, Photos (moved onto it), Notes and Files (`keep/`), and Books and podcasts (`shelf/`), each behind the email login and in the nightly backup. Music is ready but not live. Still to try for real: an iPhone, and the phone with its key
+**Live since 29 December 2026**, from branch `homeos-live`: the shared server, Photos (moved onto it), Notes and Files (`keep/`), Books and podcasts (`shelf/`), and Music, each behind the email login and in the nightly backup. Still to try for real: an iPhone, and the phone with its key
 
 - [x] **Shared server** (`server/`): one tunnel, login check, backup and setup script for every app, taken from `photos/server/`. Branch `homeos-shared-server-fixes`
-- [ ] **Music** (in its own private repo): the existing Home Music app as it is, made ready for the server. Streams the library; its downloaders stay off. Branch `homeos-server` there
-- [ ] **Videos** (`watch/`): your YouTube channels, a bio and a taste test become a list of videos picked for you. Being built, branch `watch`
+- [x] **Music** (in its own private repo): the Home Music app, starting empty and filled by uploading songs and folders on the page. Its downloaders stay off. Live, branch `homeos-site` there
+- [ ] **Videos** (`watch/`): your YouTube channels, a bio and a taste test become a list of videos picked for you. Built and tested, branch `watch`; waits for Andy's yes to go live
 - [ ] **Podcast chapters** in `shelf/`. Being built, branch `shelf-chapters`
 - [x] **Books and podcasts** (`shelf/`): our own page in front, with Audiobookshelf as the hidden engine. Branch `homeos-shelf-fixes`
   - Books: upload an EPUB, read it on the page, and carry on where you stopped on any device
