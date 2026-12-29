@@ -31,6 +31,8 @@
   .play:hover .art { filter: brightness(1.12); }
   .play b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 10px 0 2px; font-weight: 600; overflow-wrap: anywhere; }
   .play small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .art u { position: absolute; inset: auto 0 0; height: 5px; background: #0f0f14b3; } .art u::before { content: ""; display: block; height: 100%; width: var(--done); background: #3b82f6; }
+  #pile .grid { display: flex; gap: 20px; overflow-x: auto; margin: 0 -16px; padding: 4px 16px 12px; scroll-padding: 16px; } #pile .card { flex: none; width: min(320px, 84vw); }
   .what { margin: 6px 0 0; color: #d4d4de; font-size: 15px; overflow-wrap: anywhere; } #boxwhat { max-width: 70ch; }
   .why { margin: 4px 0 0; color: #93c5fd; font-size: 14px; overflow-wrap: anywhere; }
   .acts { display: flex; gap: 8px; margin-top: auto; padding-top: 10px; } .acts button { padding: 0 14px; font-size: 15px; }
@@ -42,6 +44,7 @@
   label { display: block; font-weight: 600; margin: 0 0 6px; } label + .soft { margin: 0 0 8px; }
   form { margin-bottom: 28px; } form .line { margin-top: 10px; } form .line input { flex: 1; min-width: 0; min-height: 44px; }
   .row { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-top: 1px solid #22222c; } .row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; } .row small { display: block; }
+  .found { margin: 0 0 28px; } .found .row:first-child { border: 0; }
   .face { flex: none; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; overflow: hidden; background: #2a2a36; color: #b4b4c0; font-weight: 700; font-size: 20px; } .face img { width: 100%; height: 100%; }
   #chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 28px; padding: 0; list-style: none; } #chips button { border-radius: 22px; } #chips span { margin-left: 8px; color: #b4b4c0; }
   #unmatched { margin: -16px 0 28px; } summary { min-height: 44px; display: flex; align-items: center; font-weight: 600; cursor: pointer; } summary::before { content: "▸"; margin-right: 10px; color: #b4b4c0; } [open] > summary::before { content: "▾"; }
@@ -57,6 +60,8 @@
   #screen { border-radius: 12px; } #screen:fullscreen { background: #000; outline: none; } .fill #screen { outline: none; } #screen:fullscreen iframe { width: 100%; height: 100%; border-radius: 0; }
   #screen:-webkit-full-screen { width: 100%; height: 100%; background: #000; outline: none; } #screen:-webkit-full-screen iframe { width: 100%; height: 100%; border-radius: 0; }
   #pace input { flex: 1; min-width: 120px; accent-color: #3b82f6; } #pace output { min-width: 8.5em; } #pacenow { margin: 4px 0 0; min-height: 1.4em; }
+  #talk { margin-top: 16px; min-height: 60px; } .comment { padding: 10px 0; overflow-wrap: anywhere; } .comment p { margin: 2px 0; white-space: pre-wrap; } .comment p.long { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; } .comment mark { background: #2b3a5c; color: #fff; border-radius: 6px; padding: 0 6px; }
+  .comment button { min-height: 32px; padding: 0 10px; font-size: 14px; margin-top: 6px; } .comment p button { display: inline; min-height: 0; padding: 0 2px; margin: 0; font-size: inherit; background: none; color: #93c5fd; } .comment .replies { margin-left: 20px; padding-left: 12px; border-left: 2px solid #2a2a36; }
   #said { margin-top: 10px; } #said summary { cursor: pointer; padding: 8px 0; } #lines { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; }
   #lines button { display: flex; justify-content: flex-start; gap: 12px; width: 100%; text-align: left; background: none; padding: 6px 8px; font-weight: 400; border-radius: 8px; } #lines button[aria-current] { background: #2b3a5c; } #lines time { color: #a1a1aa; min-width: 3.6em; font-variant-numeric: tabular-nums; }
   dialog.fill { width: 100vw; height: 100dvh; max-height: none; min-width: 0; margin: 0; padding: 0; border-radius: 0; background: #000; overflow: hidden; }
@@ -97,14 +102,15 @@
 <dialog id="box" aria-labelledby="boxname"><div id="screen" tabindex="-1" role="group" aria-label="Player"></div><h2 id="boxname"></h2><small id="boxabout"></small><p class="what" id="boxwhat"></p>
   <div class="line"><button id="full" class="main">Full screen</button><button id="boxlike">Like</button><button id="boxno">Not for me</button><button id="boxfollow">Follow</button><a class="button" id="there" target="_blank" rel="noopener noreferrer">Open on YouTube</a><button id="shut">Close</button></div>
   <div class="line" id="pace"><button id="paceon">Set the pace</button><input type="range" id="words" min="1" max="8" step="0.1" aria-label="Words per second"><output id="wordsnow" for="words"></output></div><p class="soft" id="pacenow"></p>
-  <details id="said"><summary>Transcript</summary><div id="lines"></div></details></dialog>
+  <details id="said"><summary>Transcript</summary><div id="lines"></div></details>
+  <section id="talk" aria-labelledby="talkname"><h2 id="talkname">Comments</h2><div id="talks"></div></section></dialog>
 <script>
 const $ = id => document.getElementById(id), PARTS = ["foryou", "search", "newest", "channels", "me", "taste"], STEP = 48
 const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
 let now = null, part = "foryou", count = STEP, noteTimer = 0, card = null, changes = 0   // now: the server's last answer. card: which one of the taste test is shown. changes: how many were sent
 
 async function api(path, body) {
-  const r = await fetch("api/" + path, {redirect: "manual", ...body && {method: "POST", headers: {"X-HomeOS": "1"}, body: JSON.stringify(body)}}).catch(() => { changes++; throw Error("No connection. Try again.") })
+  const r = await fetch("api/" + path, {redirect: "manual", keepalive: path === "place", ...body && {method: "POST", headers: {"X-HomeOS": "1"}, body: JSON.stringify(body)}}).catch(() => { changes++; throw Error("No connection. Try again.") })
   if (r.type === "opaqueredirect") { location.reload(); throw Error("Signing in again") }
   const got = await r.json().catch(() => ({}))
   if (body) changes++
@@ -131,16 +137,20 @@ function face(c) {   // the first letter, until or instead of the picture
 
 // ---- Cards
 const pressed = (b, on) => b.setAttribute("aria-pressed", String(!!on))
-async function set(v, change) { await api("mark", {video: v.id, ...change}); Object.assign(v, change); for (const list of [now.best, now.newest]) for (const o of list) if (o.id === v.id) Object.assign(o, change) }
+const put = (v, change) => { Object.assign(v, change); for (const list of [now.best, now.newest, now.going]) for (const o of list) if (o.id === v.id) Object.assign(o, change) }
+async function set(v, change) { await api("mark", {video: v.id, ...change}); put(v, change) }
+const clock = s => { s = Math.floor(s); const two = n => String(n).padStart(2, "0"), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? `${h}:${two(m)}` : m) + ":" + two(s % 60) }
+const begun = v => !v.watched && now.going.find(g => g.id === v.id && !g.watched)   // where he is in it, if he is
 function videoCard(v, leaves) {   // leaves: in "For you", what is watched or refused goes away
-  const about = [v.name, v.at && ago(v.at), v.long].filter(Boolean).join(" · "), art = el("span", {className: "art"}, pic("video", v.id))
+  const about = [v.name, v.at && ago(v.at), v.long].filter(Boolean).join(" · "), art = el("span", {className: "art"}, pic("video", v.id)), bar = el("u"), left = el("small")
   if (v.new || v.short) art.append(el("i", {className: v.new ? "new" : "", textContent: [v.new && "New to you", v.short && "Short"].filter(Boolean).join(" · ")}))
   const like = el("button", {textContent: "Like"}), no = el("button", {textContent: "Not for me"}), seen = el("button", {textContent: "Watched"})
-  const c = el("article", {className: "card"}, el("button", {className: "play", onclick: () => play(v)}, art, el("b", {textContent: v.title}), el("small", {textContent: about})),
+  const c = el("article", {className: "card"}, el("button", {className: "play", onclick: () => play(v)}, art, el("b", {textContent: v.title}), el("small", {textContent: about}), left),
     ...v.what ? [el("p", {className: "what", textContent: v.what})] : leaves && v.reason ? [el("p", {className: "why", textContent: v.reason})] : [], el("div", {className: "acts"}, like, no, seen))
   const body = [...c.childNodes]
   c.draw = () => {
     pressed(like, v.liked > 0); pressed(no, v.liked < 0); pressed(seen, v.watched)
+    const at = begun(v); left.hidden = !at; if (at) { bar.style.setProperty("--done", 100 * at.place / at.length + "%"); art.append(bar); left.textContent = `${clock(at.length - at.place)} left` } else bar.remove()
     const gone = !!leaves && (v.liked < 0 || !!v.watched)
     if (!gone) c.before = {liked: v.liked, watched: v.watched}
     if (gone === !!c.gone) return
@@ -167,12 +177,19 @@ function drawForYou() {
   const at = $("foryou"); at.replaceChildren()
   if (now.claude?.at) at.append(el("p", {className: "soft", textContent: `Claude picked these ${ago(now.claude.at)}.`}))
   if (halfway()) at.append(el("p", {className: "line"}, link(`Carry on with the taste test (${answered()} of ${now.taste.length})`, "#taste")))
-  const best = now.best.filter(v => v.liked >= 0 && !v.watched)
+  at.prepend(el("div", {id: "pile"})); drawPile()
+  const best = now.best.filter(v => v.liked >= 0 && !v.watched && !begun(v))
   if (best.length) return grid(at, best, true, now.more.best)
   const blank = !now.channels.length && !now.me.bio && !now.me.interests.length && !answered()
   at.append(el("div", {className: "hello"}, el("h2", {textContent: blank ? "What do you like to watch?" : "Nothing new for you right now"}),
     el("p", {className: "soft", textContent: blank ? "Start with a quick taste test, or say it yourself. It then picks videos for you, and learns from what you like." : now.loading ? "The first videos are still on their way from YouTube." : unmatched() + "More channels, interests or answers will bring more."}),
     el("div", {className: "line"}, link(now.taste.length ? "Taste test" : "Start the taste test", "#taste", true), link("Add channels", "#channels"), link("About me", "#me"))))
+}
+function drawPile() {   // on its own, so that the videos below stay as they are
+  const at = $("pile"), had = at?.contains(document.activeElement) && document.activeElement.closest(".card")?.video.id, going = now.going.filter(begun); if (!at) return
+  at.hidden = !going.length; at.replaceChildren(); if (!going.length) return
+  at.append(el("h2", {textContent: "Carry on watching"})); grid(at, going, true); at.append(el("h2", {textContent: "Picked for you", style: "margin-top: 28px"}))
+  if (had) (Object.values(at.querySelectorAll(".card")).find(c => c.video.id === had) || at).querySelector(".play").focus({preventScroll: true})
 }
 function drawNewest() {
   const at = $("newest"); at.replaceChildren()
@@ -181,7 +198,16 @@ function drawNewest() {
 }
 
 // ---- Search
-let hits = {words: "", list: null}   // the last search and what it found
+let hits = {words: "", list: null}   // the last search, and the channels and videos it found
+function channelRow(c) {
+  const b = el("button", {onclick: () => attempt(async () => {
+    b.disabled = true
+    let late = ""; try { if (followed()) { await api("unfollow", {id: c.id}); await load(false) } else late = await follow(c) } finally { b.disabled = false; draw() }
+    say(followed() ? `You follow ${c.name} now.${late}` : `You don't follow ${c.name} any more.`); b.focus()
+  })}), followed = () => now.channels.some(o => o.id === c.id)
+  const draw = () => { b.textContent = followed() ? "Following" : "Follow"; b.className = followed() ? "" : "main"; b.ariaLabel = `${followed() ? "Stop following" : "Follow"} ${c.name}` }
+  draw(); return el("div", {className: "row"}, face(c), el("div", {}, el("b", {textContent: c.name}), el("small", {textContent: c.size})), b)
+}
 function drawSearch() {
   const words = decodeURIComponent(location.hash.slice(8)), at = $("search"), hello = text => at.replaceChildren(el("p", {className: "soft", role: "status", textContent: text}))
   if (document.activeElement !== $("sought")) $("sought").value = words
@@ -191,17 +217,19 @@ function drawSearch() {
     api("search", {words}).then(list => { mine.list = list }, e => { mine.words = ""; mine.trouble = e.message }).then(() => { if (hits === mine && part === "search") mine.trouble ? hello(mine.trouble) : drawSearch() })
   }
   if (!hits.list) return hello("Searching…")
-  if (!hits.list.length) return hello(`YouTube found nothing for “${words}”.`)
-  at.replaceChildren(); grid(at, hits.list, false, false)
+  const {channels, videos} = hits.list
+  if (!channels.length && !videos.length) return hello(`YouTube found nothing for “${words}”.`)
+  at.replaceChildren(...channels.length ? [el("div", {className: "narrow found"}, ...channels.map(channelRow))] : []); grid(at, videos, false, false)
 }
 $("seek").onsubmit = e => { e.preventDefault(); const words = $("sought").value.trim(); if (!words) return $("sought").focus(); $("sought").blur(); const to = "#search/" + encodeURIComponent(words); if (location.hash === to) turn(); else location.hash = to }
 
 // ---- Channels
-const follow = async c => { await api("follow", {what: c.id}); await load(part === "channels") }
+const LATE = " YouTube isn't giving its videos right now, so they'll come a little later."
+const follow = async c => { const {waiting} = await api("follow", {what: c.id}); await load(part === "channels"); return waiting ? LATE : "" }
 const following = () => now.channels.length ? `You follow ${now.channels.length} ${now.channels.length === 1 ? "channel" : "channels"}` : "You don't follow any channels yet"
 function drawChannels() {
   $("howmany").textContent = following()
-  $("follows").replaceChildren(...now.channels.map(c => { const row = el("div", {className: "row"}, face(c), el("div", {}, el("b", {textContent: c.name}), ...c.fails > 2 ? [el("small", {textContent: `Its videos can't be read right now. Last time: ${ago(c.good)}.`})] : []),
+  $("follows").replaceChildren(...now.channels.map(c => { const row = el("div", {className: "row"}, face(c), el("div", {}, el("b", {textContent: c.name}), ...!c.good ? [el("small", {textContent: "Its videos will come as soon as YouTube gives them."})] : c.fails > 2 ? [el("small", {textContent: `Its videos can't be read right now. Last time: ${ago(c.good)}.`})] : []),
     el("button", {textContent: "Remove", ariaLabel: `Remove ${c.name}`, onclick: () => attempt(async () => {
       await api("unfollow", {id: c.id}); const [text, undo] = undone(`${c.name} is removed.`, c.name, async () => { await follow(c); $("howmany").tabIndex = -1; $("howmany").focus() })
       row.replaceChildren(el("div", {}, text), undo); undo.focus(); await load(false); $("howmany").textContent = following()
@@ -213,7 +241,7 @@ $("add").onsubmit = async e => {
   $("outcome").replaceChildren(); $("addthem").disabled = true
   for (const [i, what] of lines.entries()) {
     $("addthem").textContent = lines.length > 1 ? `Adding ${i + 1} of ${lines.length}` : "Adding"
-    try { $("outcome").append(el("p", {textContent: `Added ${(await api("follow", {what})).name}`})) }
+    try { $("outcome").append(el("p", {textContent: (got => `Added ${got.name}.${got.waiting ? LATE : ""}`)(await api("follow", {what}))})) }
     catch (e) { left.push(what); $("outcome").append(el("p", {className: "bad", textContent: `${what}: ${e.message}`})) }
   }
   $("which").value = left.join("\n"); $("addthem").disabled = false; $("addthem").textContent = "Add"   // what didn't work stays, to be put right
@@ -307,15 +335,20 @@ function drawTaste(moved) {
 }
 
 // ---- Watching. Only here does anything come from YouTube, and it learns which site asks, not which page
-let opened = "", shown = null, state = -1, since = 0, played = 0, skips = []   // the video in the player, what the player last said it was doing, since when, how long it has really played, and its sponsored parts
+let opened = "", shown = null, state = -1, since = 0, played = 0, skips = []   // the video in the player, the same if watching it counts, what the player last said it was doing, since when, how long it has really played, and its sponsored parts
+let spot = 0, long = 0, kept = 0   // where he is in it, how long it is, 0 if it is live, and the place last sent
 function heard(e) {   // the player tells the page around it how it goes, once asked
   if (!$("box").open || e.origin !== "https://www.youtube-nocookie.com" || e.source !== $("screen").firstChild?.contentWindow) return
+  if (e.data?.homeos === "faster") { rate = +e.data.rate || 1; if (most === 2) { most = Math.min(4, +e.data.most || 2); drawPace(); if (now.pace.on) quick(asked) } return }
   let said; try { said = JSON.parse(e.data) } catch { return }
   const is = said.event === "onStateChange" ? said.info : said.info?.playerState
+  if (said.info?.videoData?.isLive) long = -1
+  if (long >= 0 && said.info?.duration > 0) long = said.info.duration
+  if (typeof said.info?.currentTime === "number" && played > 1000) spot = said.info.currentTime   // not before it really plays, as it may first say 0
   if (typeof is === "number") tick(is)
-  if (typeof said.info?.playbackRate === "number") rate = said.info.playbackRate
-  if (typeof said.info?.duration === "number") long = said.info.duration
-  if (Date.now() > settled) { spot = said.info?.currentTime ?? spot; loud = said.info?.volume ?? loud; muted = said.info?.muted ?? muted }
+  if (most === 2 && typeof said.info?.playbackRate === "number") rate = said.info.playbackRate
+  if (typeof said.info?.duration === "number") total = said.info.duration
+  if (Date.now() > settled) { here = said.info?.currentTime ?? here; loud = said.info?.volume ?? loud; muted = said.info?.muted ?? muted }
   if (typeof said.info?.currentTime === "number") follow_(said.info.currentTime)
   const at = said.info?.currentTime, part = typeof at === "number" && skips.find(([a, b]) => at >= a && at < b - .5)
   if (part) {
@@ -325,10 +358,9 @@ function heard(e) {   // the player tells the page around it how it goes, once a
 }
 const tell = (func, ...args) => $("screen").firstChild?.contentWindow.postMessage(JSON.stringify({event: "command", func, args, id: 1, channel: "widget"}), "https://www.youtube-nocookie.com")
 // What the keys do to the player. They count on from what they last asked for, as its answer comes a little later
-let spot = 0, long = 0, loud = 100, muted = false, settled = 0, tabbed = false   // where it is, how long it is, its volume, when its own word counts again, and whether Tab was the last key
+let here = 0, total = 0, loud = 100, muted = false, settled = 0, tabbed = false   // where it is, how long it is, its volume, when its own word counts again, and whether Tab was the last key
 const asks = (...what) => { settled = Date.now() + 700; tell(...what) }
-const clock = t => `${t >= 3600 ? Math.floor(t / 3600) + ":" : ""}${String(Math.floor(t / 60) % 60).padStart(t >= 3600 ? 2 : 1, "0")}:${String(Math.floor(t % 60)).padStart(2, "0")}`
-const go = to => { spot = Math.max(0, Math.min(to, long || Infinity)); asks("seekTo", spot, true); tip(clock(spot) + (long ? ` of ${clock(long)}` : "")) }
+const go = to => { here = Math.max(0, Math.min(to, total || Infinity)); if (played > 1000) spot = here; asks("seekTo", here, true); tip(clock(here) + (total ? ` of ${clock(total)}` : "")) }
 const louder = by => { loud = Math.max(0, Math.min(100, loud + by)); asks("setVolume", loud); if (by > 0 && muted) { muted = false; tell("unMute") } tip(`Volume ${Math.round(loud)}%${muted ? ", muted" : ""}`) }
 // A click on the video gives the keyboard to YouTube's player, which has other keys. It is taken back, but not from who went in with Tab, or without a mouse
 const back = () => { if (window.keys && $("box").open && !tabbed && document.activeElement === $("screen").firstChild && $("screen").matches(":hover") && matchMedia("(hover: hover)").matches) $("screen").focus({preventScroll: true}) }
@@ -338,10 +370,35 @@ addEventListener("blur", () => setTimeout(back))
 function tick(is = state) {
   const t = Date.now(); if (state === 1) played += t - since
   since = t; state = is
-  if (shown && !shown.watched && (played >= 60000 || state === 0)) { const v = shown; shown = null; shift(v, {watched: 1}).then(() => say("Marked as watched.")).catch(() => {}) }   // a minute in, or at its end
+  if (state === 0 && long > 0 && played > 1000) spot = long
+  if (Math.abs(spot - kept) >= (state === 1 ? 10 : 1)) keep()   // every 10 seconds, and at once when it stops
+}
+
+// ---- Comments, once he scrolls to them
+new IntersectionObserver(seen => { if (seen.at(-1).isIntersecting && $("box").open && !$("talks").hasChildNodes()) comments($("talks")) }).observe($("talk"))
+async function comments(at, more, had) {   // had: the button that asked for these
+  const id = opened, wait = el("p", {className: "soft", role: "status", textContent: "Loading…"})
+  if (had) had.replaceWith(wait); else at.append(wait)
+  try {
+    const got = await api("comments", {video: id, ...more && {more}}); if (opened !== id || !wait.isConnected) return
+    if (at === $("talks") && !more) $("talkname").textContent = got.count ? `${got.count} comments` : "Comments"
+    const rows = got.comments.map(comment)
+    wait.replaceWith(...rows, ...got.more ? [el("button", {textContent: "Show more", onclick: e => comments(at, got.more, e.target)})] : [], ...rows.length || more ? [] : [el("p", {className: "soft", textContent: "No comments, or they are turned off."})])
+    if (had && rows[0]) { rows[0].tabIndex = -1; rows[0].focus({preventScroll: true}) }
+  } catch (e) { if (opened === id) wait.replaceWith(el("p", {className: "soft", role: "status", textContent: e.message + " "}, el("button", {textContent: "Try again", onclick: b => { const p = b.target.parentNode; comments(at, more, p) }}))) }
+}
+function comment(c) {
+  const text = el("p", {}, ...c.text.split(/(\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b)/).map((t, i) => i % 2 ? el("button", {textContent: t, ariaLabel: `Go to ${t}`, onclick: () => { tell("seekTo", t.split(":").reduce((all, n) => all * 60 + +n, 0), true); $("screen").scrollIntoView({block: "nearest"}) }}) : t))
+  const long = c.text.length > 600 || c.text.split("\n").length > 8, row = el("div", {className: "comment"}, el("small", {}, c.creator ? el("mark", {textContent: c.name}) : el("b", {textContent: c.name}), " · " + [c.ago, c.likes && c.likes !== "0" && `${c.likes} ${c.likes === "1" ? "like" : "likes"}`, c.pinned && "Pinned"].filter(Boolean).join(" · ")), text)
+  if (long) { text.className = "long"; const b = el("button", {textContent: "Read more", onclick: () => { text.className = text.className ? "" : "long"; b.textContent = text.className ? "Read more" : "Read less" }}); row.append(b) }
+  if (c.more) { const inner = el("div", {className: "replies"}), b = el("button", {textContent: c.replies === "1" ? "1 reply" : `${c.replies || "See"} replies`, onclick: () => { b.replaceWith(inner); inner.append(b); comments(inner, c.more, b) }}); row.append(" ", b) }
+  return row
 }
 
 // ---- The pace. It follows how fast people talk, from the transcript, so that every video is heard at the same words per second. As in Andy's own browser extension.
+let most = 2   // the fastest it can play. YouTube allows 2; the small extension in faster/, where he has it, 4
+const toFrame = what => $("screen").firstChild?.contentWindow.postMessage(JSON.stringify(what), "https://www.youtube-nocookie.com")
+const quick = r => most > 2 ? toFrame({homeos: "rate", rate: r}) : tell("setPlaybackRate", r)
 let lines = null, times = [], talk = 0, rate = 1, asked = 1, line = -1   // the transcript, when each syllable is said, whether it's mostly talk, the player's speed, the one asked for, and the line being said
 const PER_WORD = 1.5, REACH = 30
 function syllables(word) {
@@ -364,38 +421,51 @@ function learn(got) {
 function follow_(t) {
   const {on, speed} = now.pace, natural = talk ? (before(t + REACH) - before(t - REACH)) / (Math.min(t, REACH) + REACH) : 0
   if (on && talk) {
-    const want = natural ? Math.min(2, Math.max(1, speed * PER_WORD / natural)) : 2, next = Math.round(Math.max(asked - .1, Math.min(asked + .1, want)) * 20) / 20   // 2 is the most YouTube allows. In small steps, so that it is hardly heard
-    if (next !== asked || Math.abs(rate - asked) > .06) tell("setPlaybackRate", asked = next)
+    const want = natural ? Math.min(most, Math.max(1, speed * PER_WORD / natural)) : most, next = Math.round(Math.max(asked - .1, Math.min(asked + .1, want)) * 20) / 20   // in small steps, so that it is hardly heard
+    if (next !== asked || Math.abs(rate - asked) > .06) quick(asked = next)
   }
-  $("pacenow").textContent = !on ? "" : !lines ? "Reading the transcript…" : !talk ? "Too little speech to go by, so it plays as it is." : natural ? `${rate.toFixed(2)}× · you hear ${(natural * rate / PER_WORD).toFixed(1)} words per second${asked >= 2 ? ", as fast as YouTube goes" : asked <= 1 ? ", at normal speed" : ""}` : `${rate.toFixed(2)}× · nobody is talking`
+  $("pacenow").textContent = !on ? "" : !lines ? "Reading the transcript…" : !talk ? "Too little speech to go by, so it plays as it is." : natural ? `${rate.toFixed(2)}× · you hear ${(natural * rate / PER_WORD).toFixed(1)} words per second${asked >= most ? (most > 2 ? ", as fast as it goes" : ", as fast as YouTube goes") : asked <= 1 ? ", at normal speed" : ""}` : `${rate.toFixed(2)}× · nobody is talking`
   if (!$("said").open || !lines) return
   let i = lines.findLastIndex(l => l[0] <= t + .1)
   if (i === line) return
   $("lines").children[line]?.removeAttribute("aria-current"); line = i
   const b = $("lines").children[i]; if (b) { b.setAttribute("aria-current", "true"); if (!$("lines").matches(":hover, :focus-within")) $("lines").scrollTop = b.offsetTop - $("lines").offsetTop - 80 }
 }
-function drawPace() { pressed($("paceon"), now.pace.on); $("words").value = now.pace.speed; showPace() }
-const setPace = change => { Object.assign(now.pace, change); drawPace(); if (!now.pace.on) { tell("setPlaybackRate", asked = 1); $("pacenow").textContent = "" } attempt(() => api("pace", now.pace)) }
+function drawPace() { $("words").max = most > 2 ? 12 : 8; pressed($("paceon"), now.pace.on); $("words").value = now.pace.speed; showPace() }
+const setPace = change => { Object.assign(now.pace, change); drawPace(); if (!now.pace.on) { quick(asked = 1); $("pacenow").textContent = "" } attempt(() => api("pace", now.pace)) }
 $("paceon").onclick = () => setPace({on: !now.pace.on})
 const showPace = () => { $("wordsnow").textContent = `${(+$("words").value).toFixed(1)} words per second` }
 $("words").oninput = showPace
 $("words").onchange = () => setPace({speed: +$("words").value, on: true})
 
-const shift = async (v, change) => { await set(v, change); document.querySelectorAll(".card").forEach(c => c.video.id === v.id && c.draw()) }
+async function keep() {
+  const v = shown, place = spot
+  if (!v || long <= 0 || !place || place === kept) return
+  kept = place; const g = begun(v); if (g) Object.assign(g, {place, length: long})
+  try {
+    const {watched} = await api("place", {video: v.id, place, length: long})
+    if (watched !== v.watched) { put(v, {watched}); redraw(v); if (watched) say("Marked as watched.") }
+  } catch { setTimeout(() => { if (shown === v && kept === place) kept = 0 }, 5000) }   // then it tries again
+}
+const redraw = v => document.querySelectorAll(".card").forEach(c => c.video.id === v.id && c.draw())
+addEventListener("pagehide", keep); addEventListener("visibilitychange", () => { if (document.hidden) keep() })
+const shift = async (v, change) => { await set(v, change); redraw(v) }
 addEventListener("message", heard)
-setInterval(() => { if ($("box").open) { back(); tick(); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', "https://www.youtube-nocookie.com") } }, 1000)
+setInterval(() => { if ($("box").open) { back(); tick(); if (most === 2) toFrame({homeos: "hello"}); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', "https://www.youtube-nocookie.com") } }, 1000)
 function play(v) {
   const known = now.channels.some(c => c.id === v.channel), marks = () => { pressed($("boxlike"), v.liked > 0); pressed($("boxno"), v.liked < 0) }
   const change = change => attempt(async () => { await shift(v, change); marks(); tip(v.liked > 0 ? "Liked" : v.liked < 0 ? "Not for you" : "Neither liked nor refused") })
-  $("screen").replaceChildren(el("iframe", {title: v.title, allowFullscreen: true, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`}))
+  const from = part !== "taste" && begun(v)
+  $("screen").replaceChildren(el("iframe", {title: v.title, allowFullscreen: true, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}${from ? "&start=" + Math.floor(from.place) : ""}`}))
   $("boxname").textContent = v.title; $("boxwhat").textContent = v.what || ""; $("boxwhat").hidden = !v.what; $("boxabout").textContent = [v.name, v.at && ago(v.at)].filter(Boolean).join(" · "); $("there").href = "https://www.youtube.com/watch?v=" + v.id
   $("boxlike").hidden = $("boxno").hidden = part === "taste"; $("boxlike").onclick = () => change({liked: v.liked > 0 ? 0 : 1}); $("boxno").onclick = () => change({liked: v.liked < 0 ? 0 : -1}); marks()
-  $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { await follow({id: v.channel}); $("boxfollow").hidden = true; $("screen").focus(); say(`You follow ${v.name} now.`) })
-  opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []; spot = long = settled = 0; loud = 100; muted = false
+  $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { const late = await follow({id: v.channel}); $("boxfollow").hidden = true; $("screen").focus(); say(`You follow ${v.name} now.${late}`) })
+  opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []; spot = long = kept = total = settled = 0; here = from ? from.place : 0; loud = 100; muted = false
   api("sponsored/" + v.id).then(got => { if (opened === v.id) skips = got }).catch(() => {})   // without it, the video just plays
-  lines = null; times = []; talk = 0; rate = asked = 1; line = -1; $("said").hidden = true; $("said").open = false; $("pacenow").textContent = ""; drawPace()
+  lines = null; times = []; talk = 0; rate = asked = 1; line = -1; $("said").hidden = true; $("said").open = false; $("talks").replaceChildren(); $("talkname").textContent = "Comments"; $("pacenow").textContent = ""; drawPace()
   api("transcript/" + v.id).then(got => { if (opened === v.id) learn(got) }).catch(() => { if (opened === v.id) learn([]) })
-  $("box").showModal(); $("screen").focus()   // not a button, as Space would press it
+  $("box").showModal(); $("screen").focus(); $("box").scrollTop = 0   // not a button, as Space would press it
+  if (from) say(`Carrying on from ${clock(from.place)}. `, el("button", {className: "undo", textContent: "Start again", onclick: () => { tell("seekTo", 0, true); $("note").hidden = true }}))
 }
 // A phone may only let the player itself fill the screen, so there the player fills the page instead
 const fill = on => { $("box").classList.toggle("fill", on); $("full").textContent = on ? "Exit full screen" : "Full screen" }
@@ -407,7 +477,10 @@ $("full").onclick = async () => {
   if (window.keys) s.focus()
 }
 $("box").oncancel = e => { if ($("box").classList.contains("fill")) { e.preventDefault(); fill(false) } }
-$("box").onclose = () => { fill(false); shown = null; document.body.append($("note")); $("screen").replaceChildren(); [...document.querySelectorAll(".card")].find(c => c.gone && c.video.id === opened)?.querySelector(".undo").focus() }
+$("box").onclose = () => {
+  fill(false); const sent = keep(); shown = null
+  sent.then(() => load(false)).then(() => { document.querySelectorAll(".card").forEach(c => c.draw()); if (!$("box").open && part === "foryou") drawPile() }).catch(() => {})
+  document.body.append($("note")); $("screen").replaceChildren(); [...document.querySelectorAll(".card")].find(c => c.gone && c.video.id === opened)?.querySelector(".undo").focus() }
 $("shut").onclick = () => $("box").close()
 $("box").onclick = e => { if (e.target === $("box")) $("box").close() }
 
@@ -417,13 +490,13 @@ const marks = () => watching() ? [$("boxlike"), $("boxno")] : document.activeEle
 const mark = (key, n, does) => ({key, does, run: () => marks()[n].click(), when: () => marks()[n] && !marks()[n].hidden})
 const choices = () => part === "taste" && !watching() ? document.querySelectorAll(".choose button") : []
 const pick = (key, n, does) => ({key, does, run: () => choices()[n].click(), when: () => choices()[n]})
-const pace = by => () => { setPace({speed: +Math.max(1, Math.min(8, now.pace.speed + by)).toFixed(1), on: true}); tip($("wordsnow").textContent) }
+const pace = by => () => { setPace({speed: +Math.max(1, Math.min($("words").max, now.pace.speed + by)).toFixed(1), on: true}); tip($("wordsnow").textContent) }
 window.keys?.([
   {key: [" ", "k"], does: "Play or pause", run: () => tell(state === 1 || state === 3 ? "pauseVideo" : "playVideo"), when: watching},
-  {key: ["ArrowLeft", "ArrowRight"], does: "Back or forward 5 seconds", run: e => go(spot + (e.key === "ArrowLeft" ? -5 : 5)), when: watching},
-  {key: ["j", "l"], does: "Back or forward 10 seconds", run: e => go(spot + (e.key.toLowerCase() === "j" ? -10 : 10)), when: watching},
-  {key: [..."0123456789"], name: "0 to 9", does: "Jump: 5 is halfway", run: e => { if (long) go(long * e.key / 10) }, when: watching},
-  {key: ["ArrowUp", "ArrowDown"], does: "Louder or quieter", run: e => louder(e.key === "ArrowUp" ? 5 : -5), when: () => watching() && !$("lines").contains(document.activeElement)},   // in the transcript they go from line to line
+  {key: ["ArrowLeft", "ArrowRight"], does: "Back or forward 5 seconds", run: e => go(here + (e.key === "ArrowLeft" ? -5 : 5)), when: watching},
+  {key: ["j", "l"], does: "Back or forward 10 seconds", run: e => go(here + (e.key.toLowerCase() === "j" ? -10 : 10)), when: watching},
+  {key: [..."0123456789"], name: "0 to 9", does: "Jump: 5 is halfway", run: e => { if (total) go(total * e.key / 10) }, when: watching},
+  {key: ["ArrowUp", "ArrowDown"], does: "Louder or quieter", run: e => louder(e.key === "ArrowUp" ? 5 : -5), when: () => watching() && ![$("lines"), $("talk")].some(e => e.contains(document.activeElement))},   // in the transcript and the comments they move around
   {key: "m", does: "Sound off or on", run() { muted = !muted; asks(muted ? "mute" : "unMute"); tip(muted ? "Muted" : `Volume ${Math.round(loud)}%`) }, when: watching},
   {key: "f", does: "Full screen, or back", run: press("full"), when: watching},
   {key: "s", does: "Set the pace, or not", run: press("paceon", () => now.pace.on ? $("wordsnow").textContent : "Normal speed"), when: watching},
@@ -441,7 +514,8 @@ function draw() { ({foryou: drawForYou, search: drawSearch, newest: drawNewest, 
 async function load(show = true) {   // without show, the page stays as it is, so nothing moves under his hand
   let at, got
   do { at = changes; got = await api("state?count=" + count) } while (at !== changes)   // something was sent meanwhile, so this may be from before it
-  now = got
+  if (now && got.page !== now.page && !$("box").open && !unsaved() && !$("which").value.trim()) { location.reload(); return new Promise(() => {}) }   // the app was updated since this page was opened, and the two may not understand each other
+  now = {...got, page: now ? now.page : got.page}
   $("away").hidden = !now.away
   if (now.away) $("away").textContent = `YouTube can't be reached right now${now.away.since ? `, last time was ${ago(now.away.since)}` : ""}. What's here still works, and it keeps trying.`
   if (show) draw()
@@ -466,7 +540,7 @@ async function arrive() {   // from the front page, straight to one video. The a
 }
 document.querySelector("header a").onclick = e => { e.preventDefault(); if (location.hash.length > 1) location.hash = ""; else turn() }
 setInterval(() => { if (!document.hidden && !$("box").open && (!now || part === "foryou" && !now.best.length)) load(!now).then(() => part === "foryou" && now.best.length && draw()).catch(() => {}) }, 5000)
-const renew = () => { if (!document.hidden && !$("box").open) load(false).then(() => part === "me" && !$("gone").contains(document.activeElement) && drawMe()).catch(() => {}) }
+const renew = () => { if (!document.hidden && !$("box").open) load(false).then(() => { if (part === "me" && !$("gone").contains(document.activeElement)) drawMe(); if (part === "foryou" && !$("pile")?.querySelector(".undo")) drawPile() }).catch(() => {}) }
 setInterval(renew, 300000); addEventListener("visibilitychange", renew)   // also on coming back to it, as another device may have changed something
 arrive()
 </script>

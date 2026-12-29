@@ -55,6 +55,10 @@ class YouTube(BaseHTTPRequestHandler):
             said = 200, "text/html", channel_page(self.path.split("/")[-1])
         if said is None and self.path.startswith(("/i.ytimg.com/", "/yt3.")):
             said = 200, "image/jpeg", JPEG
+        if isinstance(said, list):   # one answer after the other
+            said = said.pop(0) if said else None
+            if said is None:
+                said = 200, "text/xml", feed(self.path.split("=")[1], "Late", [(vid("late"), "At last", "", 1, False)])
         code, kind, body = said or (404, "text/html", b"")
         self.send_response(code)
         self.send_header("Location" if 300 <= code < 400 else "Content-Type", kind)
@@ -250,12 +254,15 @@ class Running(unittest.TestCase):
             self.assertEqual(call("GET", "/api/transcript/abcdefghij4")[0], 503)
         self.assertEqual(sum("get_panel" in a for a in ASKED), 6)
         self.assertEqual(state()["pace"], {"on": False, "speed": 3})
-        for asked, kept in ((99, 8), (0, 1), (4.26, 4.3)):
+        for asked, kept in ((99, 12), (0, 1), (4.26, 4.3)):
             post("/api/pace", on=True, speed=asked)
             self.assertEqual(state()["pace"], {"on": True, "speed": kept})
         for bad in ("fast", None):
             self.assertEqual(post("/api/pace", on=True, speed=bad)[0], 400, bad)
         self.assertEqual(state()["pace"], {"on": True, "speed": 4.3})
+
+    def test_page_notices_an_update(self):
+        self.assertEqual(state()["page"], sha256(open("index.html", "rb").read()).hexdigest()[:12])
 
     def test_new(self):
         self.assertEqual(call("GET", "/api/video/zzzzzzzzzzz")[0], 404)
@@ -269,6 +276,37 @@ class Running(unittest.TestCase):
         self.assertNotIn(id_, [v["open"][6:] for v in call("GET", "/api/new")[1]])
         self.assertEqual(call("GET", "/api/video/" + id_)[1]["watched"], 1)
 
+    def test_carrying_on(self):
+        follow(chan("a"))
+        one, two, three = [v["id"] for v in state()["newest"]][:3]
+        pile = lambda: [(v["id"], v["place"]) for v in state()["going"]]
+        at = lambda id_, place, length=1000: post("/api/place", video=id_, place=place, length=length)
+        self.assertEqual((at(one, 5)[1], pile()), ({"watched": 0}, []))   # only looked at
+        at(one, 300.5), at(two, 40)
+        self.assertEqual(pile(), [(two, 40), (one, 300.5)])   # the last one first
+        at(one, 310), at(two, 3)
+        self.assertEqual(pile(), [(one, 310), (two, 40)])   # back at the start by accident keeps the place
+        s = state()
+        self.assertFalse({one, two} & {v["id"] for v in s["best"]})
+        self.assertFalse({one, two} & {v["open"][6:] for v in call("GET", "/api/new")[1]})
+        self.assertTrue({one, two} <= {v["id"] for v in s["newest"]})
+        self.assertTrue(s["going"][0]["title"] and s["going"][0]["name"] and s["going"][0]["length"] == 1000)
+        post("/api/mark", video=two, watched=1)
+        self.assertEqual(pile(), [(one, 310)])
+        post("/api/mark", video=two, watched=0)
+        self.assertEqual(dict(pile())[two], 40)   # undone, with its place
+        post("/api/mark", video=two, liked=-1)
+        self.assertEqual(pile(), [(one, 310)])
+        self.assertEqual((at(one, 940)[1], at(one, 960)[1], pile()), ({"watched": 0}, {"watched": 1}, []))
+        self.assertIn(one, [v["id"] for v in state()["gone"]])
+        self.assertEqual((at(one, 100)[1], pile()), ({"watched": 0}, [(one, 100)]))   # once more
+        self.assertEqual((at(three, 9000, 10000)[1], at(three, 9890, 10000)[1]), ({"watched": 0}, {"watched": 1}))   # a long one, two minutes from its end
+        for place, length in ((-1, 10), (5, 0), ("x", 10), (None, 10), (float("nan"), 10), (5, float("inf"))):
+            self.assertEqual(at(one, place, length)[0], 400, (place, length))
+        self.assertEqual(at("zzzzzzzzzzz", 50)[0], 404)
+        post("/api/unfollow", id=chan("a"))
+        self.assertEqual((pile(), call("GET", "/api/video/" + one)[0]), ([(one, 100)], 200))   # stays, though the channel is gone
+
     def test_search(self):
         at, id_, ch = "/www.youtube.com/youtubei/v1/search", "abcdefghij1", chan("someone")
         one = lambda i, **more: {"videoRenderer": {"videoId": i, "title": {"runs": [{"text": "<b>How</b> it"}, {"text": " works"}]}, "ownerText": {"runs": [{"text": "Some One", "navigationEndpoint": {"browseEndpoint": {"browseId": ch}}}]},
@@ -277,16 +315,55 @@ class Running(unittest.TestCase):
         SAY[at] = 200, "application/json", json.dumps({"contents": [one(id_), one("../../../etc"), one("abcdefghij2", publishedTimeText=None, lengthText=None), one("abcdefghij3", ownerText={}), {"videoRenderer": {}}, one(id_)]}).encode()
         self.assertEqual(call("GET", "/picture/video/" + id_)[0], 404)
         code, got = call("POST", "/api/search", {"words": " How  it works "})[:2]
-        self.assertEqual((code, [(v["id"], v["title"], v["name"], v["channel"], v["long"], v["liked"]) for v in got]), (200, [(id_, "<b>How</b> it works", "Some One", ch, "35:53", 0), ("abcdefghij2", "<b>How</b> it works", "Some One", ch, "", 0)]))
-        self.assertTrue(abs(time.time() - got[0]["at"] - 2 * 365.25 * 86400) < 100 and got[1]["at"] is None)
+        self.assertEqual((code, [(v["id"], v["title"], v["name"], v["channel"], v["long"], v["liked"]) for v in got["videos"]]), (200, [(id_, "<b>How</b> it works", "Some One", ch, "35:53", 0), ("abcdefghij2", "<b>How</b> it works", "Some One", ch, "", 0)]))
+        self.assertTrue(abs(time.time() - got["videos"][0]["at"] - 2 * 365.25 * 86400) < 100 and got["videos"][1]["at"] is None)
+        self.assertEqual(got["channels"], [])
         self.assertEqual(call("GET", "/picture/video/" + id_)[0], 200)   # what was found can be seen and marked
         post("/api/mark", video=id_, liked=1)
-        self.assertEqual([v["liked"] for v in call("POST", "/api/search", {"words": "how it works"})[1]], [1, 0])
+        self.assertEqual([v["liked"] for v in call("POST", "/api/search", {"words": "how it works"})[1]["videos"]], [1, 0])
         self.assertEqual(sum(a.startswith(at) for a in ASKED), 1)   # asked once
         self.assertFalse(any("works" in a for a in ASKED))
-        self.assertEqual(call("POST", "/api/search", {"words": "  "})[:2], (200, []))
+        self.assertEqual(call("POST", "/api/search", {"words": "  "})[:2], (200, {"channels": [], "videos": []}))
+        who = lambda id_, name, **more: {"channelRenderer": {"channelId": id_, "title": {"simpleText": name}, **more}}
+        a = chan("a")
+        SAY[at] = 200, "application/json", json.dumps({"contents": [who(a, "<i>A</i>", thumbnail={"thumbnails": [{"url": "//yt3.ggpht.com/small"}, {"url": "//yt3.ggpht.com/face"}]}, subscriberCountText={"simpleText": "@a"}, videoCountText={"simpleText": "2M subscribers"}),
+            who("../../../etc", "Bad"), who(ch, ""), who(ch, "Some One", thumbnail={"thumbnails": [{"url": "http://127.0.0.1/x"}]}), who(a, "Again"), one(id_)]}).encode()
+        SAY["/yt3.ggpht.com/face"] = 200, "image/jpeg", b"\xff\xd8\xffface"
+        self.assertEqual(call("GET", "/picture/channel/" + a)[0], 404)
+        got = call("POST", "/api/search", {"words": "a"})[1]
+        self.assertEqual([(c["id"], c["size"]) for c in got["channels"]], [(a, "2M subscribers"), (ch, "")])
+        self.assertEqual(len(got["videos"]), 1)
+        self.assertEqual([call("GET", "/picture/channel/" + i)[0] for i in (a, ch)], [200, 404])   # its picture, but only from YouTube's hosts
+        SAY.pop("/www.youtube.com/")
+        self.assertEqual(follow(a)[0], 200)
+        self.assertIn(a, [c["id"] for c in state()["channels"]])
         SAY[at] = 429, "text/html", b""
         self.assertEqual(call("POST", "/api/search", {"words": "other"})[0], 503)
+
+    def test_comments(self):
+        at, first, id_ = "/www.youtube.com/youtubei/v1/next", "tokentokentoken1", "abcdefghij1"
+        SAY["/www.youtube.com/"] = 200, "text/html", b'"INNERTUBE_CLIENT_VERSION":"2.1"'
+        said = lambda key, text, **more: {"commentEntityPayload": {"key": key, "properties": {"content": {"content": text}, "publishedTime": "7 years ago"}, "author": {"displayName": "@who", "isCreator": key == "k2"}, "toolbar": {"likeCountNotliked": "78K", "replyCount": "3"}, **more}}
+        thread = lambda key, **more: {"commentThreadRenderer": {"commentViewModel": {"commentViewModel": {"commentKey": key, **more}}, "replies": {"x": {"token": "repliesreplies" + key}}}}
+        SAY[at] = 200, "application/json", json.dumps({
+            "contents": [{"itemSectionRenderer": {"sectionIdentifier": "other", "x": {"token": "wrongwrongwrong"}}}, {"itemSectionRenderer": {"sectionIdentifier": "comment-item-section", "x": {"token": first}}}],
+            "a": {"continuationItems": [{"commentsHeaderRenderer": {"countText": {"runs": [{"text": "2,464"}, {"text": " Comments"}]}}}]},
+            "b": {"continuationItems": [thread("k2", pinnedText={"x": 1}), thread("k1"), thread("gone"), {"commentViewModel": {"commentKey": "k3"}}, {"continuationItemRenderer": {"x": {"token": "nextnextnextnext"}}}]},
+            "c": [said("k1", "<b>One</b>\n3:21"), said("k2", "Two"), said("k3", "A reply"), said("k4", "Not listed")]}).encode()
+        ask = lambda **q: call("POST", "/api/comments", q)
+        code, got = ask(video=id_)[:2]
+        self.assertEqual((code, got["count"], got["more"], [(c["text"], c["creator"], c["pinned"], c["more"]) for c in got["comments"]]), (200, "2,464", "nextnextnextnext",
+            [("Two", True, True, "repliesrepliesk2"), ("<b>One</b>\n3:21", False, False, "repliesrepliesk1"), ("A reply", False, False, None)]))
+        self.assertEqual({k: got["comments"][0][k] for k in ("name", "likes", "replies", "ago")}, {"name": "@who", "likes": "78K", "replies": "3", "ago": "7 years ago"})
+        ask(video=id_)
+        self.assertEqual(sum(a.startswith(at) for a in ASKED), 2)   # the page and its comments, then kept for a while
+        self.assertEqual(ask(video=id_, more="nextnextnextnext")[0], 200)
+        self.assertEqual(sum(a.startswith(at) for a in ASKED), 3)
+        self.assertEqual([ask(video=v, more=m)[0] for v, m in (("nope", None), (id_, "short"), (id_, "a b" * 9), (id_, 5), (id_, ["x" * 20]))], [400] * 5)
+        SAY[at] = 200, "application/json", b"{}"
+        self.assertEqual(ask(video="abcdefghij2")[1], {"count": "", "comments": [], "more": None})   # turned off
+        SAY[at] = 429, "text/html", b""
+        self.assertEqual(ask(video="abcdefghij3")[0], 503)
 
     def test_sponsored_parts(self):
         id_ = "abcdefghij1"
@@ -321,6 +398,27 @@ class Running(unittest.TestCase):
         time.sleep(1)
         self.assertLess(len(ASKED), 12)   # slower after each failure
         self.assertGreater(float(self.db(f"SELECT due - {time.time()} FROM channels WHERE id = '{a}'")[0]), 300)
+
+    def test_follow_while_youtube_fails_now_and_then(self):
+        until(lambda: state()["loading"] == 0)
+        a, b, c, no = chan("a"), chan("b"), chan("c"), (503, "text/html", b"")
+        where = "/www.youtube.com/feeds/videos.xml?channel_id="
+        SAY[where + a] = [no, no, no, no]
+        self.assertEqual(follow(a), (200, {"id": a, "name": "Late"}))   # the fifth time it works
+        SAY["/www.youtube.com/"] = 200, "text/html", b'"INNERTUBE_CLIENT_VERSION":"2.1"'
+        SAY["/www.youtube.com/youtubei/v1/search"] = 200, "application/json", json.dumps({"contents": [{"channelRenderer": {"channelId": b, "title": {"simpleText": "Bee"}}}]}).encode()
+        call("POST", "/api/search", {"words": "bee"})
+        SAY[where + b] = SAY[where + c] = no
+        ASKED.clear()
+        self.assertEqual(follow(b), (200, {"id": b, "name": "Bee", "waiting": 1}))
+        self.assertEqual(sum(p.startswith(where) for p in ASKED), 5)
+        self.assertEqual([(x["name"], bool(x["good"])) for x in state()["channels"]], [("Bee", False), ("Late", True)])
+        self.assertTrue(30 < float(self.db(f"SELECT due - {time.time()} FROM channels WHERE id = '{b}'")[0]) < 300)   # tried again soon
+        self.assertEqual(follow(c)[0], 503)   # nothing shows that this one exists
+        SAY.pop(where + b), SAY.pop("/www.youtube.com/")
+        self.db(f"UPDATE channels SET due = 0 WHERE id = '{b}'")
+        until(lambda: all(x["good"] for x in state()["channels"]))
+        self.assertIn("Name of " + b[-4:], [v["name"] for v in state()["newest"]])
 
     def test_missing_channels_are_not_youtube_being_away(self):
         until(lambda: state()["loading"] == 0)

@@ -22,12 +22,15 @@ YouTube videos picked for you: from the channels you follow, what you write abou
 - **About me** saves only what changed, so two open devices don't undo each other. If the bio changed on both, it asks which one to keep.
 - **Pictures** come through this server, only from YouTube's picture hosts, and the newest few hundred stay in memory.
 - **Nothing from Google loads until you play something.** Then YouTube's own player opens. YouTube refuses to play without knowing which site
-  asks, so that one frame sends the site's address, without the page. A minute of real playing, or reaching the end, counts as watched.
+  asks, so that one frame sends the site's address, without the page. Reaching the end counts as watched.
+- **Carry on watching**: once 10 seconds in, a video waits in its own pile at the top, and opens where you stopped, on any device. It leaves
+  the pile near its end, or with Watched or Not for me. The last 50 are shown.
 - **Sponsored parts are skipped**, with a way back, where viewers have marked them. Uses SponsorBlock data from https://sponsor.ajay.app/
   (CC BY-NC-SA 4.0). It is sent 4 letters of a scrambled video ID, which many videos share. Only `sponsor` parts, not a channel's own adverts.
-- **Your pace**: videos speed up and slow down so that you hear a set number of words per second, from 1 to 8, up to YouTube's limit of 2×. It counts syllables in
+- **Your pace**: videos speed up and slow down so that you hear a set number of words per second, from 1 to 8, up to YouTube's limit of 2×. With the small Chrome extension in `faster/` it goes to 12, and 4×: open chrome://extensions, turn on Developer mode, press Load unpacked and choose that folder. Only computers can have it. It counts syllables in
   the transcript, which the server asks YouTube for as its "Show transcript" button does, and which can also be read and clicked under the video.
-- **Search** at the top looks through all of YouTube, when you ask and not before.
+- **Comments** are under each video, fetched by the server when you scroll to them, the best first. A time in one, such as 3:21, goes there.
+- **Search** at the top looks through all of YouTube, when you ask and not before. Channels that match come first, each with a Follow button.
 - **Shortcuts** go through the shared tab bar's `window.keys`, and `?` lists them; without the bar there are none. A click on the video gives the
   keyboard to YouTube's player, so the page takes it back, except from who went in with Tab. YouTube's own buttons, menus and bar still work.
 - **Everything kept** is in one SQLite file in the volume.

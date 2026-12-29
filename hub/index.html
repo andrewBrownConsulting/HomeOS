@@ -20,7 +20,7 @@
   .saved { margin-top: auto; padding-top: 14px; }
   .late { color: #fca5a5; }
   h2 { margin: 36px 0 12px; font-size: 16px; }
-  #new { margin-bottom: 36px; } #new .line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 8px; } #new h2 { margin: 0; font-size: 20px; }
+  #new .line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 14px; } #new h1 { margin: 0; }
   button { font: inherit; font-weight: 600; min-height: 40px; padding: 0 16px; border: 0; border-radius: 20px; background: #2a2a36; color: #fff; cursor: pointer; } #kinds { display: flex; gap: 8px; } [aria-pressed="true"] { background: #fff; color: #0b0b10; }
   #feed { margin: 0; padding: 0; list-style: none; } #feed a { display: flex; align-items: center; gap: 14px; padding: 8px; margin: 0 -8px; border-radius: 14px; color: #fff; text-decoration: none; } #feed a:hover { background: #1c1c26; }
   .pic { flex: none; width: 112px; height: 64px; display: grid; place-items: center; border-radius: 10px; background: #2a2a36; overflow: hidden; color: #b4b4c0; font-size: 13px; } .pic img { width: 100%; height: 100%; object-fit: contain; } .Videos img, .News img { object-fit: cover; }
@@ -39,16 +39,16 @@
 <body>
 <script src="/tabs.js"></script>
 <main>
-  <h1>HomeOS</h1>
+  <h1 id="head">HomeOS</h1>
   <p id="note" role="alert" hidden></p>
-  <section id="new" aria-labelledby="newhead" hidden><div class="line"><h2 id="newhead">What's new</h2><div id="kinds" role="group" aria-label="Show"></div></div><ul id="feed"></ul><p class="soft" id="quiet" role="status" hidden></p><button id="more" hidden>Show more</button></section>
-  <ul id="apps"></ul>
+  <section id="new" aria-labelledby="newhead" hidden><div class="line"><h1 id="newhead">What's new</h1><div id="kinds" role="group" aria-label="Show"></div></div><ul id="feed"></ul><p class="soft" id="quiet" role="status" hidden></p><button id="more" hidden>Show more</button></section>
+  <div id="home"><ul id="apps"></ul>
   <section id="server" hidden><h2>Server</h2><div class="meters">
     <div><p><span>Memory</span><span class="soft" id="memory"></span></p><meter id="m" aria-label="Memory used" max="1" high="0.85" optimum="0"></meter></div>
     <div><p><span>Disk</span><span class="soft" id="disk"></span></p><meter id="d" aria-label="Disk used" max="1" high="0.85" optimum="0"></meter></div>
     <div id="boxed" hidden><p><span>Storage Box</span><span class="soft" id="box"></span></p><meter id="b" aria-label="Storage Box used" max="1" high="0.85" optimum="0"></meter></div>
   </div></section>
-  <footer><a href="https://andrewbrownconsulting.github.io/HomeOS/running/">What it costs</a></footer>
+  <footer><a href="https://andrewbrownconsulting.github.io/HomeOS/running/">What it costs</a></footer></div>
 </main>
 <script>
 const $ = id => document.getElementById(id)
@@ -62,21 +62,23 @@ const APPS = {   // an app that isn't here still gets a tile, with its own name
 const OTHER = '<rect x="6" y="6" width="28" height="28" rx="7"/>'
 const size = n => n < 1e12 ? (n / 1e9).toFixed(n < 1e10 ? 1 : 0) + " GB" : (n / 1e12).toFixed(1) + " TB"
 const ago = at => { const s = Date.now() / 1000 - at, f = new Intl.RelativeTimeFormat("en", {numeric: "auto"}); for (const [n, unit] of [[2592000, "month"], [604800, "week"], [86400, "day"], [3600, "hour"]]) if (s >= n) return f.format(-Math.floor(s / n), unit); return "just now" }
-// What's new. Each app says what it has, and this mixes them, newest first. Titles come from strangers, so they only go in as text.
+// What's new, on its own page. Each app says what it has, and this mixes them, newest first. Titles come from strangers, so they only go in as text.
 const FEEDS = {paper: "News", watch: "Videos", shelf: "Podcasts"}, el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
-let items = [], silent = [], kind = "All", many = 8
+let items = [], silent = [], kind = "All", many = 20
+const onNew = () => location.hash === "#whats-new"
+function page() { const n = onNew(); $("new").hidden = !n; $("home").hidden = $("head").hidden = n; document.title = n ? "What's new" : "HomeOS" }
 async function gather(apps) {
   const mine = apps.filter(a => FEEDS[a.name] && a.at[0] === "/")
   const got = await Promise.all(mine.map(a => fetch(a.at + "api/new", {signal: AbortSignal.timeout(8000)}).then(r => { if (r.redirected || !r.ok) throw 0; return r.json() }).then(list => list.map(i => ({...i, kind: FEEDS[a.name], base: a.at}))).catch(() => null)))
   silent = mine.filter((_, i) => !got[i]).map(a => FEEDS[a.name])
   items = got.flatMap(l => l || []).sort((a, b) => b.at - a.at)
-  drawNew(); $("new").hidden = !mine.length
+  drawNew()
 }
 function drawNew() {
   const kinds = ["All", ...Object.values(FEEDS).filter(k => items.some(i => i.kind === k))]
   if (!kinds.includes(kind)) kind = "All"
   const some = items.filter(i => kind === "All" || i.kind === kind), had = document.activeElement?.dataset?.key
-  $("kinds").replaceChildren(...(kinds.length > 2 ? kinds.map(k => { const b = el("button", {textContent: k, onclick: () => { kind = k; many = 8; drawNew() }}); b.dataset.key = "kind " + k; b.setAttribute("aria-pressed", k === kind); return b }) : []))
+  $("kinds").replaceChildren(...(kinds.length > 2 ? kinds.map(k => { const b = el("button", {textContent: k, onclick: () => { kind = k; many = 20; drawNew() }}); b.dataset.key = "kind " + k; b.setAttribute("aria-pressed", k === kind); return b }) : []))
   $("feed").replaceChildren(...some.slice(0, many).map(i => {
     const pic = el("span", {className: "pic " + i.kind}, el("span", {textContent: i.kind})); if (i.picture) pic.append(el("img", {src: i.base + i.picture, alt: "", loading: "lazy", onerror() { this.remove() }}))
     const a = el("a", {href: i.base + i.open}, pic, el("span", {className: "what"}, el("b", {textContent: i.title}), el("span", {className: "soft", textContent: [i.from, kind === "All" && i.kind.replace(/s$/, i.kind === "News" ? "s" : ""), ago(i.at)].filter(Boolean).join(" · ")}))); a.dataset.key = i.base + i.open
@@ -85,7 +87,7 @@ function drawNew() {
   $("quiet").hidden = !$("quiet").textContent; $("more").hidden = some.length <= many
   if (had) [...document.querySelectorAll("[data-key]")].find(e => e.dataset.key === had)?.focus({preventScroll: true})
 }
-$("more").onclick = () => { const at = many; many += 12; drawNew(); $("feed").querySelectorAll("a")[at]?.focus({preventScroll: true}) }
+$("more").onclick = () => { const at = many; many += 20; drawNew(); $("feed").querySelectorAll("a")[at]?.focus({preventScroll: true}) }
 function saved(at) {
   if (!at) return ["Not backed up yet", true]
   const then = new Date(at * 1000), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(then).setHours(0, 0, 0, 0)) / 864e5)
@@ -106,7 +108,7 @@ async function show() {
     const r = await fetch("/api/hub")
     if (r.redirected || !r.ok) throw 0
     const s = await r.json()
-    await gather(s.apps)   // before the rest is drawn, so nothing jumps
+    if (onNew()) gather(s.apps)   // the apps are only asked when he looks
     const at = [...$("apps").querySelectorAll("a")].indexOf(document.activeElement)
     $("apps").replaceChildren(...s.apps.map(tile)); if (at >= 0) $("apps").querySelectorAll("a")[at]?.focus()
     for (const [id, text, v] of [["m", "memory", s.memory], ["d", "disk", s.disk]]) { $(id).value = v.used / v.total; $(text).textContent = `${size(v.used)} of ${size(v.total)} used` }
@@ -115,7 +117,8 @@ async function show() {
     $("server").hidden = false; $("note").hidden = true
   } catch { $("note").textContent = "Can't reach the server right now. Reload to try again, or to log in."; $("note").hidden = false }
 }
-show()
+page(); show()
+addEventListener("hashchange", () => { page(); scrollTo(0, 0); show() })
 document.addEventListener("visibilitychange", () => document.hidden || show())
 </script>
 </body>

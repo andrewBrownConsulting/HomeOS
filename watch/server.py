@@ -31,7 +31,7 @@ PAGES = {"www.youtube.com", "consent.youtube.com"}   # in Europe YouTube sends v
 SPONSORS = {"sponsor.ajay.app"}   # SponsorBlock, where viewers mark the sponsored parts of videos
 PICTURES = {"i.ytimg.com", "yt3.googleusercontent.com", "yt3.ggpht.com"}
 HOUR, DAY = 3600, 86400
-KEPT, MARKS, FOLLOWS, CARDS = 40, 3000, 300, 20   # videos kept of each channel, marks kept, channels at most, cards in a taste test
+KEPT, MARKS, FOLLOWS, CARDS, PILE = 40, 3000, 300, 20, 50   # videos kept of each channel, marks kept, channels at most, cards in a taste test, videos in the pile he is watching
 CHOICE = 4000   # videos to choose from at most, over all channels, so that choosing stays quick
 BY_ID = "YouTube wouldn't show this server a channel there. If it is one, paste its ID instead: on YouTube open the channel, tap its description, then Share channel, then Copy channel ID. It starts with UC."
 AWAY = "YouTube can't be reached right now. Try again later."
@@ -170,9 +170,10 @@ CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT, picture TEX
 CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, channel TEXT, title TEXT, about TEXT, at REAL, short INT);
 CREATE INDEX IF NOT EXISTS by_channel ON videos (channel, at);
 CREATE TABLE IF NOT EXISTS marks (video TEXT PRIMARY KEY, channel TEXT, title TEXT, liked INT DEFAULT 0, watched INT DEFAULT 0, at REAL);
+CREATE TABLE IF NOT EXISTS places (id TEXT PRIMARY KEY, channel TEXT, title TEXT, name TEXT, at REAL, place REAL, length REAL, seen REAL);
 CREATE TABLE IF NOT EXISTS stories (video TEXT PRIMARY KEY, long TEXT, what TEXT);
 CREATE TABLE IF NOT EXISTS transcripts (video TEXT PRIMARY KEY, lines TEXT, at REAL);
-CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT);""")   # a mark keeps the title, so it still teaches when the video is gone
+CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT);""")   # a mark keeps the title, so it still teaches when the video is gone. A place, where he is in a video, keeps all it takes to show it
 
 
 def db(sql, *args):
@@ -198,16 +199,23 @@ def add_starters():
 MISSED = 0   # feeds that failed one after the other. A few in a row means YouTube, not a channel
 
 
-def update(id_):
+def update(id_, tries=1):
     """Reads one channel's feed. After a failure it waits longer each time."""
     global MISSED
     now = time.time()
     db("UPDATE channels SET due = ? WHERE id = ?", now + HOUR, id_)   # first, so that whatever goes wrong, and if nothing can be saved, YouTube isn't asked again and again
     try:
-        name, found = read_feed(id_)
+        for left in reversed(range(tries)):
+            try:
+                name, found = read_feed(id_)
+                break
+            except Away as e:   # some days YouTube fails three times in four, and is fine a second later
+                if not left or (e.args[0] or 0) < 500:
+                    raise
+                time.sleep(min(PACE, 1))
     except Away as e:
         MISSED += e.args[0] not in (404, 410)   # there YouTube did answer: the channel is gone
-        db("UPDATE channels SET fails = fails + 1, due = ? + min(?, 600 * (1 << min(fails, 8))) WHERE id = ?", now, DAY if e.args[0] else HOUR, id_)
+        db("UPDATE channels SET fails = fails + 1, due = ? + min(?, CASE WHEN good THEN 600 ELSE 120 END * (1 << min(fails, 8))) WHERE id = ?", now, DAY if e.args[0] else HOUR, id_)
         raise
     MISSED = 0
     with LOCK, DB:
@@ -228,6 +236,7 @@ def tidy():
     db(f"DELETE FROM stories WHERE video NOT IN (SELECT id FROM videos) AND video NOT IN ({','.join('?' * len(kept))})", *kept)
     db("DELETE FROM transcripts WHERE at < ? AND (lines = '[]' OR video NOT IN (SELECT id FROM videos))", time.time() - DAY)
     db("DELETE FROM marks WHERE video NOT IN (SELECT video FROM marks ORDER BY at DESC LIMIT ?)", MARKS)
+    db("DELETE FROM places WHERE id NOT IN (SELECT id FROM places ORDER BY seen DESC LIMIT ?)", PILE * 4)
 
 
 def keep_up():
@@ -407,7 +416,7 @@ def spent():
 
 def question(me, marks, followed):
     """What Claude gets to read, and the videos behind its numbers."""
-    done, everything = {m["video"] for m in marks if m["watched"] or m["liked"]}, candidates()
+    done, everything = {m["video"] for m in marks if m["watched"] or m["liked"]}, not_begun(candidates())
     likely = [v["id"] for v in rank(everything, me, marks, followed, time.time(), SHOWN // 5)]
     by_id = {v["id"]: v for v in everything}
     spread = sorted(everything, key=lambda v: (v["place"] - 5 * (v["channel"] in followed), -v["at"]))   # the newest of every channel first
@@ -582,11 +591,45 @@ def lesson(cards, followed):
 # ---- What the page asks for
 
 NOBODY = {"bio": "", "interests": []}
+with open(HERE + "/index.html", "rb") as f:
+    PAGE = sha256(f.read()).hexdigest()[:12]   # so that a page left open notices an update
 
 
 def pace():
     p = setting("pace", {"on": False, "speed": 3})
     return {"on": p["on"], "speed": p["speed"] if "speed" in p else max(1, min(round(p["words"] / 60, 1), 8))}   # it was words a minute at first
+
+
+def begun():
+    """What he is part-way through, the last one first, each with where he is, in seconds."""
+    return db("""SELECT p.*, coalesce(m.liked, 0) AS liked, 0 AS watched FROM places p LEFT JOIN marks m ON m.video = p.id
+                 WHERE NOT coalesce(m.watched, 0) AND coalesce(m.liked, 0) >= 0 ORDER BY p.seen DESC LIMIT ?""", PILE)
+
+
+def not_begun(videos):
+    going = {v["id"] for v in begun()}
+    return [v for v in videos if v["id"] not in going]
+
+
+def keep_place(video, place, length):
+    """Where he is in a video. Near the end it counts as watched: the last twentieth, though never more than two minutes."""
+    place, length = float(place), float(length)
+    if not (0 <= place < 1e6 and 0 < length < 1e6):
+        raise ValueError("bad place")
+    known = db("SELECT v.channel, v.title, c.name, v.at FROM videos v JOIN channels c ON c.id = v.channel WHERE v.id = ?", video) or db("SELECT channel, title, name, at FROM places WHERE id = ?", video) or ([FOUND[video]] if video in FOUND else [])
+    if not known:
+        raise Refused(404, "That video isn't here any more")
+    ended = length - place < min(120, length / 20)
+    with LOCK:
+        watched = bool(db("SELECT video FROM marks WHERE video = ? AND watched", video))
+        if not ended and place < 10:   # only looked at
+            return {"watched": int(watched)}
+        db("INSERT OR REPLACE INTO places VALUES (?, ?, ?, ?, ?, ?, ?, ?)", video, *(known[0][k] for k in ("channel", "title", "name", "at")), place, length, time.time())
+        if ended != watched:   # also back again, if he watches it once more
+            mark(video, watched=int(ended))
+        if ended:
+            db("DELETE FROM places WHERE id = ?", video)
+    return {"watched": int(ended)}
 
 
 def state(count):
@@ -595,7 +638,8 @@ def state(count):
     marked = {m["video"]: m for m in marks}
     what = {s["video"]: s["what"] for s in db("SELECT video, what FROM stories WHERE what != ''")} if CLAUDE else {}
     show = lambda v: {**{k: v.get(k) for k in ("id", "title", "channel", "name", "at", "short", "reason", "new")}, "what": what.get(v["id"]), "liked": marked.get(v["id"], {}).get("liked", 0), "watched": marked.get(v["id"], {}).get("watched", 0)}
-    videos, gone = candidates(), sorted((m for m in marks if m["watched"] or m["liked"] < 0), key=lambda m: -m["at"])[:30]
+    going = begun()
+    videos, gone = not_begun(candidates()), sorted((m for m in marks if m["watched"] or m["liked"] < 0), key=lambda m: -m["at"])[:30]
     first = picked(videos, marks, followed)
     best = (first + [v for v in rank(videos, me, marks, followed, time.time(), count + 1 + len(first)) if v["id"] not in {f["id"] for f in first}])[:count + 1]
     claude = {"at": setting("picks", {"at": 0})["at"], "spent": round(spent()["sum"], 2), "monthly": MONTHLY, "trouble": TROUBLE} if CLAUDE else None
@@ -603,13 +647,13 @@ def state(count):
     loading = db("SELECT count(*) AS n FROM channels WHERE starter AND NOT good AND NOT fails")[0]["n"]
     unmatched = [] if loading else [i for i, roots in wishes(me)[0] if not any(suits(i, roots, tells(v), v["channel"])[2] for v in videos)]
     good = db("SELECT max(good) AS at FROM channels")[0]["at"]
-    return {"me": me, "pace": pace(), "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
+    return {"page": PAGE, "me": me, "pace": pace(), "going": [{**v, "what": what.get(v["id"])} for v in going], "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
             "gone": [{"id": m["video"], "title": m["title"], "liked": m["liked"], "watched": m["watched"]} for m in gone], "unmatched": unmatched, "taste": [{**c, "what": what.get(c["id"])} for c in cards], "lesson": lesson(cards, followed), "loading": loading, "claude": claude, "away": {"since": good} if MISSED > 2 else None}
 
 
 def new():
-    """For the front page: the latest from the channels he follows, or else what suits him, without what he has seen or refused."""
-    done = {m["video"] for m in db("SELECT video FROM marks WHERE watched OR liked < 0")}
+    """For the front page: the latest from the channels he follows, or else what suits him, without what he has seen, begun or refused."""
+    done = {m["video"] for m in db("SELECT video FROM marks WHERE watched OR liked < 0")} | {v["id"] for v in begun()}
     found = db("SELECT v.*, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE c.followed AND NOT v.short ORDER BY v.at DESC LIMIT 200")
     if not found:
         found = sorted(rank(candidates(), setting("me", NOBODY), db("SELECT * FROM marks"), set(), time.time(), 20), key=lambda v: -v["at"])
@@ -617,7 +661,7 @@ def new():
 
 
 def one(video):
-    found = db("SELECT v.id, v.title, v.channel, v.at, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE v.id = ?", video)
+    found = db("SELECT v.id, v.title, v.channel, v.at, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE v.id = ?", video) or db("SELECT id, title, channel, at, name FROM places WHERE id = ?", video)
     if not found:
         raise Refused(404, "That video isn't here any more")
     marks = db("SELECT liked, watched FROM marks WHERE video = ?", video) or [{"liked": 0, "watched": 0}]
@@ -633,19 +677,24 @@ def follow(what):
     if not db("SELECT id FROM channels WHERE id = ? AND good", id_):
         db("INSERT INTO channels (id, name, since) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING", id_, id_, time.time())
         try:
-            update(id_)
+            update(id_, 5)
         except Away as e:
-            if not db("SELECT starter FROM channels WHERE id = ?", id_)[0]["starter"]:
-                db("DELETE FROM channels WHERE id = ? AND NOT followed", id_)
-            raise Refused(503, "YouTube gives no videos for that channel. Check it, or try again later." if e.args[0] else AWAY) from None
+            name = NAMES.get(id_) or next((v["name"] for v in list(FOUND.values()) if v["channel"] == id_), "") or (what.strip() if picture and what.strip().startswith("@") else "A new channel" if picture else "")
+            if name and (e.args[0] or 0) >= 500:   # YouTube has just shown that it exists: its videos come when they can be read
+                db("UPDATE channels SET name = CASE WHEN name = id THEN ? ELSE name END WHERE id = ?", name, id_)
+            else:
+                if not db("SELECT starter FROM channels WHERE id = ?", id_)[0]["starter"]:
+                    db("DELETE FROM channels WHERE id = ? AND NOT followed", id_)
+                raise Refused(503, "YouTube gives no videos for that channel. Check it, or try again later." if e.args[0] else AWAY) from None
     db("UPDATE channels SET followed = 1, since = ?, picture = coalesce(?, picture), due = min(due, ?) WHERE id = ?", time.time(), picture, time.time() + HOUR, id_)
-    return db("SELECT id, name FROM channels WHERE id = ?", id_)[0]
+    got = db("SELECT id, name, good FROM channels WHERE id = ?", id_)[0]
+    return {"id": got["id"], "name": got["name"], **({} if got["good"] else {"waiting": 1})}
 
 
 def mark(video, liked=None, watched=None):
     if liked not in (None, -1, 0, 1) or watched not in (None, 0, 1):
         raise ValueError("bad mark")
-    known = db("SELECT channel, title FROM videos WHERE id = ? UNION SELECT channel, title FROM marks WHERE video = ?", video, video)
+    known = db("SELECT channel, title FROM videos WHERE id = ? UNION SELECT channel, title FROM marks WHERE video = ? UNION SELECT channel, title FROM places WHERE id = ?", video, video, video)
     known = known or [FOUND[video]] if video in FOUND else known
     if not known:
         raise Refused(404, "That video isn't here any more")
@@ -698,9 +747,9 @@ SEEN, SEEN_LOCK, SEEN_MOST, FETCHING = OrderedDict(), threading.Lock(), 24 * 2**
 
 def picture(kind, id_):
     if kind == "channel":
-        addresses = [c["picture"] for c in db("SELECT picture FROM channels WHERE id = ?", id_) if c["picture"]]
+        addresses = [c["picture"] for c in db("SELECT picture FROM channels WHERE id = ?", id_) if c["picture"]] or [FACES[i] for i in [id_] if i in FACES]
     else:
-        known = db("SELECT id FROM videos WHERE id = ?", id_) or any(c["id"] == id_ for c in setting("taste", [])) or id_ in FOUND
+        known = db("SELECT id FROM videos WHERE id = ? UNION SELECT id FROM places WHERE id = ?", id_, id_) or any(c["id"] == id_ for c in setting("taste", [])) or id_ in FOUND
         addresses = [f"https://i.ytimg.com/vi/{id_}/{size}.jpg" for size in ("hq720" if kind == "big" else "sddefault", "hqdefault")] if known else []
     with SEEN_LOCK:
         if (kind, id_) in SEEN:
@@ -751,6 +800,9 @@ def inside(o, key):
             yield from inside(v, key)
 
 
+MORE = r"[A-Za-z0-9_%=-]{10,4000}"   # what YouTube gives to ask for the next ones with
+
+
 @lru_cache(1)
 def version(day):
     """What YouTube's own page calls itself today. Its transcripts are asked for in that name."""
@@ -787,7 +839,33 @@ def transcript(id_):
     return lines
 
 
-FOUND = {}   # what the last searches found, by ID, so that those can be shown, liked and refused too
+@lru_cache(200)
+def comments(id_, more, quarter):
+    """What people wrote under a video, the best first, 20 at a time, as YouTube's own page asks for it. `more` is what YouTube gave for the next ones, or for the replies to one."""
+    def ask(**what):
+        return json.loads(fetch("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", PAGES, 2**24, ask={"context": {"client": {"clientName": "WEB", "clientVersion": version(time.time() // DAY), "hl": "en"}}, **what})[0])
+    token = lambda x: next((t for t in inside(x, "token") if isinstance(t, str) and re.fullmatch(MORE, t)), None)
+    try:
+        if not more and not (more := token([s for s in inside(ask(videoId=id_), "itemSectionRenderer") if s.get("sectionIdentifier") == "comment-item-section"])):
+            return {"count": "", "comments": [], "more": None}   # turned off
+        got = ask(continuation=more)
+    except (Away, ValueError):
+        raise Refused(503, "The comments can't be reached right now") from None
+    written, found, after = {c.get("key"): c for c in inside(got, "commentEntityPayload")}, [], None
+    for item in (i for items in inside(got, "continuationItems") for i in items):
+        c = written.get(next(inside(item, "commentKey"), None))
+        if "continuationItemRenderer" in item:
+            after = token(item)
+        elif c and (text := str(((c.get("properties") or {}).get("content") or {}).get("content") or "").strip()[:10000]):
+            by, bar = c.get("author") or {}, c.get("toolbar") or {}
+            short = lambda x: str(x or "").strip()[:60]
+            found.append({"name": short(by.get("displayName")), "creator": by.get("isCreator") is True, "text": text, "ago": short(c["properties"].get("publishedTime")),
+                          "likes": short(bar.get("likeCountNotliked")), "pinned": any(inside(item, "pinnedText")), "replies": short(bar.get("replyCount")), "more": token((item.get("commentThreadRenderer") or {}).get("replies"))})
+    count = next(inside(got, "commentsHeaderRenderer"), {}).get("countText") or {}
+    return {"count": next(iter(re.findall(r"[\d,.]+[KMB]?", "".join(str(r.get("text")) for r in count.get("runs") or []))), ""), "comments": found, "more": after}
+
+
+FOUND, FACES, NAMES = {}, {}, {}   # the videos the last searches found, by ID, so that those can be shown, liked and refused too, and the pictures and names of the channels
 
 
 @lru_cache(50)
@@ -805,19 +883,31 @@ def search(words, hour):
             age = re.search(r"(\d+) (minute|hour|day|week|month|year)s? ago", text(v.get("publishedTimeText")))
             found[id_] = {"id": id_, "title": text(v["title"]), "channel": channel, "name": text(v["ownerText"]), "long": text(v.get("lengthText")),
                           "at": time.time() - int(age[1]) * {"minute": 60, "hour": HOUR, "day": DAY, "week": 7 * DAY, "month": 30.5 * DAY, "year": 365.25 * DAY}[age[2]] - 60 if age else None}
+    channels = {}
+    for c in inside(got, "channelRenderer"):
+        id_, face = str(c.get("channelId")), next((str(t.get("url")) for t in reversed((c.get("thumbnail") or {}).get("thumbnails") or [])), "")
+        if re.fullmatch(r"UC[A-Za-z0-9_-]{22}", id_) and text(c.get("title")) and id_ not in channels and len(channels) < 3:
+            NAMES.pop(id_, None)
+            NAMES[id_] = text(c["title"])
+            channels[id_] = {"id": id_, "name": text(c["title"]), "size": next((t for t in (text(c.get("subscriberCountText")), text(c.get("videoCountText"))) if "subscriber" in t), "")}   # YouTube puts it in either
+            if face:
+                FACES.pop(id_, None)
+                FACES[id_] = "https:" + face if face.startswith("//") else face
     for id_, v in found.items():
         FOUND.pop(id_, None)
         FOUND[id_] = v
-    for id_ in list(FOUND)[:-500]:
-        FOUND.pop(id_, None)
-    return list(found.values())
+    for kept, most in ((FOUND, 500), (FACES, 200), (NAMES, 200)):
+        for id_ in list(kept)[:-most]:
+            kept.pop(id_, None)
+    return {"channels": list(channels.values()), "videos": list(found.values())}
 
 
 def look_for(words):
     if not (words := " ".join(words.split())[:200]):
-        return []
+        return {"channels": [], "videos": []}
     marks = {m["video"]: m for m in db("SELECT video, liked, watched FROM marks")}
-    return [{**v, "liked": marks.get(v["id"], {}).get("liked", 0), "watched": marks.get(v["id"], {}).get("watched", 0)} for v in search(words.lower(), time.time() // HOUR)]
+    got = search(words.lower(), time.time() // HOUR)
+    return {**got, "videos": [{**v, "liked": marks.get(v["id"], {}).get("liked", 0), "watched": marks.get(v["id"], {}).get("watched", 0)} for v in got["videos"]]}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -906,12 +996,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, follow(str(q["what"])[:500]))
         if path == "/api/search":   # not in the address, so that it stays out of any log
             return self.reply(200, look_for(str(q["words"])))
+        if path == "/api/comments":
+            video, more = str(q["video"]), q.get("more")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video) or more is not None and not re.fullmatch(MORE, str(more)):
+                raise ValueError("bad comments")
+            return self.reply(200, comments(video, more, time.time() // 900))
         if path == "/api/unfollow":
             db("UPDATE channels SET followed = 0, since = ? WHERE id = ?", time.time(), str(q["id"]))
         elif path == "/api/me":
             return self.reply(200, about_me(q))
         elif path == "/api/pace":
-            set_("pace", {"on": bool(q["on"]), "speed": max(1, min(round(float(q["speed"]), 1), 8))})
+            set_("pace", {"on": bool(q["on"]), "speed": max(1, min(round(float(q["speed"]), 1), 12))})
+        elif path == "/api/place":
+            return self.reply(200, keep_place(str(q["video"]), q["place"], q["length"]))
         elif path == "/api/mark":
             mark(str(q["video"]), q.get("liked"), q.get("watched"))
         elif path == "/api/taste/start":
