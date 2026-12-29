@@ -54,8 +54,8 @@
   dialog { border: 0; border-radius: 20px; padding: 16px; width: min(1000px, calc(100vw - 16px), calc((100dvh - 200px) * 16 / 9 + 32px)); min-width: min(100vw - 16px, 480px); max-width: none; background: #1c1c26; color: #fff; } dialog::backdrop { background: #000c; }
   dialog iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 12px; background: #000; }
   dialog h2 { margin: 12px 0 2px; font-size: 18px; } dialog .line { margin-top: 12px; } #shut { margin-left: auto; }
-  #screen:fullscreen { background: #000; } #screen:fullscreen iframe { width: 100%; height: 100%; border-radius: 0; }
-  #screen:-webkit-full-screen { width: 100%; height: 100%; background: #000; } #screen:-webkit-full-screen iframe { width: 100%; height: 100%; border-radius: 0; }
+  #screen { border-radius: 12px; } #screen:fullscreen { background: #000; outline: none; } .fill #screen { outline: none; } #screen:fullscreen iframe { width: 100%; height: 100%; border-radius: 0; }
+  #screen:-webkit-full-screen { width: 100%; height: 100%; background: #000; outline: none; } #screen:-webkit-full-screen iframe { width: 100%; height: 100%; border-radius: 0; }
   #pace input { flex: 1; min-width: 120px; accent-color: #3b82f6; } #pace output { min-width: 8.5em; } #pacenow { margin: 4px 0 0; min-height: 1.4em; }
   #said { margin-top: 10px; } #said summary { cursor: pointer; padding: 8px 0; } #lines { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; }
   #lines button { display: flex; justify-content: flex-start; gap: 12px; width: 100%; text-align: left; background: none; padding: 6px 8px; font-weight: 400; border-radius: 8px; } #lines button[aria-current] { background: #2b3a5c; } #lines time { color: #a1a1aa; min-width: 3.6em; font-variant-numeric: tabular-nums; }
@@ -94,7 +94,7 @@
   <section id="taste" class="narrow" hidden aria-label="Taste test"></section>
 </main>
 <div id="note" role="status" hidden></div>
-<dialog id="box" aria-labelledby="boxname"><div id="screen"></div><h2 id="boxname"></h2><small id="boxabout"></small><p class="what" id="boxwhat"></p>
+<dialog id="box" aria-labelledby="boxname"><div id="screen" tabindex="-1" role="group" aria-label="Player"></div><h2 id="boxname"></h2><small id="boxabout"></small><p class="what" id="boxwhat"></p>
   <div class="line"><button id="full" class="main">Full screen</button><button id="boxlike">Like</button><button id="boxno">Not for me</button><button id="boxfollow">Follow</button><a class="button" id="there" target="_blank" rel="noopener noreferrer">Open on YouTube</a><button id="shut">Close</button></div>
   <div class="line" id="pace"><button id="paceon">Set the pace</button><input type="range" id="words" min="1" max="8" step="0.1" aria-label="Words per second"><output id="wordsnow" for="words"></output></div><p class="soft" id="pacenow"></p>
   <details id="said"><summary>Transcript</summary><div id="lines"></div></details></dialog>
@@ -113,9 +113,11 @@ async function api(path, body) {
 }
 function say(text, ...more) {
   clearTimeout(noteTimer); $("note").replaceChildren(text, ...more)
-  ;($("box").open ? $("box") : document.body).append($("note"))   // an open dialog covers everything outside it
+  ;($("box").open ? $("screen") : document.body).append($("note"))   // an open dialog or full screen covers everything outside it
   $("note").hidden = false; noteTimer = setTimeout(() => $("note").hidden = true, 8000)
 }
+const tip = text => { say(text); clearTimeout(noteTimer); noteTimer = setTimeout(() => $("note").hidden = true, 1500) }   // what a key just did
+const keyed = (b, key) => { if (window.keys) b.title = `Shortcut: ${key}`; return b }   // the keys come with the tab bar, so alone there are none
 // What stands where something was, with a way back that waits. It stays until the page is drawn again
 const undone = (text, what, undo) => [el("span", {textContent: text}), el("button", {className: "undo", textContent: "Undo", ariaLabel: `${text} Undo: ${what}`, onclick: () => attempt(undo)})]
 const attempt = work => work().catch(e => say(e.message))
@@ -145,11 +147,11 @@ function videoCard(v, leaves) {   // leaves: in "For you", what is watched or re
     c.gone = gone
     c.replaceChildren(...gone ? [el("div", {className: "done"}, ...undone(v.liked < 0 ? "You'll see less like that." : "Marked as watched.", v.title, async () => { await set(v, c.before); c.draw(); body[0].focus() }))] : body)
   }
-  const change = change => attempt(async () => { await set(v, change); c.draw(); if (c.gone) c.querySelector(".undo").focus({preventScroll: true}) })
+  const change = change => attempt(async () => { await set(v, change); const on = document.activeElement, here = on === document.body || c.contains(on); c.draw(); if (c.gone && here) c.querySelector(".undo").focus({preventScroll: true}) })   // unless he moved on meanwhile
   like.onclick = () => change({liked: v.liked > 0 ? 0 : 1})
   no.onclick = () => change({liked: v.liked < 0 ? 0 : -1})
   seen.onclick = () => change({watched: v.watched ? 0 : 1})
-  for (const [b, what] of [[like, "Like"], [no, "Not for me"], [seen, "Watched"]]) b.ariaLabel = `${what}: ${v.title}`
+  for (const [b, what, key] of [[like, "Like", "U"], [no, "Not for me", "I"], [seen, "Watched", "W"]]) keyed(b, key).ariaLabel = `${what}: ${v.title}`
   c.video = v; c.draw(); return c
 }
 function grid(at, list, leaves, more) {
@@ -298,8 +300,8 @@ function drawTaste(moved) {
   at.replaceChildren(el("div", {className: "line"}, el("small", {textContent: `${card + 1} of ${cards.length}`}), el("progress", {max: cards.length, value: card, ariaHidden: "true"})),
     el("div", {className: "deal"}, el("button", {className: "play", ariaLabel: `Play: ${c.title}`, onclick: () => play({...c, new: true, liked: 0})}, el("span", {className: "art"}, pic("big", c.id))),
       el("h2", {className: "play", tabIndex: -1, ariaLabel: `${card + 1} of ${cards.length}. ${c.title}, from ${c.name}`}, el("b", {textContent: c.title}), el("small", {textContent: `${c.name} · ${ago(c.at)}`})), ...c.what ? [el("p", {className: "what", textContent: c.what})] : []),
-    el("div", {className: "choose"}, choice("Not for me", "no"), choice("Skip", "skip"), choice("Like it", "like")),
-    el("p", {className: "line"}, el("button", {textContent: "Back", disabled: !card, onclick: () => { card--; drawTaste(true) }}), link("Leave it for now", "#")))
+    el("div", {className: "choose"}, keyed(choice("Not for me", "no"), "I"), keyed(choice("Skip", "skip"), "N"), keyed(choice("Like it", "like"), "U")),
+    el("p", {className: "line"}, keyed(el("button", {id: "back", textContent: "Back", disabled: !card, onclick: () => { card--; drawTaste(true) }}), "P"), link("Leave it for now", "#")))
   if (cards[card + 1]) new Image().src = `picture/big/${cards[card + 1].id}`
   if (moved) at.querySelector("h2").focus({preventScroll: true})   // so a screen reader says the next one
 }
@@ -312,6 +314,8 @@ function heard(e) {   // the player tells the page around it how it goes, once a
   const is = said.event === "onStateChange" ? said.info : said.info?.playerState
   if (typeof is === "number") tick(is)
   if (typeof said.info?.playbackRate === "number") rate = said.info.playbackRate
+  if (typeof said.info?.duration === "number") long = said.info.duration
+  if (Date.now() > settled) { spot = said.info?.currentTime ?? spot; loud = said.info?.volume ?? loud; muted = said.info?.muted ?? muted }
   if (typeof said.info?.currentTime === "number") follow_(said.info.currentTime)
   const at = said.info?.currentTime, part = typeof at === "number" && skips.find(([a, b]) => at >= a && at < b - .5)
   if (part) {
@@ -320,6 +324,17 @@ function heard(e) {   // the player tells the page around it how it goes, once a
   }
 }
 const tell = (func, ...args) => $("screen").firstChild?.contentWindow.postMessage(JSON.stringify({event: "command", func, args, id: 1, channel: "widget"}), "https://www.youtube-nocookie.com")
+// What the keys do to the player. They count on from what they last asked for, as its answer comes a little later
+let spot = 0, long = 0, loud = 100, muted = false, settled = 0, tabbed = false   // where it is, how long it is, its volume, when its own word counts again, and whether Tab was the last key
+const asks = (...what) => { settled = Date.now() + 700; tell(...what) }
+const clock = t => `${t >= 3600 ? Math.floor(t / 3600) + ":" : ""}${String(Math.floor(t / 60) % 60).padStart(t >= 3600 ? 2 : 1, "0")}:${String(Math.floor(t % 60)).padStart(2, "0")}`
+const go = to => { spot = Math.max(0, Math.min(to, long || Infinity)); asks("seekTo", spot, true); tip(clock(spot) + (long ? ` of ${clock(long)}` : "")) }
+const louder = by => { loud = Math.max(0, Math.min(100, loud + by)); asks("setVolume", loud); if (by > 0 && muted) { muted = false; tell("unMute") } tip(`Volume ${Math.round(loud)}%${muted ? ", muted" : ""}`) }
+// A click on the video gives the keyboard to YouTube's player, which has other keys. It is taken back, but not from who went in with Tab, or without a mouse
+const back = () => { if (window.keys && $("box").open && !tabbed && document.activeElement === $("screen").firstChild && $("screen").matches(":hover") && matchMedia("(hover: hover)").matches) $("screen").focus({preventScroll: true}) }
+addEventListener("keydown", e => { tabbed = e.key === "Tab" }, true)
+for (const what of ["focus", "focusin"]) addEventListener(what, () => { tabbed = false })
+addEventListener("blur", () => setTimeout(back))
 function tick(is = state) {
   const t = Date.now(); if (state === 1) played += t - since
   since = t; state = is
@@ -368,31 +383,58 @@ $("words").onchange = () => setPace({speed: +$("words").value, on: true})
 
 const shift = async (v, change) => { await set(v, change); document.querySelectorAll(".card").forEach(c => c.video.id === v.id && c.draw()) }
 addEventListener("message", heard)
-setInterval(() => { if ($("box").open) { tick(); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', "https://www.youtube-nocookie.com") } }, 1000)
+setInterval(() => { if ($("box").open) { back(); tick(); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', "https://www.youtube-nocookie.com") } }, 1000)
 function play(v) {
   const known = now.channels.some(c => c.id === v.channel), marks = () => { pressed($("boxlike"), v.liked > 0); pressed($("boxno"), v.liked < 0) }
-  const change = change => attempt(async () => { await shift(v, change); marks() })
+  const change = change => attempt(async () => { await shift(v, change); marks(); tip(v.liked > 0 ? "Liked" : v.liked < 0 ? "Not for you" : "Neither liked nor refused") })
   $("screen").replaceChildren(el("iframe", {title: v.title, allowFullscreen: true, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`}))
   $("boxname").textContent = v.title; $("boxwhat").textContent = v.what || ""; $("boxwhat").hidden = !v.what; $("boxabout").textContent = [v.name, v.at && ago(v.at)].filter(Boolean).join(" · "); $("there").href = "https://www.youtube.com/watch?v=" + v.id
   $("boxlike").hidden = $("boxno").hidden = part === "taste"; $("boxlike").onclick = () => change({liked: v.liked > 0 ? 0 : 1}); $("boxno").onclick = () => change({liked: v.liked < 0 ? 0 : -1}); marks()
-  $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { await follow({id: v.channel}); $("boxfollow").hidden = true; $("shut").focus(); say(`You follow ${v.name} now.`) })
-  opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []
+  $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { await follow({id: v.channel}); $("boxfollow").hidden = true; $("screen").focus(); say(`You follow ${v.name} now.`) })
+  opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []; spot = long = settled = 0; loud = 100; muted = false
   api("sponsored/" + v.id).then(got => { if (opened === v.id) skips = got }).catch(() => {})   // without it, the video just plays
   lines = null; times = []; talk = 0; rate = asked = 1; line = -1; $("said").hidden = true; $("said").open = false; $("pacenow").textContent = ""; drawPace()
   api("transcript/" + v.id).then(got => { if (opened === v.id) learn(got) }).catch(() => { if (opened === v.id) learn([]) })
-  $("box").showModal(); $("shut").focus()
+  $("box").showModal(); $("screen").focus()   // not a button, as Space would press it
 }
 // A phone may only let the player itself fill the screen, so there the player fills the page instead
 const fill = on => { $("box").classList.toggle("fill", on); $("full").textContent = on ? "Exit full screen" : "Full screen" }
 $("full").onclick = async () => {
   if ($("box").classList.contains("fill")) return fill(false)
+  if (document.fullscreenElement || document.webkitFullscreenElement) return (document.exitFullscreen || document.webkitExitFullscreen).call(document)
   const s = $("screen"), go = s.requestFullscreen || s.webkitRequestFullscreen
-  try { if (!go) throw 0; await go.call(s); s.firstChild?.focus() } catch { fill(true) }
+  try { if (!go) throw 0; await go.call(s); if (!window.keys) s.firstChild?.focus() } catch { fill(true) }
+  if (window.keys) s.focus()
 }
 $("box").oncancel = e => { if ($("box").classList.contains("fill")) { e.preventDefault(); fill(false) } }
-$("box").onclose = () => { fill(false);  shown = null; $("screen").replaceChildren(); document.body.append($("note")); [...document.querySelectorAll(".card")].find(c => c.gone && c.video.id === opened)?.querySelector(".undo").focus() }
+$("box").onclose = () => { fill(false); shown = null; document.body.append($("note")); $("screen").replaceChildren(); [...document.querySelectorAll(".card")].find(c => c.gone && c.video.id === opened)?.querySelector(".undo").focus() }
 $("shut").onclick = () => $("box").close()
 $("box").onclick = e => { if (e.target === $("box")) $("box").close() }
+
+// ---- Shortcuts, on top of the ones the tab bar's script brings
+const watching = () => $("box").open, press = (id, text) => () => { $(id).click(); if (text) tip(text()) }
+const marks = () => watching() ? [$("boxlike"), $("boxno")] : document.activeElement?.closest(".card")?.querySelectorAll(".acts button") || []   // of the video that is open, or the card he is on
+const mark = (key, n, does) => ({key, does, run: () => marks()[n].click(), when: () => marks()[n] && !marks()[n].hidden})
+const choices = () => part === "taste" && !watching() ? document.querySelectorAll(".choose button") : []
+const pick = (key, n, does) => ({key, does, run: () => choices()[n].click(), when: () => choices()[n]})
+const pace = by => () => { setPace({speed: +Math.max(1, Math.min(8, now.pace.speed + by)).toFixed(1), on: true}); tip($("wordsnow").textContent) }
+window.keys?.([
+  {key: [" ", "k"], does: "Play or pause", run: () => tell(state === 1 || state === 3 ? "pauseVideo" : "playVideo"), when: watching},
+  {key: ["ArrowLeft", "ArrowRight"], does: "Back or forward 5 seconds", run: e => go(spot + (e.key === "ArrowLeft" ? -5 : 5)), when: watching},
+  {key: ["j", "l"], does: "Back or forward 10 seconds", run: e => go(spot + (e.key.toLowerCase() === "j" ? -10 : 10)), when: watching},
+  {key: [..."0123456789"], name: "0 to 9", does: "Jump: 5 is halfway", run: e => { if (long) go(long * e.key / 10) }, when: watching},
+  {key: ["ArrowUp", "ArrowDown"], does: "Louder or quieter", run: e => louder(e.key === "ArrowUp" ? 5 : -5), when: () => watching() && !$("lines").contains(document.activeElement)},   // in the transcript they go from line to line
+  {key: "m", does: "Sound off or on", run() { muted = !muted; asks(muted ? "mute" : "unMute"); tip(muted ? "Muted" : `Volume ${Math.round(loud)}%`) }, when: watching},
+  {key: "f", does: "Full screen, or back", run: press("full"), when: watching},
+  {key: "s", does: "Set the pace, or not", run: press("paceon", () => now.pace.on ? $("wordsnow").textContent : "Normal speed"), when: watching},
+  {key: ["[", "]"], does: "Slower or faster pace", run: e => pace(e.key === "[" ? -.5 : .5)(), when: watching},
+  {key: "c", does: "Open or close the transcript", run() { const s = $("said"); if (s.open && s.contains(document.activeElement)) $("screen").focus(); s.open = !s.open; s.scrollIntoView({block: "nearest"}) }, when: () => watching() && !$("said").hidden},
+  mark("u", 0, "Like the video"), mark("i", 1, "Not for me"), mark("w", 2, "Watched"),
+  pick("u", 2, "Like it"), pick("i", 0, "Not for me"), pick("n", 1, "Skip it"),
+  {key: "p", does: "Back to the previous one", run: press("back"), when: () => choices().length && !$("back").disabled}])
+for (const [id, key] of [["full", "F"], ["boxlike", "U"], ["boxno", "I"], ["shut", "Esc"], ["paceon", "S"], ["words", "[ and ]"], ["sought", "/"]]) keyed($(id), key)
+keyed($("said").querySelector("summary"), "C")
+$("sought").onkeydown = e => { if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); $("sought").blur() } }   // back to the page, and the words stay
 
 // ---- The page
 function draw() { ({foryou: drawForYou, search: drawSearch, newest: drawNewest, channels: drawChannels, me: drawMe, taste: drawTaste})[part]() }

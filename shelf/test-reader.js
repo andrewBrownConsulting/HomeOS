@@ -1,6 +1,7 @@
 // Opens the shelf in a real browser: reading, the hostile book, and playing. Run by test.sh.
 const { chromium } = require("playwright");
 const [url, plain, hostile, shots] = process.argv.slice(2);
+const fs = require("fs"), hub = __dirname + "/../hub/tabs.js";
 let bad = 0;
 const strays = [];   // anything a page asks for outside its own path, which a shared site would send to another app
 const ok = (name, got, want) => { got = JSON.stringify(got); want = JSON.stringify(want); console.log(got === want ? `PASS ${name}` : `FAIL ${name}: got ${got}, want ${want}`); if (got !== want) bad = 1; };
@@ -8,9 +9,9 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
 
 (async () => {
   const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
-  const visit = async (options, slow = 0) => {
+  const visit = async (options, slow = 0, bar = "") => {
     const context = await browser.newContext(options), page = await context.newPage();
-    await context.route("**/tabs.js", r => r.fulfill({ contentType: "text/javascript", body: "" }));   // on a shared site the front page has it
+    await context.route("**/tabs.js", r => r.fulfill({ contentType: "text/javascript", body: bar }));   // on a shared site the front page has it
     await context.addCookies([{ name: "login", value: "yes", url, sameSite: "Strict", httpOnly: true }]);   // stands in for Cloudflare's
     await context.addInitScript(slow => { const real = Date.now; Date.now = () => real() - slow; }, slow);
     page.said = []; page.asked = [];
@@ -149,7 +150,7 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   await small.click("#later"); await small.waitForTimeout(300); await small.click("#later"); await small.waitForTimeout(300);
   ok("next chapter", await now(small), [21, "<b>The middle</b> ", 1]);
   await shot(small, "phone-chapter");
-  ok("the player fits on a phone", await small.evaluate(() => [document.documentElement.scrollWidth, ...[...document.querySelectorAll("#player button, #player select")].map(b => b.getBoundingClientRect()).filter(b => b.left < 0 || b.right > innerWidth || b.height < 44)]), [390]);
+  ok("the player fits on a phone", await small.evaluate(() => [document.documentElement.scrollWidth, ...[...document.querySelectorAll("#player button:not([hidden]), #player select")].map(b => b.getBoundingClientRect()).filter(b => b.left < 0 || b.right > innerWidth || b.height < 44)]), [390]);
   await small.click("#chapter"); await shot(small, "phone-chapters");
   ok("the list has every chapter and its time, with this one marked", await small.evaluate(() => [...document.querySelectorAll("#chapters li button")].map(b => [b.firstChild.textContent, b.lastChild.textContent.slice(0, 18), b.getAttribute("aria-current")])), [["0:02", "The start", null], ["0:21", "<b>The middle</b> ", "true"], ["0:45", "The end", null]]);
   ok("and names are only ever text", await small.evaluate(() => document.querySelectorAll("#chapters li b, #chapters li img, #player b b").length + (window.pwned || 0)), 0);
@@ -169,6 +170,27 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   await small.click("#add"); await small.fill("#words", "garden"); await small.click("#ask button"); await small.waitForSelector("#found .episode");
   await shot(small, "phone-search");
   await small.click("#findclose"); await small.click("#tabbooks");
+  // Shortcuts, with the shared site's own script
+  if (!new URL(url).pathname.slice(1) || !fs.existsSync(hub)) console.log("NOT RUN  shortcuts: they need BASE_PATH and ../hub/tabs.js");
+  else {
+    const page = await visit(desk, 0, fs.readFileSync(hub, "utf8")), key = async (...all) => { for (const k of all) { await page.keyboard.press(k); await page.waitForTimeout(300); } };
+    const sound = () => page.evaluate(() => [audio.paused, audio.muted, audio.playbackRate, Math.round(audio.currentTime)]), box = () => page.evaluate(() => [$("box").open, size, document.activeElement.name || document.activeElement.tagName]);
+    frame = await openBook(page, "A Plain Book"); await page.evaluate(() => { window.told = []; addEventListener("message", e => told.push(...Object.keys(e.data))); });
+    const turned = async (...all) => { const was = await frame.evaluate(() => page); await key(...all); return await frame.evaluate(() => page) - was; };
+    await frame.evaluate(() => turnTo(1));
+    ok("each key turns one page", [await turned("ArrowRight"), await turned(" "), await turned("PageDown"), await turned("ArrowLeft", "PageUp"), await turned("ArrowDown"), await turned("ArrowUp"), await turned("Home", "End")], [1, 1, 1, -2, 1, -1, 0]);
+    await page.focus("#more"); ok("and on our own buttons too", [await turned("ArrowRight"), await turned("ArrowLeft")], [1, -1]); await page.focus("#stage iframe");
+    await key("+", "+", "-"); ok("text size", await box(), [true, 110, "IFRAME"]); await key("-");
+    await page.evaluate(() => { told.length = 0; }); await key("a", "k", "m", "c", "1", "/", "[", "Delete", "Enter", "Control+a", "Alt+j"); ok("the sealed frame passes on no other key", await page.evaluate(() => told), []);
+    await key("?"); ok("? lists the shortcuts from inside a book", await page.evaluate(() => document.querySelector("#shortcuts[open] dd").textContent), "Previous page"); await key("Escape");
+    const id = await page.evaluate(() => open.id); ok("Esc closes only the list", await box(), [true, 100, "IFRAME"]); await key("Escape"); ok("then the book, back to its cover", await box(), [false, 100, id]);
+    await page.evaluate(() => go("podcasts/shows")); await page.click("summary:has-text('Chapter Show')"); await pick(page, 2); await key("k"); ok("K pauses", (await sound())[0], true);
+    await page.evaluate(() => jump(0)); await key("l"); const l = (await sound())[3]; await key("j"); const j = (await sound())[3]; await key("]", "]"); const next = (await sound())[3]; await key("["); ok("J, L and chapters", [l, j, next, (await sound())[3]], [30, 15, 40, 20]);
+    await key("m", ">"); ok("mute and speed", [await sound(), await page.evaluate(() => $("unmute").checkVisibility())], [[true, true, 1.2, 20], true]); await key("m", "<");
+    await key("c"); ok("chapters", await page.evaluate(() => [$("chapters").open, document.activeElement.lastChild.textContent]), [true, "Guest & friend, at 10:30"]); await key("c");
+    await key("/"); await page.keyboard.type("jklm"); await page.waitForTimeout(200); ok("/ adds a podcast, and typing is only typing", [await page.evaluate(() => [$("words").value, $("find").open]), await sound()], [["jklm", true], [true, false, 1, 20]]);
+    await page.click("#findclose"); wide.said.push(...page.said); await page.context().close();
+  }
   // Places that can't be sent, then the page goes: the next visit sends them.
   await small.evaluate(() => { const real = fetch; window.fetch = (to, ...rest) => to.includes("api/place/") ? Promise.reject(new TypeError("offline")) : real(to, ...rest); });
   await openBook(small, "A Plain Book"); await small.click("#next"); await small.click("#next"); await small.waitForTimeout(300);

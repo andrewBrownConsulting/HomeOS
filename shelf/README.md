@@ -18,6 +18,9 @@ drive again only after `docker compose restart`, once the drive is back. The sha
 our pages or API, and nothing in it may load from any address. Scripts are taken out of the book first, and the browser is
 told to run only ours. epub.js (BSD 2-Clause) and JSZip (MIT) open the file; the Dockerfile pins both by checksum.
 
+**Shortcuts.** `?` lists them, on a site with the shared tabs, whose script listens for them. While a book has the focus its sealed
+frame gets the keys instead: it turns pages itself and sends only `close`, `bigger`, `smaller` or `help`. Never make it pass on other keys.
+
 **Feeds name addresses that the server then fetches.**
 
 - The engine refuses private addresses as it connects, for feeds, episodes and pictures, and again after every redirect.

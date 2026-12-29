@@ -83,6 +83,12 @@ async function names(under) {
   if (!r.ok) throw Error()
   return r.json()
 }
+const rows = () => [...$("list").querySelectorAll(".row")]
+function put(...all) {   // draws the list again, and keeps his place in it
+  const on = $("list").contains(document.activeElement) && document.activeElement.dataset.path
+  $("list").replaceChildren(...all)
+  if (on) rows().find(r => r.dataset.path === on)?.focus({preventScroll: true})
+}
 async function load() {
   if (folder !== null) { const all = await names("Files/"); if (folder !== null) { files = all.files; deleted = all.deleted; drawFiles() } return }
   const all = await names("Notes/"), phone = await names("Phone/")
@@ -95,7 +101,7 @@ async function load() {
 }
 
 function draw() {
-  const words = $("find").value.toLowerCase().split(/\s+/).filter(Boolean), list = $("list"), groups = new Map()
+  const words = $("find").value.toLowerCase().split(/\s+/).filter(Boolean), list = [], groups = new Map()
   const hit = text => words.every(w => text.toLowerCase().includes(w))
   for (const [path, f] of Object.entries(files).sort((a, b) => b[1].at - a[1].at)) {
     if (!path.startsWith("Notes/") || !path.endsWith(".md")) continue
@@ -103,23 +109,23 @@ function draw() {
     if (!hit(text)) continue
     const row = make("button", "", "row")
     row.append(make("b", title(text)), make("span", `${when(f.at)}  ${text.split("\n").filter(l => l.trim()).slice(1, 3).join(" · ")}`))
-    row.setAttribute("aria-current", String(open?.path === path)); row.onclick = () => go(path)
+    row.setAttribute("aria-current", String(open?.path === path)); row.onclick = () => go(path); row.dataset.path = path
     groups.has(folder) || groups.set(folder, []); groups.get(folder).push(row)
   }
-  list.replaceChildren()
-  for (const name of [...groups.keys()].sort((a, b) => (b === "Notes") - (a === "Notes") || a.localeCompare(b))) list.append(make("h2", name), ...groups.get(name))
-  if (!groups.size) list.append(make("p", words.length ? "No notes match." : "No notes yet.", "plain"))
-  if (words.length) return
+  for (const name of [...groups.keys()].sort((a, b) => (b === "Notes") - (a === "Notes") || a.localeCompare(b))) list.push(make("h2", name), ...groups.get(name))
+  if (!groups.size) list.push(make("p", words.length ? "No notes match." : "No notes yet.", "plain"))
+  if (words.length) return put(...list)
   const gone = Object.entries(deleted).filter(([p]) => p.startsWith("Notes/") && p.endsWith(".md")).sort((a, b) => b[1].at - a[1].at)
-  if (gone.length) list.append(make("h2", "Deleted"), ...gone.map(([path, d]) => { const row = make("button", "", "row"); row.append(make("b", texts.has(d.sum) ? title(texts.get(d.sum)) : path.slice(6)), make("span", "Deleted " + when(d.at))); row.onclick = () => versions(path); return row }))
+  if (gone.length) list.push(make("h2", "Deleted"), ...gone.map(([path, d]) => { const row = make("button", "", "row"); row.append(make("b", texts.has(d.sum) ? title(texts.get(d.sum)) : path.slice(6)), make("span", "Deleted " + when(d.at))); row.onclick = () => versions(path); row.dataset.path = path; return row }))
   const copies = Object.entries(COPIES).filter(([p]) => files[p])
-  if (copies.length) list.append(make("h2", "Safe copies from the phone"), ...copies.map(([p, name]) => { const d = make("div", name, "plain"); d.append(make("span", "Last changed " + when(files[p].at))); return d }))
+  if (copies.length) list.push(make("h2", "Safe copies from the phone"), ...copies.map(([p, name]) => { const d = make("div", name, "plain"); d.append(make("span", "Last changed " + when(files[p].at))); return d }))
+  put(...list)
 }
 
 const size = n => { let i = 0; while (n >= 1000 && i < 4) { n /= 1000; i++ } return `${i && n < 10 ? n.toFixed(1) : Math.round(n)} ${["bytes", "KB", "MB", "GB", "TB"][i]}` }
-function row(name, about, action, click) {
+function row(name, about, action, click, path = "") {
   const row = make("button", "", "row side"), text = make("div")
-  text.append(make("b", name), make("span", about)); row.append(text, make("i", action)); row.onclick = click
+  text.append(make("b", name), make("span", about)); row.append(text, make("i", action)); row.onclick = click; row.dataset.path = path
   return row
 }
 
@@ -134,10 +140,10 @@ function drawFiles() {
     inside.count++; inside.size += f.size; folders.set(rest.slice(0, cut), inside)
   }
   const byName = (a, b) => a[0].localeCompare(b[0], undefined, {numeric: true})
-  const rows = [...[...folders].sort(byName).map(([name, f]) => () => row(name, `${f.count} ${f.count === 1 ? "file" : "files"}, ${size(f.size)}`, "›", () => location.hash = encodeURIComponent(folder + name + "/"))),
-    ...found.sort(byName).map(([name, path, f]) => () => row(name, `${size(f.size)}, changed ${when(f.at)}`, "", () => past(path).catch(e => say(e.message))))]
+  const rows = [...[...folders].sort(byName).map(([name, f]) => () => row(name, `${f.count} ${f.count === 1 ? "file" : "files"}, ${size(f.size)}`, "›", () => location.hash = encodeURIComponent(folder + name + "/"), folder + name + "/")),
+    ...found.sort(byName).map(([name, path, f]) => () => row(name, `${size(f.size)}, changed ${when(f.at)}`, "", () => past(path).catch(e => say(e.message)), path))]
   const gone = Object.entries(deleted).filter(([p]) => p.startsWith(folder) && hit(p)).sort((a, b) => b[1].at - a[1].at)
-    .map(([path, d]) => () => row(path.slice(folder.length), "Deleted " + when(d.at), "", () => past(path).catch(e => say(e.message))))
+    .map(([path, d]) => () => row(path.slice(folder.length), "Deleted " + when(d.at), "", () => past(path).catch(e => say(e.message)), path))
   const some = rows => [...rows.slice(0, MOST).map(make => make()), ...rows.length > MOST ? [make("p", `Only the first ${MOST} of ${rows.length} are shown. Search to find the others.`, "plain")] : []]
   $("crumbs").replaceChildren(...steps.flatMap((name, i) => {
     if (i === steps.length - 1) return [make("b", name)]
@@ -145,7 +151,7 @@ function drawFiles() {
     return [b, make("span", "›")]
   }))
   $("crumbs").hidden = steps.length < 2
-  $("list").replaceChildren(...some(rows), ...rows.length ? [] : [make("p", words.length ? "No files match." : steps.length > 1 ? "Nothing in this folder now." : "No files yet. The phone sends the folders you choose there.", "plain")], ...gone.length ? [make("h2", "Deleted"), ...some(gone)] : [])
+  put(...some(rows), ...rows.length ? [] : [make("p", words.length ? "No files match." : steps.length > 1 ? "Nothing in this folder now." : "No files yet. The phone sends the folders you choose there.", "plain")], ...gone.length ? [make("h2", "Deleted"), ...some(gone)] : [])
 }
 
 async function past(path) {
@@ -176,7 +182,11 @@ async function turn() {   // which part to show is in the address, so the back b
   $("tonotes").toggleAttribute("aria-current", false); $("tofiles").toggleAttribute("aria-current", false); $(folder === null ? "tonotes" : "tofiles").setAttribute("aria-current", "page")
   $("find").value = ""; $("find").placeholder = folder === null ? "Search notes" : folder === "Files/" ? "Search files" : "Search in this folder"; $("find").ariaLabel = $("find").placeholder; $("side").ariaLabel = folder === null ? "Notes" : "Files"
   $("side").scrollTop = 0; $("crumbs").hidden = true
-  if (was !== null && folder !== null) return drawFiles()
+  if (was !== null && folder !== null) {
+    drawFiles()   // then on to its first row, or going up, to the folder he was in
+    if (document.activeElement === document.body) (rows().find(r => r.dataset.path.endsWith("/") && was.startsWith(r.dataset.path)) ?? rows()[0])?.focus()
+    return
+  }
   $("list").replaceChildren(make("p", "Loading", "plain"))
   await load().catch(() => $("list").replaceChildren(make("p", "Couldn't load that. It will try again.", "plain")))
 }
@@ -188,7 +198,17 @@ async function show(path) {
   $("state").textContent = base ? "Changed " + when(files[path].at) : "New note"
   document.body.classList.add("open"); draw()
 }
-async function go(path) { await save(); await show(path).catch(e => say(e.message)) }
+async function kept() {   // before another note takes its place: if it couldn't be saved, it stays
+  await save()
+  const lost = open && $("text").value !== open.saved && (open.base || $("text").value.trim())
+  if (lost) document.body.classList.add("open")
+  return !lost
+}
+async function go(path) { if (await kept()) await show(path).catch(e => say(e.message)) }
+async function leave() {   // out of the text, to its row in the list
+  document.activeElement.blur(); document.body.classList.remove("open"); await save()
+  if (document.activeElement === document.body) (rows().find(r => r.dataset.path === open?.path) ?? rows()[0])?.focus()
+}
 
 function save() {   // one at a time, so a slow save can't clash with the next one
   clearTimeout(timer)
@@ -224,14 +244,37 @@ async function versions(path) {
 $("text").oninput = () => { $("state").textContent = "Editing"; clearTimeout(timer); timer = setTimeout(save, 800) }
 $("find").oninput = () => folder === null ? draw() : drawFiles()
 addEventListener("hashchange", turn)
-$("new").onclick = async () => { await save(); await show(`Notes/${stamp()}.md`); $("text").focus() }
-$("back").onclick = async () => { await save(); document.body.classList.remove("open") }
+$("new").onclick = async () => { if (!await kept()) return; await show(`Notes/${stamp()}.md`); $("text").focus() }
+$("back").onclick = leave
 $("older").onclick = () => versions(open.path).catch(e => say(e.message))
 $("shut").onclick = () => $("box").close()
 $("drop").onclick = async () => {
   await save(); const note = open
   if (note.base && !(await post("delete", {path: note.path, base: note.base})).ok) return say("Couldn't delete it: it changed on the phone. Try again.")
   open = null; $("text").hidden = $("bar").hidden = true; $("none").hidden = false; document.body.classList.remove("open"); await load(); if (note.base) say("Deleted. It's in the Deleted list if you want it back.")
+}
+$("text").onkeydown = e => { if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); leave() } }
+$("find").onkeydown = e => {
+  if (e.isComposing || !["Escape", "Enter", "ArrowDown"].includes(e.key)) return
+  e.preventDefault()
+  if (e.key === "Escape" && $("find").value) { $("find").value = ""; $("find").oninput() } else rows()[0]?.focus()
+}
+const writing = () => folder === null && open && !$("box").open && $("text").offsetParent
+addEventListener("keydown", async e => {   // it saves by itself: this does it now, and keeps the browser's own save window away
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s" || folder !== null || !open) return
+  e.preventDefault(); await save()
+  if (open?.base && $("text").value === open.saved) $("state").textContent = "Saved"
+})
+if (window.keys) {
+  const up = () => folder.replace(/[^/]+\/$/, "")
+  keys([
+    {key: "n", does: "New note", run: () => $("new").click(), when: () => folder === null && !$("box").open},
+    {key: "e", does: "Write in the open note", run: () => $("text").focus(), when: writing},
+    {key: /Mac|iP/.test(navigator.platform) ? "⌘S" : "Ctrl+S", does: "Save now (it also saves by itself)", when: writing},
+    {key: "Backspace", does: "Up a folder", run: () => location.hash = encodeURIComponent(up()), when: () => folder !== null && up() && !$("box").open},
+    {key: "Escape", does: "Back to the list", run: leave, when: () => writing() && $("back").offsetParent},
+    {key: "Escape", does: "Leave the text or the search, while typing in it", when: () => !$("box").open}])
+  $("new").title = "New note (N)"; $("find").title = "Search (/)"; $("back").title = "Back to the list (Esc)"; $("shut").title = "Close (Esc)"
 }
 addEventListener("beforeunload", e => { if (open && $("text").value !== open.saved && $("text").value.trim()) { save(); e.preventDefault() } })
 addEventListener("visibilitychange", () => document.hidden ? save() : load().catch(() => {}))

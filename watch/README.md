@@ -28,6 +28,8 @@ YouTube videos picked for you: from the channels you follow, what you write abou
 - **Your pace**: videos speed up and slow down so that you hear a set number of words per second, from 1 to 8, up to YouTube's limit of 2×. It counts syllables in
   the transcript, which the server asks YouTube for as its "Show transcript" button does, and which can also be read and clicked under the video.
 - **Search** at the top looks through all of YouTube, when you ask and not before.
+- **Shortcuts** go through the shared tab bar's `window.keys`, and `?` lists them; without the bar there are none. A click on the video gives the
+  keyboard to YouTube's player, so the page takes it back, except from who went in with Tab. YouTube's own buttons, menus and bar still work.
 - **Everything kept** is in one SQLite file in the volume.
 
 ## When YouTube says no
