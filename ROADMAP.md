@@ -16,7 +16,7 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 
 - [x] **Shared server** (`server/`): one tunnel, login check, backup and setup script for every app, taken from `photos/server/`. Branch `homeos-shared-server-fixes`
 - [x] **Music** (in its own private repo): the Home Music app, starting empty and filled by uploading songs and folders on the page. Its downloaders stay off. Live, branch `homeos-site` there
-- [ ] **Videos** (`watch/`): your YouTube channels, a bio and a taste test become a list of videos picked for you. Built and tested, branch `watch`; waits for Andy's yes to go live
+- [x] **Videos** (`watch/`): your YouTube channels, a bio and a taste test become a list of videos picked for you. Live, branch `homeos-live`
 - [ ] **Podcast chapters** in `shelf/`. Being built, branch `shelf-chapters`
 - [x] **Books and podcasts** (`shelf/`): our own page in front, with Audiobookshelf as the hidden engine. Branch `homeos-shelf-fixes`
   - Books: upload an EPUB, read it on the page, and carry on where you stopped on any device
