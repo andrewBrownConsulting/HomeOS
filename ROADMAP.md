@@ -18,12 +18,14 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 - [x] **Music** (in its own private repo): the Home Music app, starting empty and filled by uploading songs and folders on the page. Its downloaders stay off. Live, branch `homeos-site` there
 - [x] **Videos** (`watch/`): your YouTube channels, a bio and a taste test become a list of videos picked for you. Live, branch `homeos-live`
 - [x] **Podcasts page**: listening now, then new episodes, with your shows on their own page, and chapters. Live
-- [x] **Videos, more**: full screen, sponsored parts skipped, your own pace with the transcript, and search. Live
-- [x] **Front page**: what's new across videos and podcasts, and how full the Storage Box is. Live
+- [x] **Videos, more**: full screen, sponsored parts skipped, your own pace with the transcript, up to 4× with a small Chrome extension, search with channels to follow, comments, and a pile of videos to carry on with. Live
+- [x] **Front page**: how full the Storage Box is, and What's new on its own page, across news, videos and podcasts. Live
+- [x] **Keyboard shortcuts** in every app, with `?` for the list. Live. Mail, Calendar and Contacts get theirs before they go live
+- [x] **Settings**: a Claude key saved on the site, checked, and never shown again. Live
 - [x] **Music's look**: the same as the other apps, laid out as before. Live
-- [ ] **Claude in Videos**: better picks, and what each video is, from its transcript. Live but asleep: waits for Andy's key
-- [ ] **Paper** (`paper/`): a daily newspaper from five papers' feeds, about what matters to you. Being built, branch `paper`
-- [ ] **Mail** (`mail/`): read, search and answer email here. Being built, branch `mail`; then needs an app password from Andy
+- [ ] **Claude in Videos**: better picks, and what each video is, from its transcript. Live but asleep: waits for Andy's key, in Settings
+- [x] **Paper** (`paper/`): a daily newspaper from five papers' feeds. The free edition is live; Claude writes it once Andy's key is in Settings
+- [ ] **Mail** (`mail/`): read, search and answer email here. Built, branch `mail`; on hold until Andy wants to try it, then needs his app password
 - [ ] **WhatsApp**: read and answer chats here, linked as a device. Waits for Andy's choice
 - [x] **Books and podcasts** (`shelf/`): our own page in front, with Audiobookshelf as the hidden engine. Branch `homeos-shelf-fixes`
   - Books: upload an EPUB, read it on the page, and carry on where you stopped on any device
@@ -46,7 +48,7 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
    - [ ] **Podcasts and Reading**: use `shelf/`, with the same place in a book or episode on phone and web. Built and tested (PhoneOS branch `homeos-phone`, which has all the phone work together); waits for the key
    - [ ] **Music**: use the new server when away or when home is down. Built, same branch; waits for the key. It plays only what has been uploaded there
 5. Keeping in touch
-   - [ ] **Calendar and Contacts**: HomeOS is the account they sync with
+   - [ ] **Calendar and Contacts**: HomeOS is the account they sync with. Built, branch `agenda`, phone part on `homeos-phone`; waits for Andy to put it live
    - [ ] **Mail**: HomeOS watches the inbox and tells the phone, instead of a check every 5 minutes
    - [ ] **Texts and calls**: search all history; keep working when home is down
 6. Getting around
