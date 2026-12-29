@@ -12,11 +12,11 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 - [ ] Bring in the whole iCloud library
 - [ ] A second copy away from the Storage Box, on a home server later. Until then, everything stays in iCloud too
 
-**Building now, at the same time** (started 28 December 2026)
+**Built and tested together, not live yet** (28 December 2026). All three, with Notes and Files, ran on one pretend server: each was destroyed and came back exactly from its backup. Waiting for Andy to say: merge, then go live. Still to try for real: the login, the Storage Box, podcast search, an iPhone
 
-- [ ] **Shared server** (`server/`): one tunnel, login check, backup and setup script for every app, taken from `photos/server/`
-- [ ] **Music** (in its own private repo): the existing Home Music app as it is, made ready for the server. Streams the library; its downloaders stay off
-- [ ] **Books and podcasts** (`shelf/`): our own page in front, with Audiobookshelf as the hidden engine
+- [ ] **Shared server** (`server/`): one tunnel, login check, backup and setup script for every app, taken from `photos/server/`. Branch `homeos-shared-server-fixes`
+- [ ] **Music** (in its own private repo): the existing Home Music app as it is, made ready for the server. Streams the library; its downloaders stay off. Branch `homeos-server` there
+- [ ] **Books and podcasts** (`shelf/`): our own page in front, with Audiobookshelf as the hidden engine. Branch `homeos-shelf-fixes`
   - Books: upload an EPUB, read it on the page, and carry on where you stopped on any device
   - Podcasts: search, follow, and the latest episodes download to the server by themselves; old ones are cleared to save space
   - Starts from the old podcast subscriptions
@@ -32,7 +32,7 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
    - [ ] **Notes**: sync both ways, with old versions kept. Built (`keep/`, PhoneOS branch `photo-sender`) and works on a pretend phone; waits for the key and the shared server
    - [ ] **Clock alarms and Maps places**: a copy, so a lost phone gets them back. Built and tested with Notes
    - [ ] **Authenticator**: a copy the phone encrypts first, so the server can't read the codes. Opened by a recovery code Andy writes on paper. Built (same branch): a wiped pretend phone got its codes back; waits for the key
-   - [ ] **Files**: chosen folders back up by themselves; restore a whole phone
+   - [ ] **Files**: chosen folders back up by themselves; restore a whole phone. Built (`keep/` on branch `keep-files`, PhoneOS branch `photo-sender`); a new pretend phone got everything back; waits for the key
 4. Reading and listening
    - [ ] **Podcasts and Reading**: use `shelf/`, with the same place in a book or episode on phone and web
    - [ ] **Music**: use the new server when away or when home is down
