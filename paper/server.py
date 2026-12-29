@@ -37,7 +37,8 @@ KEPT_DAYS, KEPT_PICTURES, SHOWN, STORIES, BRIEFS = 60, 150 * 2**20, 700, 16, 6  
 GROUPS, PICKED, PAGES, PAGE_WORDS, ALL_WORDS = 25, 60, 10, 900, 5000   # what the writer gets: groups, items, whole articles a day, words of one, words of all of them
 ASKS = 3   # times a day "Write today's now" works
 
-CLAUDE, MONTHLY = bool(os.environ.get("ANTHROPIC_API_KEY")), float(os.environ.get("CLAUDE_MONTHLY") or 5)
+GIVEN, KEY_FILE = os.environ.get("ANTHROPIC_API_KEY", ""), DATA + "/claude.key"
+CLAUDE, MONTHLY = bool(GIVEN), float(os.environ.get("CLAUDE_MONTHLY") or 5)   # use_key() has the last word on the first
 # model, dollars for one token in and one out, tokens in an answer at most, seconds it may take
 JOBS = {"sift": ("claude-haiku-5-5", .1e-6, .5e-6, 8000, 240), "write": ("claude-opus-5-6", 4e-6, 20e-6, 16000, 540)}
 SIFT_BYTES = 180_000   # stays below 100,000 tokens, where Haiku's price is five times as much
@@ -568,7 +569,10 @@ def add_cost(dollars):
 def ask_claude(job, text):
     """What claude.py brings back, or None. Never past the month's money."""
     global TROUBLE, AGAIN
-    AGAIN = False
+    AGAIN, with_ = False, os.environ["ANTHROPIC_API_KEY"]
+    if not with_:   # it was taken away meanwhile
+        TROUBLE = "nokey"
+        return None
     model, in_, out, most_out, seconds = JOBS[job]
     most = (len(text.encode()) + 12000) / 2 * in_ + most_out * out   # more than it can cost: no text has a token for every 2 bytes. The 12,000 are the rules in claude.py
     with LOCK:
@@ -586,9 +590,53 @@ def ask_claude(job, text):
         cost = (got["used"]["in"] * in_ + got["used"]["out"] * out) * (5 if job == "sift" and got["used"]["in"] > 100_000 else 1)
     add_cost(cost - most)
     TROUBLE = got.get("error", "")
+    if TROUBLE == "key" and with_ != os.environ["ANTHROPIC_API_KEY"]:   # the old one, which says nothing about the new one
+        TROUBLE = "broken"
     AGAIN = TROUBLE in ("busy", "away") and bool(got.get("free"))
     print(f"claude: {job} ${cost:.3f}", got.get("used", ""), TROUBLE, got.get("code", ""), flush=True)
     return got.get("answer")
+
+
+def use_key():
+    """The key he saved on the front page's Settings, or else the one this was started with. claude.py finds it in its environment."""
+    global CLAUDE
+    try:
+        with open(KEY_FILE) as f:
+            os.environ["ANTHROPIC_API_KEY"] = f.read()
+    except FileNotFoundError:
+        os.environ["ANTHROPIC_API_KEY"] = GIVEN
+    CLAUDE = bool(os.environ["ANTHROPIC_API_KEY"])
+
+
+def key():
+    """All that ever leaves here about it. Never the key, nor a part of it."""
+    return {"set": CLAUDE, "own": os.path.exists(KEY_FILE), "spent": round(spent()["sum"], 2), "monthly": MONTHLY, "trouble": TROUBLE if CLAUDE else ""}
+
+
+def set_key(new):
+    """Keeps a key once Claude has accepted it, which costs nothing. An empty one takes the saved one away."""
+    global TROUBLE
+    if new and not re.fullmatch(r"sk-ant-[A-Za-z0-9_-]{20,300}", new):
+        raise Refused(422, "That isn't a whole Claude key. It starts with sk-ant- and has no spaces.")
+    if new:
+        try:
+            p = subprocess.run([sys.executable, HERE + "/claude.py"], input='{"job": "check"}', capture_output=True, text=True, timeout=60, env={**os.environ, "ANTHROPIC_API_KEY": new})
+            wrong = json.loads(p.stdout).get("error")
+        except (subprocess.TimeoutExpired, ValueError):
+            wrong = "broken"
+        if wrong == "key":
+            raise Refused(422, "Claude refused that key. Check that you copied all of it, and that it wasn't deleted.")
+        if wrong:
+            raise Refused(503, "Claude can't check the key right now, so it wasn't saved. Try again in a minute.")
+    with LOCK:
+        if new:
+            with open(os.open(KEY_FILE + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                f.write(new)
+            os.replace(KEY_FILE + ".part", KEY_FILE)
+        elif os.path.exists(KEY_FILE):
+            os.remove(KEY_FILE)
+        use_key()
+        TROUBLE = ""
 
 
 def ask_patiently(job, text):
@@ -998,6 +1046,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True})
         if path == "/api/state":
             return self.reply(200, state())
+        if path == "/api/key":
+            return self.reply(200, key())
         if path == "/api/new":
             return self.reply(200, new())
         if m := re.fullmatch(r"/api/edition/(\d{4}-\d\d-\d\d)", path):
@@ -1014,6 +1064,9 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return self.reply(413, {"error": "Too big"})
         path, q = urlsplit(self.path).path, json.loads(self.rfile.read(size) or b"{}")
+        if path == "/api/key":
+            set_key(str(q["key"]).strip())
+            return self.reply(200, key())
         if path == "/api/me":
             return self.reply(200, about_me(q))
         if path == "/api/switch":
@@ -1037,6 +1090,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     os.umask(0o077)
+    use_key()
     threading.Thread(target=keep_up, daemon=True).start()
     while not db("SELECT count(*) AS n FROM feeds")[0]["n"] >= len(FEEDS):
         time.sleep(.05)

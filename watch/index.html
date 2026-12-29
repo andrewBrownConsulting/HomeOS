@@ -260,7 +260,8 @@ function drawMe() {
   $("bio").disabled = false
   const c = now.claude
   $("reads").textContent = c ? "Claude, from Anthropic, reads it to pick your videos, with what you liked, refused and watched." : "It stays on this server."
-  $("claude").hidden = !c
+  $("claude").hidden = !c && !$("tabs")
+  if (!c) $("claude").replaceChildren("Claude can pick your videos and say what each one is. ", el("a", {href: "/#settings", textContent: "Add your key in Settings", style: "color: #93c5fd"}), ".")
   if (c) $("claude").textContent = `Claude has used $${c.spent.toFixed(2)} of $${c.monthly.toFixed(2)} this month. ` + (c.trouble ? TROUBLE[c.trouble] || "It can't be reached right now. It tries again within the hour." : c.at ? `It last picked ${ago(c.at)}, and picks again a few minutes after you change something.` : "It picks once it knows something about you.") + " The text under each video is its summary of what is said in it, or of its description where there is no transcript."
   $("unmatched").textContent = unmatched(); $("unmatched").hidden = !now.unmatched.length || !!waiting.length
   $("totaste").textContent = halfway() ? `Carry on (${answered()} of ${now.taste.length})` : now.lesson ? "See what it learnt, or run it again" : "Start"

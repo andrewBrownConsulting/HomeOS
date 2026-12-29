@@ -187,6 +187,7 @@ async function load(focus) {
     $("surewhat").textContent = c ? `It costs money: about ${money(c.cost)}. This month ${money(c.spent)} of ${money(c.monthly)} is used. It replaces today's paper and takes a few minutes. ${now.left} left today.` : `It reads the feeds again and replaces today's paper. ${now.left} left today.`
     $("reads").textContent = c ? "Claude reads it, with the news, each time it makes the paper." : "It stays on this server."
     $("claude").textContent = c ? `Claude Haiku picks the stories and Claude Opus writes them. The last paper cost about ${money(c.cost)}. This month ${money(c.spent)} of ${money(c.monthly)} is used, and it never goes past that: then the paper is a plain one.` : "There's no key for Claude on this server, so the paper is a plain one: the papers' own headlines and first words, picked by what you wrote above."
+    if (!c && $("tabs")) $("claude").append(" ", el("a", {href: "/#settings", textContent: "Add your key in Settings"}), ".")
     await show(focus)
   } catch (e) { $("away").textContent = e.message; $("away").hidden = false }
   pollTimer = setTimeout(load, now?.making || !now?.editions.length ? 3000 : 300000)

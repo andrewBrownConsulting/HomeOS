@@ -68,8 +68,21 @@ JOBS = {"sift": (SIFT, "low", shape(groups=list_of(shape(items=list_of(NUMBER), 
         "write": (WRITE, "medium", shape(stories=list_of(shape(section=TEXT, headline=TEXT, text=TEXT, opinion={"type": "boolean"}, sources=list_of(NUMBER))), briefs=list_of(shape(text=TEXT, sources=list_of(NUMBER)))))}
 
 
+def check():
+    """Whether the key works. Asking which models there are costs nothing."""
+    try:
+        anthropic.Anthropic(timeout=20, max_retries=1).models.list(limit=1)
+        return {}
+    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
+        return {"error": "key"}
+    except anthropic.APIError:
+        return {"error": "away"}
+
+
 def main():
     ask = json.load(sys.stdin)
+    if ask["job"] == "check":
+        return check()
     rules, effort, form = JOBS[ask["job"]]
     client = anthropic.Anthropic(timeout=ask["seconds"], max_retries=0)   # a second try could cost twice, so server.py decides
     try:

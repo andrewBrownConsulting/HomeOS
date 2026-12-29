@@ -22,8 +22,21 @@ JOBS = {"pick": (PICK, list_of({"type": "integer"})),
         "tell": (TELL, list_of({"type": "object", "additionalProperties": False, "required": ["number", "text"], "properties": {"number": {"type": "integer"}, "text": {"type": "string"}}}))}
 
 
+def check():
+    """Whether the key works. Asking which models there are costs nothing."""
+    try:
+        anthropic.Anthropic(timeout=20, max_retries=1).models.list(limit=1)
+        return {}
+    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
+        return {"error": "key"}
+    except anthropic.APIError:
+        return {"error": "away"}
+
+
 def main():
     ask = json.load(sys.stdin)
+    if ask["job"] == "check":
+        return check()
     rules, shape = JOBS[ask["job"]]
     client = anthropic.Anthropic(timeout=ask["seconds"], max_retries=0)   # server.py tries again later, and counts each try
     try:

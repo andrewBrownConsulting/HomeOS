@@ -14,7 +14,7 @@ Without a Claude key it's a plain paper: the papers' own headlines and first wor
 - **Articles**: only The Independent's, whose robots.txt allows it: at most 10 a day, only for stories that were picked, never subscriber ones. The other papers
   don't want their articles given to AI, so only what they put in their feeds is used, and their article pages are never opened.
 - **The paper** is made once a day, at 05:30 London time unless you change it, or when the server is back. A missed day isn't made up. The first one is made at once.
-- **With a key** (`CLAUDE_KEY`, from the Claude Console), in `claude.py`: Haiku 5.5 sifts the last day's items, up to 700, and groups them by event. Opus 5.6 writes
+- **With a key** from the Claude Console, saved on the front page's Settings or set as `CLAUDE_KEY`, in `claude.py`: Haiku 5.5 sifts the last day's items, up to 700, and groups them by event. Opus 5.6 writes
   the paper from what was picked, up to 25 events and 60 items. If the sift fails, `rank()` in `server.py` picks instead and Opus still writes.
 - **What Claude is sent**: your "about me" and interests, and the items' headlines, papers, times and texts. Nothing else.
 - **What is checked here**: links are made from the item numbers Claude names, never from its text. A story without a source, with a quote (in double or single marks) its sources don't have, with a

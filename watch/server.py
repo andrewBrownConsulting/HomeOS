@@ -35,7 +35,8 @@ KEPT, MARKS, FOLLOWS, CARDS, PILE = 40, 3000, 300, 20, 50   # videos kept of eac
 CHOICE = 4000   # videos to choose from at most, over all channels, so that choosing stays quick
 BY_ID = "YouTube wouldn't show this server a channel there. If it is one, paste its ID instead: on YouTube open the channel, tap its description, then Share channel, then Copy channel ID. It starts with UC."
 AWAY = "YouTube can't be reached right now. Try again later."
-CLAUDE = bool(os.environ.get("ANTHROPIC_API_KEY"))   # without a key, rank() does all the picking
+GIVEN, KEY_FILE = os.environ.get("ANTHROPIC_API_KEY", ""), DATA + "/claude.key"
+CLAUDE = bool(GIVEN)   # without a key, rank() does all the picking. use_key() has the last word
 MONTHLY = float(os.environ.get("CLAUDE_MONTHLY") or 5)   # dollars it may spend in a calendar month
 MODEL, PRICES = "claude-opus-5-6", (4e-6, 20e-6)   # dollars for one token in and one out
 QUIET = float(os.environ.get("CLAUDE_QUIET", 120))   # seconds without a change before it picks again
@@ -222,8 +223,7 @@ def update(id_, tries=1):
         DB.execute("BEGIN")
         for video, long, *rest in found:
             db("INSERT INTO videos VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET title = excluded.title, about = excluded.about, short = excluded.short WHERE channel = excluded.channel", video, id_, *rest)
-            if CLAUDE:
-                db("INSERT INTO stories (video, long) VALUES (?, ?) ON CONFLICT (video) DO UPDATE SET long = excluded.long", video, long)
+            db("INSERT INTO stories (video, long) VALUES (?, ?) ON CONFLICT (video) DO UPDATE SET long = excluded.long", video, long)   # also without a key, as one may come
         db("DELETE FROM videos WHERE channel = ? AND id NOT IN (SELECT id FROM videos WHERE channel = ? ORDER BY at DESC LIMIT ?)", id_, id_, KEPT)
         # followed channels about hourly, the starter ones twice a day, never all at once
         db("UPDATE channels SET name = CASE WHEN ? != '' AND NOT starter THEN ? ELSE name END, fails = 0, good = ?, due = ? + ? * CASE WHEN followed THEN 1 ELSE 12 END WHERE id = ?", name, name, now, now, HOUR * random.uniform(0.9, 1.3), id_)
@@ -448,6 +448,9 @@ Pick up to {PICKS}."""
 def ask_claude(job, text):
     """The list claude.py brings back, or None. Never past the month's money or the day's times."""
     global RETRY, TROUBLE
+    with_ = os.environ["ANTHROPIC_API_KEY"]
+    if not with_:   # it was taken away meanwhile
+        return None
     s, most = spent(), len(text.encode()) / 2 * PRICES[0] + MOST * PRICES[1] + .01   # more than it can cost
     if s["sum"] + most > MONTHLY:
         TROUBLE = "money"
@@ -461,11 +464,55 @@ def ask_claude(job, text):
         got = {"error": "broken", "free": False}
     cost = got["used"]["in"] * PRICES[0] + got["used"]["out"] * PRICES[1] if "used" in got else 0 if got.get("free") else most
     set_("spent", {**(s := spent()), "sum": max(0, s["sum"] - most + cost)})
+    print(f"claude: {job} ${cost:.3f}", got.get("error", ""), got.get("code", ""), flush=True)
+    if with_ != os.environ["ANTHROPIC_API_KEY"]:   # what went wrong with the old key says nothing about the new one
+        return got.get("list")
     TROUBLE = got.get("error", "")
-    print(f"claude: {job} ${cost:.3f}", TROUBLE, got.get("code", ""), flush=True)
     if TROUBLE:
         RETRY = time.time() + HOUR
     return got.get("list")
+
+
+def use_key():
+    """The key he saved on the front page's Settings, or else the one this was started with. claude.py finds it in its environment."""
+    global CLAUDE
+    try:
+        with open(KEY_FILE) as f:
+            os.environ["ANTHROPIC_API_KEY"] = f.read()
+    except FileNotFoundError:
+        os.environ["ANTHROPIC_API_KEY"] = GIVEN
+    CLAUDE = bool(os.environ["ANTHROPIC_API_KEY"])
+
+
+def key():
+    """All that ever leaves here about it. Never the key, nor a part of it."""
+    return {"set": CLAUDE, "own": os.path.exists(KEY_FILE), "spent": round(spent()["sum"], 2), "monthly": MONTHLY, "trouble": TROUBLE if CLAUDE else ""}
+
+
+def set_key(new):
+    """Keeps a key once Claude has accepted it, which costs nothing. An empty one takes the saved one away."""
+    global RETRY, TROUBLE
+    if new and not re.fullmatch(r"sk-ant-[A-Za-z0-9_-]{20,300}", new):
+        raise Refused(422, "That isn't a whole Claude key. It starts with sk-ant- and has no spaces.")
+    if new:
+        try:
+            p = subprocess.run([sys.executable, HERE + "/claude.py"], input='{"job": "check"}', capture_output=True, text=True, timeout=60, env={**os.environ, "ANTHROPIC_API_KEY": new})
+            wrong = json.loads(p.stdout).get("error")
+        except (subprocess.TimeoutExpired, ValueError):
+            wrong = "broken"
+        if wrong == "key":
+            raise Refused(422, "Claude refused that key. Check that you copied all of it, and that it wasn't deleted.")
+        if wrong:
+            raise Refused(503, "Claude can't check the key right now, so it wasn't saved. Try again in a minute.")
+    with LOCK:
+        if new:
+            with open(os.open(KEY_FILE + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                f.write(new)
+            os.replace(KEY_FILE + ".part", KEY_FILE)
+        elif os.path.exists(KEY_FILE):
+            os.remove(KEY_FILE)
+        use_key()
+        RETRY, TROUBLE = 0, ""
 
 
 def pick():
@@ -529,7 +576,8 @@ def think():
 def keep_thinking():
     while True:
         try:
-            think()
+            if CLAUDE:
+                think()
         except Exception as e:   # as in keep_up
             print("failed:", repr(e), flush=True)
             time.sleep(min(60, QUIET))
@@ -973,6 +1021,8 @@ class Handler(BaseHTTPRequestHandler):
             global OPENED
             OPENED = time.time()
             return self.reply(200, state(max(1, min(int(parse_qs(url.query).get("count", ["48"])[0]), 500))))
+        if url.path == "/api/key":
+            return self.reply(200, key())
         if url.path == "/api/new":
             return self.reply(200, new())
         if m := re.fullmatch(r"/api/video/([A-Za-z0-9_-]{11})", url.path):
@@ -1003,6 +1053,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, comments(video, more, time.time() // 900))
         if path == "/api/unfollow":
             db("UPDATE channels SET followed = 0, since = ? WHERE id = ?", time.time(), str(q["id"]))
+        elif path == "/api/key":
+            set_key(str(q["key"]).strip())
+            return self.reply(200, key())
         elif path == "/api/me":
             return self.reply(200, about_me(q))
         elif path == "/api/pace":
@@ -1028,8 +1081,8 @@ if __name__ == "__main__":
     add_starters()
     db("UPDATE channels SET due = 0 WHERE NOT good AND NOT fails")   # one that was being read when it stopped
     threading.Thread(target=keep_up, daemon=True).start()
-    if CLAUDE:
-        threading.Thread(target=keep_thinking, daemon=True).start()
+    use_key()
+    threading.Thread(target=keep_thinking, daemon=True).start()
     print("HomeOS Watch:", f"https://{PUBLIC}" if PUBLIC else "http://localhost:3700", flush=True)
     ThreadingHTTPServer.request_queue_size = 64   # a page of pictures asks for many at once
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", 3700))), Handler).serve_forever()

@@ -97,7 +97,17 @@ def until(true, seconds=15):
 
 class Claude(BaseHTTPRequestHandler):
     """Plays the Claude API for the real library in claude.py."""
-    protocol_version, asked, say = "HTTP/1.1", [], None
+    protocol_version, asked, say, models = "HTTP/1.1", [], None, None
+
+    def do_GET(self):   # which models there are, asked to check a key
+        Claude.asked.append((self.path, dict(self.headers), None))
+        code, body = Claude.models
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):
         q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -134,7 +144,7 @@ class Running(unittest.TestCase):
 
     def start(self, **env):
         self.p = subprocess.Popen([sys.executable, HERE / "server.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                  env={**os.environ, "DATA": self.dir.name, "PORT": str(PORT), "PACE": "0.01", "TEST_YOUTUBE": f"127.0.0.1:{PORT + 1}", **env})
+                                  env={**os.environ, "DATA": self.dir.name, "PORT": str(PORT), "PACE": "0.01", "TEST_YOUTUBE": f"127.0.0.1:{PORT + 1}", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{PORT + 2}", **env})
         def up():
             try:
                 return call("GET", "/api/health", headers={"Host": env.get("PUBLIC_HOST", "localhost")})[0] == 200
@@ -170,6 +180,26 @@ class Running(unittest.TestCase):
             self.assertEqual((r.status, r.headers["Location"]), (308, BASE + "/"))
         self.stop(), self.start(PUBLIC_HOST="watch.example")
         self.assertEqual([call("GET", "/", headers={"Host": h})[0] for h in ("watch.example", "localhost", "other.example")], [200, 403, 403])
+
+    def test_a_key_from_the_page(self):
+        Claude.asked, Claude.say = [], None
+        good, had = "sk-ant-api03-" + "a" * 40, call("GET", "/api/key")[1]
+        self.assertEqual((had["set"], had["own"], had["spent"]), (False, False, 0))
+        self.assertEqual([post("/api/key", key=k)[0] for k in ("", "nonsense", "sk-ant-short", good + " x", good + "\n\nx")], [200, 422, 422, 422, 422])
+        self.assertEqual((post("/api/key")[0], call("POST", "/api/key", {"key": good}, {})[0], Claude.asked), (400, 403, []))
+        Claude.models = refusal(401, "authentication_error")
+        self.assertEqual((post("/api/key", key=good)[0], call("GET", "/api/key")[1]), (422, had))
+        Claude.models = refusal(500, "api_error")
+        self.assertEqual((post("/api/key", key=good)[0], call("GET", "/api/key")[1]), (503, had))
+        Claude.models = 200, {"data": [], "has_more": False, "first_id": None, "last_id": None}
+        code, got = post("/api/key", key=f"  {good} ")
+        self.assertEqual((code, got["set"], got["own"], good in json.dumps([got, call("GET", "/api/key")[1], state()])), (200, True, True, False))
+        kept = Path(self.dir.name) / "claude.key"
+        self.assertEqual((kept.read_text(), kept.stat().st_mode & 0o777), (good, 0o600))
+        self.assertIsNotNone(state()["claude"])
+        self.stop(), self.start()
+        self.assertTrue(call("GET", "/api/key")[1]["set"])   # also after a restart
+        self.assertEqual((post("/api/key", key="")[1]["set"], kept.exists(), state()["claude"]), (False, False, None))
 
     def test_adding_channels(self):
         a, b, c = chan("a"), chan("b"), chan("c")
