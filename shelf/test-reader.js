@@ -9,6 +9,7 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
   const visit = async (options, slow = 0) => {
     const context = await browser.newContext(options), page = await context.newPage();
+    await context.route("**/tabs.js", r => r.fulfill({ contentType: "text/javascript", body: "" }));   // on a shared site the front page has it
     await context.addCookies([{ name: "login", value: "yes", url, sameSite: "Strict", httpOnly: true }]);   // stands in for Cloudflare's
     await context.addInitScript(slow => { const real = Date.now; Date.now = () => real() - slow; }, slow);
     page.said = []; page.asked = [];
