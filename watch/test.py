@@ -55,6 +55,10 @@ class YouTube(BaseHTTPRequestHandler):
             said = 200, "text/html", channel_page(self.path.split("/")[-1])
         if said is None and self.path.startswith(("/i.ytimg.com/", "/yt3.")):
             said = 200, "image/jpeg", JPEG
+        if isinstance(said, list):   # one answer after the other
+            said = said.pop(0) if said else None
+            if said is None:
+                said = 200, "text/xml", feed(self.path.split("=")[1], "Late", [(vid("late"), "At last", "", 1, False)])
         code, kind, body = said or (404, "text/html", b"")
         self.send_response(code)
         self.send_header("Location" if 300 <= code < 400 else "Content-Type", kind)
@@ -394,6 +398,27 @@ class Running(unittest.TestCase):
         time.sleep(1)
         self.assertLess(len(ASKED), 12)   # slower after each failure
         self.assertGreater(float(self.db(f"SELECT due - {time.time()} FROM channels WHERE id = '{a}'")[0]), 300)
+
+    def test_follow_while_youtube_fails_now_and_then(self):
+        until(lambda: state()["loading"] == 0)
+        a, b, c, no = chan("a"), chan("b"), chan("c"), (503, "text/html", b"")
+        where = "/www.youtube.com/feeds/videos.xml?channel_id="
+        SAY[where + a] = [no, no, no, no]
+        self.assertEqual(follow(a), (200, {"id": a, "name": "Late"}))   # the fifth time it works
+        SAY["/www.youtube.com/"] = 200, "text/html", b'"INNERTUBE_CLIENT_VERSION":"2.1"'
+        SAY["/www.youtube.com/youtubei/v1/search"] = 200, "application/json", json.dumps({"contents": [{"channelRenderer": {"channelId": b, "title": {"simpleText": "Bee"}}}]}).encode()
+        call("POST", "/api/search", {"words": "bee"})
+        SAY[where + b] = SAY[where + c] = no
+        ASKED.clear()
+        self.assertEqual(follow(b), (200, {"id": b, "name": "Bee", "waiting": 1}))
+        self.assertEqual(sum(p.startswith(where) for p in ASKED), 5)
+        self.assertEqual([(x["name"], bool(x["good"])) for x in state()["channels"]], [("Bee", False), ("Late", True)])
+        self.assertTrue(30 < float(self.db(f"SELECT due - {time.time()} FROM channels WHERE id = '{b}'")[0]) < 300)   # tried again soon
+        self.assertEqual(follow(c)[0], 503)   # nothing shows that this one exists
+        SAY.pop(where + b), SAY.pop("/www.youtube.com/")
+        self.db(f"UPDATE channels SET due = 0 WHERE id = '{b}'")
+        until(lambda: all(x["good"] for x in state()["channels"]))
+        self.assertIn("Name of " + b[-4:], [v["name"] for v in state()["newest"]])
 
     def test_missing_channels_are_not_youtube_being_away(self):
         until(lambda: state()["loading"] == 0)

@@ -199,16 +199,23 @@ def add_starters():
 MISSED = 0   # feeds that failed one after the other. A few in a row means YouTube, not a channel
 
 
-def update(id_):
+def update(id_, tries=1):
     """Reads one channel's feed. After a failure it waits longer each time."""
     global MISSED
     now = time.time()
     db("UPDATE channels SET due = ? WHERE id = ?", now + HOUR, id_)   # first, so that whatever goes wrong, and if nothing can be saved, YouTube isn't asked again and again
     try:
-        name, found = read_feed(id_)
+        for left in reversed(range(tries)):
+            try:
+                name, found = read_feed(id_)
+                break
+            except Away as e:   # some days YouTube fails three times in four, and is fine a second later
+                if not left or (e.args[0] or 0) < 500:
+                    raise
+                time.sleep(min(PACE, 1))
     except Away as e:
         MISSED += e.args[0] not in (404, 410)   # there YouTube did answer: the channel is gone
-        db("UPDATE channels SET fails = fails + 1, due = ? + min(?, 600 * (1 << min(fails, 8))) WHERE id = ?", now, DAY if e.args[0] else HOUR, id_)
+        db("UPDATE channels SET fails = fails + 1, due = ? + min(?, CASE WHEN good THEN 600 ELSE 120 END * (1 << min(fails, 8))) WHERE id = ?", now, DAY if e.args[0] else HOUR, id_)
         raise
     MISSED = 0
     with LOCK, DB:
@@ -670,13 +677,18 @@ def follow(what):
     if not db("SELECT id FROM channels WHERE id = ? AND good", id_):
         db("INSERT INTO channels (id, name, since) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING", id_, id_, time.time())
         try:
-            update(id_)
+            update(id_, 5)
         except Away as e:
-            if not db("SELECT starter FROM channels WHERE id = ?", id_)[0]["starter"]:
-                db("DELETE FROM channels WHERE id = ? AND NOT followed", id_)
-            raise Refused(503, "YouTube gives no videos for that channel. Check it, or try again later." if e.args[0] else AWAY) from None
+            name = NAMES.get(id_) or next((v["name"] for v in list(FOUND.values()) if v["channel"] == id_), "") or (what.strip() if picture and what.strip().startswith("@") else "A new channel" if picture else "")
+            if name and (e.args[0] or 0) >= 500:   # YouTube has just shown that it exists: its videos come when they can be read
+                db("UPDATE channels SET name = CASE WHEN name = id THEN ? ELSE name END WHERE id = ?", name, id_)
+            else:
+                if not db("SELECT starter FROM channels WHERE id = ?", id_)[0]["starter"]:
+                    db("DELETE FROM channels WHERE id = ? AND NOT followed", id_)
+                raise Refused(503, "YouTube gives no videos for that channel. Check it, or try again later." if e.args[0] else AWAY) from None
     db("UPDATE channels SET followed = 1, since = ?, picture = coalesce(?, picture), due = min(due, ?) WHERE id = ?", time.time(), picture, time.time() + HOUR, id_)
-    return db("SELECT id, name FROM channels WHERE id = ?", id_)[0]
+    got = db("SELECT id, name, good FROM channels WHERE id = ?", id_)[0]
+    return {"id": got["id"], "name": got["name"], **({} if got["good"] else {"waiting": 1})}
 
 
 def mark(video, liked=None, watched=None):
@@ -853,7 +865,7 @@ def comments(id_, more, quarter):
     return {"count": next(iter(re.findall(r"[\d,.]+[KMB]?", "".join(str(r.get("text")) for r in count.get("runs") or []))), ""), "comments": found, "more": after}
 
 
-FOUND, FACES = {}, {}   # the videos the last searches found, by ID, so that those can be shown, liked and refused too, and the pictures of the channels
+FOUND, FACES, NAMES = {}, {}, {}   # the videos the last searches found, by ID, so that those can be shown, liked and refused too, and the pictures and names of the channels
 
 
 @lru_cache(50)
@@ -875,6 +887,8 @@ def search(words, hour):
     for c in inside(got, "channelRenderer"):
         id_, face = str(c.get("channelId")), next((str(t.get("url")) for t in reversed((c.get("thumbnail") or {}).get("thumbnails") or [])), "")
         if re.fullmatch(r"UC[A-Za-z0-9_-]{22}", id_) and text(c.get("title")) and id_ not in channels and len(channels) < 3:
+            NAMES.pop(id_, None)
+            NAMES[id_] = text(c["title"])
             channels[id_] = {"id": id_, "name": text(c["title"]), "size": next((t for t in (text(c.get("subscriberCountText")), text(c.get("videoCountText"))) if "subscriber" in t), "")}   # YouTube puts it in either
             if face:
                 FACES.pop(id_, None)
@@ -882,7 +896,7 @@ def search(words, hour):
     for id_, v in found.items():
         FOUND.pop(id_, None)
         FOUND[id_] = v
-    for kept, most in ((FOUND, 500), (FACES, 200)):
+    for kept, most in ((FOUND, 500), (FACES, 200), (NAMES, 200)):
         for id_ in list(kept)[:-most]:
             kept.pop(id_, None)
     return {"channels": list(channels.values()), "videos": list(found.values())}

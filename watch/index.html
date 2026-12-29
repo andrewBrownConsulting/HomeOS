@@ -200,8 +200,8 @@ let hits = {words: "", list: null}   // the last search, and the channels and vi
 function channelRow(c) {
   const b = el("button", {onclick: () => attempt(async () => {
     b.disabled = true
-    try { if (followed()) { await api("unfollow", {id: c.id}); await load(false) } else await follow(c) } finally { b.disabled = false; draw() }
-    say(followed() ? `You follow ${c.name} now.` : `You don't follow ${c.name} any more.`); b.focus()
+    let late = ""; try { if (followed()) { await api("unfollow", {id: c.id}); await load(false) } else late = await follow(c) } finally { b.disabled = false; draw() }
+    say(followed() ? `You follow ${c.name} now.${late}` : `You don't follow ${c.name} any more.`); b.focus()
   })}), followed = () => now.channels.some(o => o.id === c.id)
   const draw = () => { b.textContent = followed() ? "Following" : "Follow"; b.className = followed() ? "" : "main"; b.ariaLabel = `${followed() ? "Stop following" : "Follow"} ${c.name}` }
   draw(); return el("div", {className: "row"}, face(c), el("div", {}, el("b", {textContent: c.name}), el("small", {textContent: c.size})), b)
@@ -222,11 +222,12 @@ function drawSearch() {
 $("seek").onsubmit = e => { e.preventDefault(); const words = $("sought").value.trim(); if (!words) return $("sought").focus(); $("sought").blur(); const to = "#search/" + encodeURIComponent(words); if (location.hash === to) turn(); else location.hash = to }
 
 // ---- Channels
-const follow = async c => { await api("follow", {what: c.id}); await load(part === "channels") }
+const LATE = " YouTube isn't giving its videos right now, so they'll come a little later."
+const follow = async c => { const {waiting} = await api("follow", {what: c.id}); await load(part === "channels"); return waiting ? LATE : "" }
 const following = () => now.channels.length ? `You follow ${now.channels.length} ${now.channels.length === 1 ? "channel" : "channels"}` : "You don't follow any channels yet"
 function drawChannels() {
   $("howmany").textContent = following()
-  $("follows").replaceChildren(...now.channels.map(c => { const row = el("div", {className: "row"}, face(c), el("div", {}, el("b", {textContent: c.name}), ...c.fails > 2 ? [el("small", {textContent: `Its videos can't be read right now. Last time: ${ago(c.good)}.`})] : []),
+  $("follows").replaceChildren(...now.channels.map(c => { const row = el("div", {className: "row"}, face(c), el("div", {}, el("b", {textContent: c.name}), ...!c.good ? [el("small", {textContent: "Its videos will come as soon as YouTube gives them."})] : c.fails > 2 ? [el("small", {textContent: `Its videos can't be read right now. Last time: ${ago(c.good)}.`})] : []),
     el("button", {textContent: "Remove", ariaLabel: `Remove ${c.name}`, onclick: () => attempt(async () => {
       await api("unfollow", {id: c.id}); const [text, undo] = undone(`${c.name} is removed.`, c.name, async () => { await follow(c); $("howmany").tabIndex = -1; $("howmany").focus() })
       row.replaceChildren(el("div", {}, text), undo); undo.focus(); await load(false); $("howmany").textContent = following()
@@ -238,7 +239,7 @@ $("add").onsubmit = async e => {
   $("outcome").replaceChildren(); $("addthem").disabled = true
   for (const [i, what] of lines.entries()) {
     $("addthem").textContent = lines.length > 1 ? `Adding ${i + 1} of ${lines.length}` : "Adding"
-    try { $("outcome").append(el("p", {textContent: `Added ${(await api("follow", {what})).name}`})) }
+    try { $("outcome").append(el("p", {textContent: (got => `Added ${got.name}.${got.waiting ? LATE : ""}`)(await api("follow", {what}))})) }
     catch (e) { left.push(what); $("outcome").append(el("p", {className: "bad", textContent: `${what}: ${e.message}`})) }
   }
   $("which").value = left.join("\n"); $("addthem").disabled = false; $("addthem").textContent = "Add"   // what didn't work stays, to be put right
@@ -444,7 +445,7 @@ function play(v) {
   $("screen").replaceChildren(el("iframe", {title: v.title, allowFullscreen: true, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}${from ? "&start=" + Math.floor(from.place) : ""}`}))
   $("boxname").textContent = v.title; $("boxwhat").textContent = v.what || ""; $("boxwhat").hidden = !v.what; $("boxabout").textContent = [v.name, v.at && ago(v.at)].filter(Boolean).join(" · "); $("there").href = "https://www.youtube.com/watch?v=" + v.id
   $("boxlike").hidden = $("boxno").hidden = part === "taste"; $("boxlike").onclick = () => change({liked: v.liked > 0 ? 0 : 1}); $("boxno").onclick = () => change({liked: v.liked < 0 ? 0 : -1}); marks()
-  $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { await follow({id: v.channel}); $("boxfollow").hidden = true; $("shut").focus(); say(`You follow ${v.name} now.`) })
+  $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { const late = await follow({id: v.channel}); $("boxfollow").hidden = true; $("shut").focus(); say(`You follow ${v.name} now.${late}`) })
   opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []; spot = long = kept = 0
   api("sponsored/" + v.id).then(got => { if (opened === v.id) skips = got }).catch(() => {})   // without it, the video just plays
   lines = null; times = []; talk = 0; rate = asked = 1; line = -1; $("said").hidden = true; $("said").open = false; $("talks").replaceChildren(); $("talkname").textContent = "Comments"; $("pacenow").textContent = ""; drawPace()
