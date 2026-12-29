@@ -16,6 +16,8 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 
 - [x] **Shared server** (`server/`): one tunnel, login check, backup and setup script for every app, taken from `photos/server/`. Branch `homeos-shared-server-fixes`
 - [ ] **Music** (in its own private repo): the existing Home Music app as it is, made ready for the server. Streams the library; its downloaders stay off. Branch `homeos-server` there
+- [ ] **Videos** (`watch/`): your YouTube channels, a bio and a taste test become a list of videos picked for you. Being built, branch `watch`
+- [ ] **Podcast chapters** in `shelf/`. Being built, branch `shelf-chapters`
 - [x] **Books and podcasts** (`shelf/`): our own page in front, with Audiobookshelf as the hidden engine. Branch `homeos-shelf-fixes`
   - Books: upload an EPUB, read it on the page, and carry on where you stopped on any device
   - Podcasts: search, follow, and the latest episodes download to the server by themselves; old ones are cleared to save space
@@ -47,7 +49,7 @@ Staying at home: Videos and Alfred's AI, which are too heavy for the small serve
 
 **After that**
 
-- [ ] A front page linking the apps
+- [x] One site for everything: a front page (`hub/`) and the same tabs on top of every app, each app under its own path, one login. Live, branch `homeos-live`
 - [ ] Files on the web
 - [ ] Measure memory with everything running, before adding more or paying for a bigger server
 
