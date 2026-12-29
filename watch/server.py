@@ -786,6 +786,9 @@ def inside(o, key):
             yield from inside(v, key)
 
 
+MORE = r"[A-Za-z0-9_%=-]{10,4000}"   # what YouTube gives to ask for the next ones with
+
+
 @lru_cache(1)
 def version(day):
     """What YouTube's own page calls itself today. Its transcripts are asked for in that name."""
@@ -820,6 +823,32 @@ def transcript(id_):
             line[1] = max(after[0], line[0] + .1)
     db("INSERT OR REPLACE INTO transcripts VALUES (?, ?, ?)", id_, json.dumps(lines, ensure_ascii=False), time.time())
     return lines
+
+
+@lru_cache(200)
+def comments(id_, more, quarter):
+    """What people wrote under a video, the best first, 20 at a time, as YouTube's own page asks for it. `more` is what YouTube gave for the next ones, or for the replies to one."""
+    def ask(**what):
+        return json.loads(fetch("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", PAGES, 2**24, ask={"context": {"client": {"clientName": "WEB", "clientVersion": version(time.time() // DAY), "hl": "en"}}, **what})[0])
+    token = lambda x: next((t for t in inside(x, "token") if isinstance(t, str) and re.fullmatch(MORE, t)), None)
+    try:
+        if not more and not (more := token([s for s in inside(ask(videoId=id_), "itemSectionRenderer") if s.get("sectionIdentifier") == "comment-item-section"])):
+            return {"count": "", "comments": [], "more": None}   # turned off
+        got = ask(continuation=more)
+    except (Away, ValueError):
+        raise Refused(503, "The comments can't be reached right now") from None
+    written, found, after = {c.get("key"): c for c in inside(got, "commentEntityPayload")}, [], None
+    for item in (i for items in inside(got, "continuationItems") for i in items):
+        c = written.get(next(inside(item, "commentKey"), None))
+        if "continuationItemRenderer" in item:
+            after = token(item)
+        elif c and (text := str(((c.get("properties") or {}).get("content") or {}).get("content") or "").strip()[:10000]):
+            by, bar = c.get("author") or {}, c.get("toolbar") or {}
+            short = lambda x: str(x or "").strip()[:60]
+            found.append({"name": short(by.get("displayName")), "creator": by.get("isCreator") is True, "text": text, "ago": short(c["properties"].get("publishedTime")),
+                          "likes": short(bar.get("likeCountNotliked")), "pinned": any(inside(item, "pinnedText")), "replies": short(bar.get("replyCount")), "more": token((item.get("commentThreadRenderer") or {}).get("replies"))})
+    count = next(inside(got, "commentsHeaderRenderer"), {}).get("countText") or {}
+    return {"count": next(iter(re.findall(r"[\d,.]+[KMB]?", "".join(str(r.get("text")) for r in count.get("runs") or []))), ""), "comments": found, "more": after}
 
 
 FOUND, FACES = {}, {}   # the videos the last searches found, by ID, so that those can be shown, liked and refused too, and the pictures of the channels
@@ -951,6 +980,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, follow(str(q["what"])[:500]))
         if path == "/api/search":   # not in the address, so that it stays out of any log
             return self.reply(200, look_for(str(q["words"])))
+        if path == "/api/comments":
+            video, more = str(q["video"]), q.get("more")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video) or more is not None and not re.fullmatch(MORE, str(more)):
+                raise ValueError("bad comments")
+            return self.reply(200, comments(video, more, time.time() // 900))
         if path == "/api/unfollow":
             db("UPDATE channels SET followed = 0, since = ? WHERE id = ?", time.time(), str(q["id"]))
         elif path == "/api/me":

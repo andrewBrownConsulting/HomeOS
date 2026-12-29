@@ -333,6 +333,31 @@ class Running(unittest.TestCase):
         SAY[at] = 429, "text/html", b""
         self.assertEqual(call("POST", "/api/search", {"words": "other"})[0], 503)
 
+    def test_comments(self):
+        at, first, id_ = "/www.youtube.com/youtubei/v1/next", "tokentokentoken1", "abcdefghij1"
+        SAY["/www.youtube.com/"] = 200, "text/html", b'"INNERTUBE_CLIENT_VERSION":"2.1"'
+        said = lambda key, text, **more: {"commentEntityPayload": {"key": key, "properties": {"content": {"content": text}, "publishedTime": "7 years ago"}, "author": {"displayName": "@who", "isCreator": key == "k2"}, "toolbar": {"likeCountNotliked": "78K", "replyCount": "3"}, **more}}
+        thread = lambda key, **more: {"commentThreadRenderer": {"commentViewModel": {"commentViewModel": {"commentKey": key, **more}}, "replies": {"x": {"token": "repliesreplies" + key}}}}
+        SAY[at] = 200, "application/json", json.dumps({
+            "contents": [{"itemSectionRenderer": {"sectionIdentifier": "other", "x": {"token": "wrongwrongwrong"}}}, {"itemSectionRenderer": {"sectionIdentifier": "comment-item-section", "x": {"token": first}}}],
+            "a": {"continuationItems": [{"commentsHeaderRenderer": {"countText": {"runs": [{"text": "2,464"}, {"text": " Comments"}]}}}]},
+            "b": {"continuationItems": [thread("k2", pinnedText={"x": 1}), thread("k1"), thread("gone"), {"commentViewModel": {"commentKey": "k3"}}, {"continuationItemRenderer": {"x": {"token": "nextnextnextnext"}}}]},
+            "c": [said("k1", "<b>One</b>\n3:21"), said("k2", "Two"), said("k3", "A reply"), said("k4", "Not listed")]}).encode()
+        ask = lambda **q: call("POST", "/api/comments", q)
+        code, got = ask(video=id_)[:2]
+        self.assertEqual((code, got["count"], got["more"], [(c["text"], c["creator"], c["pinned"], c["more"]) for c in got["comments"]]), (200, "2,464", "nextnextnextnext",
+            [("Two", True, True, "repliesrepliesk2"), ("<b>One</b>\n3:21", False, False, "repliesrepliesk1"), ("A reply", False, False, None)]))
+        self.assertEqual({k: got["comments"][0][k] for k in ("name", "likes", "replies", "ago")}, {"name": "@who", "likes": "78K", "replies": "3", "ago": "7 years ago"})
+        ask(video=id_)
+        self.assertEqual(sum(a.startswith(at) for a in ASKED), 2)   # the page and its comments, then kept for a while
+        self.assertEqual(ask(video=id_, more="nextnextnextnext")[0], 200)
+        self.assertEqual(sum(a.startswith(at) for a in ASKED), 3)
+        self.assertEqual([ask(video=v, more=m)[0] for v, m in (("nope", None), (id_, "short"), (id_, "a b" * 9), (id_, 5), (id_, ["x" * 20]))], [400] * 5)
+        SAY[at] = 200, "application/json", b"{}"
+        self.assertEqual(ask(video="abcdefghij2")[1], {"count": "", "comments": [], "more": None})   # turned off
+        SAY[at] = 429, "text/html", b""
+        self.assertEqual(ask(video="abcdefghij3")[0], 503)
+
     def test_sponsored_parts(self):
         id_ = "abcdefghij1"
         at = "/sponsor.ajay.app/api/skipSegments/" + sha256(id_.encode()).hexdigest()[:4]

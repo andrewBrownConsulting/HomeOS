@@ -60,6 +60,8 @@
   #screen:fullscreen { background: #000; } #screen:fullscreen iframe { width: 100%; height: 100%; border-radius: 0; }
   #screen:-webkit-full-screen { width: 100%; height: 100%; background: #000; } #screen:-webkit-full-screen iframe { width: 100%; height: 100%; border-radius: 0; }
   #pace input { flex: 1; min-width: 120px; accent-color: #3b82f6; } #pace output { min-width: 8.5em; } #pacenow { margin: 4px 0 0; min-height: 1.4em; }
+  #talk { margin-top: 16px; min-height: 60px; } .comment { padding: 10px 0; overflow-wrap: anywhere; } .comment p { margin: 2px 0; white-space: pre-wrap; } .comment p.long { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; } .comment mark { background: #2b3a5c; color: #fff; border-radius: 6px; padding: 0 6px; }
+  .comment button { min-height: 32px; padding: 0 10px; font-size: 14px; margin-top: 6px; } .comment p button { display: inline; min-height: 0; padding: 0 2px; margin: 0; font-size: inherit; background: none; color: #93c5fd; } .comment .replies { margin-left: 20px; padding-left: 12px; border-left: 2px solid #2a2a36; }
   #said { margin-top: 10px; } #said summary { cursor: pointer; padding: 8px 0; } #lines { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; }
   #lines button { display: flex; justify-content: flex-start; gap: 12px; width: 100%; text-align: left; background: none; padding: 6px 8px; font-weight: 400; border-radius: 8px; } #lines button[aria-current] { background: #2b3a5c; } #lines time { color: #a1a1aa; min-width: 3.6em; font-variant-numeric: tabular-nums; }
   dialog.fill { width: 100vw; height: 100dvh; max-height: none; min-width: 0; margin: 0; padding: 0; border-radius: 0; background: #000; overflow: hidden; }
@@ -100,7 +102,8 @@
 <dialog id="box" aria-labelledby="boxname"><div id="screen"></div><h2 id="boxname"></h2><small id="boxabout"></small><p class="what" id="boxwhat"></p>
   <div class="line"><button id="full" class="main">Full screen</button><button id="boxlike">Like</button><button id="boxno">Not for me</button><button id="boxfollow">Follow</button><a class="button" id="there" target="_blank" rel="noopener noreferrer">Open on YouTube</a><button id="shut">Close</button></div>
   <div class="line" id="pace"><button id="paceon">Set the pace</button><input type="range" id="words" min="1" max="8" step="0.1" aria-label="Words per second"><output id="wordsnow" for="words"></output></div><p class="soft" id="pacenow"></p>
-  <details id="said"><summary>Transcript</summary><div id="lines"></div></details></dialog>
+  <details id="said"><summary>Transcript</summary><div id="lines"></div></details>
+  <section id="talk" aria-labelledby="talkname"><h2 id="talkname">Comments</h2><div id="talks"></div></section></dialog>
 <script>
 const $ = id => document.getElementById(id), PARTS = ["foryou", "search", "newest", "channels", "me", "taste"], STEP = 48
 const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
@@ -355,6 +358,27 @@ function tick(is = state) {
   if (Math.abs(spot - kept) >= (state === 1 ? 10 : 1)) keep()   // every 10 seconds, and at once when it stops
 }
 
+// ---- Comments, once he scrolls to them
+new IntersectionObserver(seen => { if (seen.at(-1).isIntersecting && $("box").open && !$("talks").hasChildNodes()) comments($("talks")) }).observe($("talk"))
+async function comments(at, more, had) {   // had: the button that asked for these
+  const id = opened, wait = el("p", {className: "soft", role: "status", textContent: "Loading…"})
+  if (had) had.replaceWith(wait); else at.append(wait)
+  try {
+    const got = await api("comments", {video: id, ...more && {more}}); if (opened !== id || !wait.isConnected) return
+    if (at === $("talks") && !more) $("talkname").textContent = got.count ? `${got.count} comments` : "Comments"
+    const rows = got.comments.map(comment)
+    wait.replaceWith(...rows, ...got.more ? [el("button", {textContent: "Show more", onclick: e => comments(at, got.more, e.target)})] : [], ...rows.length || more ? [] : [el("p", {className: "soft", textContent: "No comments, or they are turned off."})])
+    if (had && rows[0]) { rows[0].tabIndex = -1; rows[0].focus({preventScroll: true}) }
+  } catch (e) { if (opened === id) wait.replaceWith(el("p", {className: "soft", role: "status", textContent: e.message + " "}, el("button", {textContent: "Try again", onclick: b => { const p = b.target.parentNode; comments(at, more, p) }}))) }
+}
+function comment(c) {
+  const text = el("p", {}, ...c.text.split(/(\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b)/).map((t, i) => i % 2 ? el("button", {textContent: t, ariaLabel: `Go to ${t}`, onclick: () => { tell("seekTo", t.split(":").reduce((all, n) => all * 60 + +n, 0), true); $("screen").scrollIntoView({block: "nearest"}) }}) : t))
+  const long = c.text.length > 600 || c.text.split("\n").length > 8, row = el("div", {className: "comment"}, el("small", {}, c.creator ? el("mark", {textContent: c.name}) : el("b", {textContent: c.name}), " · " + [c.ago, c.likes && c.likes !== "0" && `${c.likes} ${c.likes === "1" ? "like" : "likes"}`, c.pinned && "Pinned"].filter(Boolean).join(" · ")), text)
+  if (long) { text.className = "long"; const b = el("button", {textContent: "Read more", onclick: () => { text.className = text.className ? "" : "long"; b.textContent = text.className ? "Read more" : "Read less" }}); row.append(b) }
+  if (c.more) { const inner = el("div", {className: "replies"}), b = el("button", {textContent: c.replies === "1" ? "1 reply" : `${c.replies || "See"} replies`, onclick: () => { b.replaceWith(inner); inner.append(b); comments(inner, c.more, b) }}); row.append(" ", b) }
+  return row
+}
+
 // ---- The pace. It follows how fast people talk, from the transcript, so that every video is heard at the same words per second. As in Andy's own browser extension.
 let lines = null, times = [], talk = 0, rate = 1, asked = 1, line = -1   // the transcript, when each syllable is said, whether it's mostly talk, the player's speed, the one asked for, and the line being said
 const PER_WORD = 1.5, REACH = 30
@@ -419,9 +443,9 @@ function play(v) {
   $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { await follow({id: v.channel}); $("boxfollow").hidden = true; $("shut").focus(); say(`You follow ${v.name} now.`) })
   opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []; spot = long = kept = 0
   api("sponsored/" + v.id).then(got => { if (opened === v.id) skips = got }).catch(() => {})   // without it, the video just plays
-  lines = null; times = []; talk = 0; rate = asked = 1; line = -1; $("said").hidden = true; $("said").open = false; $("pacenow").textContent = ""; drawPace()
+  lines = null; times = []; talk = 0; rate = asked = 1; line = -1; $("said").hidden = true; $("said").open = false; $("talks").replaceChildren(); $("talkname").textContent = "Comments"; $("pacenow").textContent = ""; drawPace()
   api("transcript/" + v.id).then(got => { if (opened === v.id) learn(got) }).catch(() => { if (opened === v.id) learn([]) })
-  $("box").showModal(); $("shut").focus()
+  $("box").showModal(); $("shut").focus(); $("box").scrollTop = 0
   if (from) say(`Carrying on from ${clock(from.place)}. `, el("button", {className: "undo", textContent: "Start again", onclick: () => { tell("seekTo", 0, true); $("note").hidden = true }}))
 }
 // A phone may only let the player itself fill the screen, so there the player fills the page instead
