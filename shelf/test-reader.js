@@ -108,13 +108,13 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   await shot(small, "phone-playing");
   const at = await small.evaluate(() => document.getElementById("audio").currentTime);
   await wide.reload(); await wide.waitForSelector("#carry button:has-text('Carry on')"); await wide.click("#carry button:has-text('Carry on')");
-  await wide.waitForFunction(() => document.getElementById("audio").currentTime > 1);
+  await wide.waitForFunction(() => playing.ready && playing.checked && audio.currentTime > 1);
   ok("another device carries on from there", Math.abs(await wide.evaluate(() => document.getElementById("audio").currentTime) - at) < 2, true);
   await wide.click("summary:has-text('The Test Garden')");
   await shot(wide, "desktop-podcasts");
   // Both pages stay open and in view from here, so neither is told what the other does.
   await wide.evaluate(() => { document.getElementById("audio").currentTime = 20; }); await wide.waitForTimeout(500); await wide.click("#play"); await wide.waitForTimeout(500);
-  await small.click("#play"); await small.waitForTimeout(1000);
+  await small.click("#play"); await small.waitForFunction(() => playing.checked); await small.waitForTimeout(300);
   ok("Play on a page left open goes on from the other device's place", await small.evaluate(() => { const t = document.getElementById("audio").currentTime; return t >= 20 && t < 25; }), true);
   await small.click("#play"); await small.waitForTimeout(500);
   await small.evaluate(() => jump(audio.currentTime + 5)); await small.waitForTimeout(1200);   // a small move while paused

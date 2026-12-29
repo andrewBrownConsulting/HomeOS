@@ -120,7 +120,7 @@ ok "adds new shows once, and says what it refused" "$(soon '[x["title"] for x in
 W='show("Second Show")' Y=$((($(date +%s) - 86400) * 1000))
 E8=$(look "$W[\"id\"]")/$(look "$W[\"episodes\"][0][\"id\"]"); do_ place/$E8 "{\"at\":12,\"long\":60,\"time\":$Y}" >/dev/null
 docker compose exec -T shelf sh -c 'rm /files/podcasts/Second*/*.mp3'; losenews
-ok "a lost episode is downloaded again, with its place and time" "$(soon "[e[\"id\"] == \"${E8#*/}\" for e in $W[\"episodes\"]]" "[False]") $(look "[(e[\"at\"], e[\"used\"] == $Y) for e in $W[\"episodes\"]]") $(code $U/audio/${E8%/*}/"$(look "$W[\"episodes\"][0][\"id\"]")")" "[False] [(12, True)] 200"
+ok "a lost episode is downloaded again, with its place and time" "$(soon "[e[\"id\"] == \"${E8#*/}\" for e in $W[\"episodes\"]]" "[False]") $(soon "[(e[\"at\"], e[\"used\"] == $Y) for e in $W[\"episodes\"]]" "[(12, True)]") $(code $U/audio/${E8%/*}/"$(look "$W[\"episodes\"][0][\"id\"]")")" "[False] [(12, True)] 200"
 ok "and still do when they were lost and downloaded again" "$(soonnews "4:4 3:3 2:2 ")" "4:4 3:3 2:2 "
 E4=$(look 'show("Daily News")["id"] + "/" + show("Daily News")["episodes"][0]["id"]'); do_ place/$E4 '{"at":20,"long":40}' >/dev/null; python3 test-files.py "$T" news; losenews
 do_ follow '{"feed":"http://feeds:8000/summer.xml"}' >/dev/null; do_ follow '{"feed":"http://feeds:8000/undated.xml"}' >/dev/null
@@ -137,6 +137,7 @@ for f in chapters wrong headed points; do do_ follow "{\"feed\":\"http://feeds:8
 # chapters 'show' : each of its episodes' chapters, newest first
 chapters() { for e in $(look "\" \".join(show(\"$1\")[\"id\"] + \"/\" + e[\"id\"] for e in show(\"$1\")[\"episodes\"])"); do curl -s -m 20 $U/api/chapters/$e | python3 -c 'import json,sys;print(" ".join("%g:%s" % (c["at"], c["name"][:32]) for c in json.load(sys.stdin)) or "none", end=" | ")'; done; }
 got='all(len(show(t)["episodes"]) == 3 and not show(t)["coming"] for t in ("Chapter Show", "Wrong Times", "Headed Show", "Pointing Show"))'
+soon "$got" True >/dev/null   # a dozen downloads, one at a time, can take over a minute on a busy machine
 ok "episodes with chapters arrive" "$(soon "$got")" True
 ok "chapters come from the file, or a list in the notes" "$(chapters "Chapter Show")" "2:The start 20.5:<b>The middle</b> of a chapter w 45:The end | 0:Intro 20:Guest & friend, at 10:30 40:<img src=x onerror=pwned=1> Good | none | "
 ok "other times in the notes aren't taken for chapters" "$(chapters "Wrong Times")" "none | none | none | "
