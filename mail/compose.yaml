@@ -1,0 +1,29 @@
+# HomeOS Mail: your mail, over IMAP and SMTP. Start: docker compose up -d   Open: http://localhost:3900
+name: homeos-mail
+services:
+  mail:
+    build: .
+    image: homeos-mail
+    restart: unless-stopped
+    ports: ["127.0.0.1:${PORT:-3900}:3900"]
+    environment:
+      BASE_PATH: "${BASE_PATH:-}"
+      KEEP_DAYS: "${KEEP_DAYS:-90}"
+      KEEP_MOST: "${KEEP_MOST:-5000}"
+      # The accounts. On the server these come from the app's private settings. Never write them here
+      MAIL_USER: "${MAIL_USER:-}"
+      MAIL_PASSWORD: "${MAIL_PASSWORD:-}"
+      MAIL_IMAP: "${MAIL_IMAP:-}"
+      MAIL_SMTP: "${MAIL_SMTP:-}"
+      MAIL_USER_2: "${MAIL_USER_2:-}"
+      MAIL_PASSWORD_2: "${MAIL_PASSWORD_2:-}"
+      MAIL_IMAP_2: "${MAIL_IMAP_2:-}"
+      MAIL_SMTP_2: "${MAIL_SMTP_2:-}"
+      MAIL_USER_3: "${MAIL_USER_3:-}"
+      MAIL_PASSWORD_3: "${MAIL_PASSWORD_3:-}"
+      MAIL_IMAP_3: "${MAIL_IMAP_3:-}"
+      MAIL_SMTP_3: "${MAIL_SMTP_3:-}"
+    volumes: ["data:/data"]
+    mem_limit: 128m
+
+volumes: { data: }
