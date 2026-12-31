@@ -70,6 +70,9 @@
   dialog.fill .line { position: absolute; top: env(safe-area-inset-top); left: env(safe-area-inset-left); margin: 8px; }
   #topics { margin: 0 0 20px; } #topics div { display: flex; flex-wrap: wrap; gap: 8px; } #topics .button { flex: none; border-radius: 22px; font-size: 15px; } #topics .button span { margin-left: 8px; opacity: .75; font-weight: 400; } #topics [aria-current] { background: #3b82f6; color: #0b0b10; } #topics p { margin: 10px 0 0; }
   @media (max-width: 700px) { #topics div { flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px; padding: 4px 16px 8px; scroll-padding: 16px; } }
+  .few { margin-bottom: 36px; } .few > .line { justify-content: space-between; margin-bottom: 8px; } .few h2 { margin: 0; } .few .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px 16px; } .few .acts { flex-wrap: wrap; } .few .acts button { padding: 0 11px; font-size: 14px; }
+  @media (max-width: 1000px) { .few .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 600px) { .few .grid { gap: 18px 12px; } .few .acts, .few .what, .few .why { display: none; } .few .play b { font-size: 15px; } }   /* four to a screen. All of a topic, and an open video, have the buttons */
   #seek { display: flex; gap: 8px; flex: 1 1 260px; max-width: 460px; margin: 0 0 0 auto; } #sought { flex: 1; min-width: 0; width: auto; margin: 0; }
   @media (max-width: 700px) { #seek { flex-basis: 100%; max-width: none; } }
   @media (max-width: 420px) { header nav { gap: 0 16px; } header a { font-size: 18px; } }
@@ -142,12 +145,12 @@ function face(c) {   // the first letter, until or instead of the picture
 
 // ---- Cards
 const pressed = (b, on) => b.setAttribute("aria-pressed", String(!!on))
-const put = (v, change) => { Object.assign(v, change); for (const list of [now.best, now.newest, now.going]) for (const o of list) if (o.id === v.id) Object.assign(o, change) }
+const put = (v, change) => { Object.assign(v, change); for (const list of [now.best, now.newest, now.going, ...Object.values(now.few || {}).flat().map(([, some]) => some)]) for (const o of list) if (o.id === v.id) Object.assign(o, change) }
 async function set(v, change) { await api("mark", {video: v.id, ...change}); put(v, change) }
 const clock = s => { s = Math.floor(s); const two = n => String(n).padStart(2, "0"), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? `${h}:${two(m)}` : m) + ":" + two(s % 60) }
 const begun = v => !v.watched && now.going.find(g => g.id === v.id && !g.watched)   // where he is in it, if he is
 function videoCard(v, leaves) {   // leaves: in "For you", what is watched or refused goes away
-  const about = [v.name, v.at && ago(v.at), v.long, !topic() && v.topic].filter(Boolean).join(" · "), art = el("span", {className: "art"}, pic("video", v.id)), bar = el("u"), left = el("small")
+  const about = [v.name, v.at && ago(v.at), v.long, !topic() && !now.few && v.topic].filter(Boolean).join(" · "), art = el("span", {className: "art"}, pic("video", v.id)), bar = el("u"), left = el("small")
   if (v.new || v.short) art.append(el("i", {className: v.new ? "new" : "", textContent: [v.new && "New to you", v.short && "Short"].filter(Boolean).join(" · ")}))
   const like = el("button", {textContent: "Like"}), no = el("button", {textContent: "Not for me"}), seen = el("button", {textContent: "Watched"})
   const c = el("article", {className: "card"}, el("button", {className: "play", onclick: () => play(v)}, art, el("b", {textContent: v.title}), el("small", {textContent: about}), left),
@@ -172,6 +175,13 @@ function videoCard(v, leaves) {   // leaves: in "For you", what is watched or re
 function grid(at, list, leaves, more) {
   at.append(el("div", {className: "grid"}, ...list.map(v => videoCard(v, leaves))))
   if (more) at.append(el("div", {className: "more"}, el("button", {textContent: "Show more", onclick: () => attempt(async () => { const had = [...at.querySelectorAll(".card")].filter(c => !c.gone).length; count += STEP; await load(); at.querySelectorAll(".play")[had]?.focus() })})))
+}
+function few(at, groups, leaves) {   // the first four of every topic, and the way to the others
+  for (const [name, some] of groups) {
+    const row = el("section", {className: "few", ariaLabel: name}), n = now.topics[leaves ? "best" : "newest"].find(([t]) => t === name)?.[1]
+    row.append(el("div", {className: "line"}, el("h2", {textContent: name}), ...n > some.length ? [el("a", {className: "button", href: `#${leaves ? "foryou" : "newest"}/${encodeURIComponent(name)}`, textContent: `See all ${n}`, ariaLabel: `See all ${n} in ${name}`})] : []))
+    grid(row, some, leaves); at.append(row)
+  }
 }
 const unmatched = () => now.unmatched.length ? `Nothing here is clearly about ${new Intl.ListFormat("en", {type: "disjunction"}).format(now.unmatched)} yet. Try another word, or add a channel about it. ` : ""
 const link = (text, href, main) => el("a", {className: main ? "button main" : "button", href, textContent: text})
@@ -201,6 +211,7 @@ function drawForYou() {
   if (halfway()) at.append(el("p", {className: "line"}, link(`Carry on with the taste test (${answered()} of ${now.taste.length})`, "#taste")))
   at.prepend(el("div", {id: "pile"})); drawPile()
   const best = now.best.filter(v => v.liked >= 0 && !v.watched && !begun(v))
+  if (now.few?.best.length) return few(at, now.few.best, true)
   if (best.length) return grid(at, best, true, now.more.best)
   const blank = !now.channels.length && !now.me.bio && !now.me.interests.length && !answered()
   at.append(el("div", {className: "hello"}, el("h2", {textContent: blank ? "What do you like to watch?" : "Nothing new for you right now"}),
@@ -215,7 +226,8 @@ function drawPile() {   // on its own, so that the videos below stay as they are
 }
 function drawNewest() {
   const at = $("newest"); at.replaceChildren()
-  if (now.newest.length) grid(at, now.newest, false, now.more.newest)
+  if (now.few?.newest.length) few(at, now.few.newest, false)
+  else if (now.newest.length) grid(at, now.newest, false, now.more.newest)
   else if (topic()) at.append(none())
   else at.append(el("div", {className: "hello"}, el("h2", {textContent: now.channels.length ? "No videos yet" : "You don't follow any channels yet"}), el("p", {className: "soft", textContent: "Everything new from the channels you follow is listed here."}), el("div", {className: "line"}, link("Add channels", "#channels", true))))
 }

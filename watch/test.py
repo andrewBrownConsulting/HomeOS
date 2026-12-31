@@ -716,6 +716,11 @@ class Picking(Running):
             self.assertEqual((got["topic"], len(got["best"]), len({v["id"] for v in got["best"]}), {v["topic"] for v in got["best"]}, len(got["newest"])), (topic, min(500, many[topic]), min(500, many[topic]), {topic}, newest.get(topic, 0)))   # all there is, also from channels he doesn't follow
             self.assertEqual(got["topics"], s["topics"])
         self.assertEqual((len(about("Space", 3)["best"]), about("Space", 3)["more"]["best"], about("' OR 1=1")["best"], about("' OR 1=1")["newest"]), (3, True, [], []))
+        few = {part: dict(s["few"][part]) for part in ("best", "newest")}
+        self.assertEqual({part: {t: len(v) for t, v in some.items()} for part, some in few.items()}, {"best": {t: min(4, n) for t, n in many.items()}, "newest": {t: min(4, n) for t, n in newest.items()}})
+        for topic in ("Space", "Other"):   # the same ones that its own list begins with
+            self.assertEqual([[v["id"] for v in few[p].get(topic, [])] for p in few], [[v["id"] for v in about(topic)[p][:4]] for p in few])
+        self.assertEqual((s["few"]["best"][0][0], about("Space")["few"]), (s["best"][0]["topic"], None))
         gone = about("Space")["best"][0]["id"]
         post("/api/mark", video=gone, liked=-1)
         got = about("Space")
@@ -725,6 +730,7 @@ class Picking(Running):
         self.assertEqual(len(asked()), times)   # each once
         self.db(f"DELETE FROM topics WHERE video = '{vid(0)}'"), self.db(f"UPDATE topics SET topic = 'An old one' WHERE video = '{vid(1)}'")
         self.assertEqual(state()["sorting"], {"left": 2, "trouble": ""})
+        self.assertEqual((state()["few"]["newest"][-1][0], {v["id"] for v in about("Not sorted yet")["newest"]}, dict(state()["topics"]["newest"])["Not sorted yet"]), ("Not sorted yet", {vid(0), vid(1)}, 2))   # still to be found
         self.claude.key(False)
         until(lambda: state()["sorting"] == {"left": 2, "trouble": "nokey"})
         self.assertTrue(about("Space")["best"])   # what is sorted stays so
@@ -737,7 +743,7 @@ class Picking(Running):
         self.start()
         self.ready()
         until(lambda: state()["sorting"]["trouble"] == "busy")
-        self.assertTrue(state()["sorting"]["left"] and state()["topics"] == {"best": [], "newest": []})
+        self.assertTrue(state()["sorting"]["left"] and state()["topics"] == {"best": [], "newest": []} and state()["few"] is None and state()["best"] == [])
         self.stop()
         today = f"{datetime.now(timezone.utc):%F}"
         self.db("INSERT OR REPLACE INTO settings VALUES ('spent', '" + json.dumps({"day": today, "times": {"pick": 5, "tell": 12, "sort": 40}}) + "')")

@@ -58,6 +58,8 @@ GROUPS = {   # the topics videos are sorted into, in the order they are shown, a
 with open(HERE + "/starters.json") as f:
     STARTERS = {c["id"]: c for c in json.load(f)}
 
+UNSORTED, EACH = "Not sorted yet", 4   # where those without a topic are meanwhile, and how many of each topic the lists begin with
+
 
 class Refused(Exception):
     """A status code, and why."""
@@ -696,7 +698,7 @@ def keep_place(video, place, length):
 
 
 def state(count, topic=None):
-    """What the page shows. With a topic, only the videos about that: first those that suit him, then all others here."""
+    """What the page shows. With a topic, only the videos about that: first those that suit him, then all others here. Without, also the first few of every topic."""
     channels = db("SELECT id, name, picture IS NOT NULL AS picture, good, fails FROM channels WHERE followed ORDER BY name COLLATE NOCASE")
     followed, marks, me, cards = {c["id"] for c in channels}, db("SELECT * FROM marks"), setting("me", NOBODY), setting("taste", [])
     marked = {m["video"]: m for m in marks}
@@ -705,21 +707,36 @@ def state(count, topic=None):
     show = lambda v: {**{k: v.get(k) for k in ("id", "title", "channel", "name", "at", "short", "reason", "new")}, "topic": topics.get(v["id"]), "what": what.get(v["id"]), "liked": marked.get(v["id"], {}).get("liked", 0), "watched": marked.get(v["id"], {}).get("watched", 0)}
     going = begun()
     videos, gone = not_begun(candidates()), sorted((m for m in marks if m["watched"] or m["liked"] < 0), key=lambda m: -m["at"])[:30]
-    done, about = {m["video"] for m in marks if m["watched"] or m["liked"] < 0}, lambda found: [v for v in found if not topic or topics.get(v["id"]) == topic]
-    count_ = lambda ids: [[g, n[g]] for n in [Counter(topics.get(i) for i in ids)] for g in GROUPS if n[g]]
-    many = {"best": count_(v["id"] for v in videos if v["id"] not in done), "newest": count_(v["id"] for v in db("SELECT v.id FROM videos v JOIN channels c ON c.id = v.channel WHERE c.followed"))}
-    everything, videos = videos, about(videos)
-    first = picked(videos, marks, followed)
-    best = (first + [v for v in rank(videos, me, marks, followed, time.time(), count + 1 + len(first)) if v["id"] not in {f["id"] for f in first}])[:count + 1]
-    if topic and len(best) <= count:   # he asked for this topic, so also what says nothing about him
-        had = done | {v["id"] for v in best}
-        best = (best + [{**v, "new": v["channel"] not in followed} for v in sorted(videos, key=lambda v: -v["at"]) if v["id"] not in had])[:count + 1]
+    done, newest = {m["video"] for m in marks if m["watched"] or m["liked"] < 0}, db("SELECT v.*, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE c.followed ORDER BY v.at DESC")
+    def by_topic(found):
+        groups = defaultdict(list)
+        for v in found if topics else ():
+            groups[topics.get(v["id"], UNSORTED)].append(v)
+        return groups
+    def suited(videos, most, all_):
+        """The best of these: Claude's picks, then rank()'s. With all_ also those that say nothing about him, the newest first."""
+        best = picked(videos, marks, followed)
+        for more in (lambda: rank(videos, me, marks, followed, time.time(), most + len(best)), lambda: [{**v, "new": v["channel"] not in followed} for v in sorted(videos, key=lambda v: -v["at"]) if v["id"] not in done] if all_ else []):
+            if len(best) < most:
+                had = {v["id"] for v in best}
+                best += [v for v in more() if v["id"] not in had]
+        return best[:most]
+    in_best, in_newest = by_topic(v for v in videos if v["id"] not in done), by_topic(newest)
+    many = {part: [[g, len(groups[g])] for g in (*GROUPS, UNSORTED) if g in groups] for part, groups in (("best", in_best), ("newest", in_newest))}
+    few = None if topic or not topics else {"best": [[g, [show(v) for v in suited(some, EACH, True)]] for g, some in in_best.items()], "newest": [[g, [show(v) for v in some[:EACH]]] for g, some in in_newest.items()]}
+    everything = videos
+    if topic:
+        videos, newest = in_best.get(topic, []), in_newest.get(topic, [])
+    best = suited(videos, count + 1, topic)
+    if few:   # the topic of what suits him best comes first, and under Newest that of the newest one. Those not sorted yet come last
+        order = {g: n for n, g in reversed(list(enumerate(topics.get(v["id"], UNSORTED) for v in best)))}
+        few["best"].sort(key=lambda g: (g[0] == UNSORTED, order.get(g[0], len(best))))
+        few["newest"].sort(key=lambda g: g[0] == UNSORTED)
     claude = {"at": setting("picks", {"at": 0})["at"], "spent": round(service()["spent"], 2), "monthly": service()["monthly"], "trouble": next(iter(TROUBLE.values()), "")} if service()["set"] else None
-    newest = db("SELECT v.*, c.name FROM videos v JOIN channels c ON c.id = v.channel LEFT JOIN topics t ON t.video = v.id WHERE c.followed AND (? IS NULL OR t.topic = ?) ORDER BY v.at DESC LIMIT ?", topic, topic, count + 1)
     loading = db("SELECT count(*) AS n FROM channels WHERE starter AND NOT good AND NOT fails")[0]["n"]
     unmatched = [] if loading else [i for i, roots in wishes(me)[0] if not any(suits(i, roots, tells(v), v["channel"])[2] for v in everything)]
     good = db("SELECT max(good) AS at FROM channels")[0]["at"]
-    return {"page": PAGE, "topic": topic, "topics": many, "sorting": sorting(), "me": me, "pace": pace(), "going": [{**v, "what": what.get(v["id"])} for v in going], "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
+    return {"page": PAGE, "topic": topic, "topics": many, "few": few, "sorting": sorting(), "me": me, "pace": pace(), "going": [{**v, "what": what.get(v["id"])} for v in going], "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
             "gone": [{"id": m["video"], "title": m["title"], "liked": m["liked"], "watched": m["watched"]} for m in gone], "unmatched": unmatched, "taste": [{**c, "what": what.get(c["id"])} for c in cards], "lesson": lesson(cards, followed), "loading": loading, "claude": claude, "away": {"since": good} if MISSED > 2 else None}
 
 
