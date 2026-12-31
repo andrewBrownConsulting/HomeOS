@@ -104,6 +104,30 @@ ok "an app can't look into the tunnel" "$(web alpha tunnel x 20241)" "no way the
 for _ in $(seq 20); do on 'test -s /var/lib/homeos/status/box.json' && break; sleep 1; done
 ok "how full the box is gets noted, where the front page may read it" "$(on 'python3 -c "import json;b=json.load(open(\"/var/lib/homeos/status/box.json\"));print(0 < b[\"used\"] < b[\"total\"])"; stat -c %a /var/lib/homeos/status/box.json' | xargs)" "True 644"
 ok "backups are planned for tonight" "$(on 'systemctl is-active homeos-backup.timer')" active
+# The Claude service joins, which alpha uses and beta doesn't.
+mkdir "$T/claude" && cp ../claude/server.py ../claude/Dockerfile ../claude/compose.yaml ../claude/homeos.json "$T/claude/"
+sed 's/}$/, "claude": true}/' test/alpha/homeos.json > "$T/server/test/alpha/homeos.json"
+cp "$T/server/private/settings.json" "$T/good.json"
+python3 - "$T/server/private/settings.json" <<'P'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["apps"]["claude"] = {"host": "claude.example.com", "access_tag": "c" * 64, "memory": "96M", "folder": "claude"}
+json.dump(s, open(sys.argv[1], "w"))
+P
+R=$(setup); ok "the Claude service joins" "$?" 0; [ $bad = 0 ] || echo "$R" | tail -20
+about() { on "docker exec homeos-$1-web-1 python -c '
+import json, os, sys, urllib.request, urllib.error
+try: print(json.load(urllib.request.urlopen(urllib.request.Request(\"http://claude:4100/about\", headers={\"x-api-key\": os.environ.get(\"ANTHROPIC_API_KEY\", \"\")}), timeout=3))[\"set\"])
+except urllib.error.HTTPError as e: print(e.code)
+except OSError: print(\"no way there\")'"; }
+ok "the app that uses it gets there with its pass, the other doesn't" "$(about alpha) $(about beta)" "False no way there"
+ok "no app gets to where the key is saved" "$(web alpha claude claude.example.com 4000) $(web alpha claude homeos-claude 4000) $(web beta homeos-claude claude.example.com 4000)" "403 403 no way there"
+ok "the apps still can't reach each other" "$(web alpha homeos-beta beta.example.com) $(web beta homeos-alpha alpha.example.com)" "no way there no way there"
+PASSES=$(on "cat /root/homeos/server/private/made/claude-passes.json"); A=$(ids alpha) C=$(ids claude)
+R=$(setup); ok "the pass stays, and nothing restarts" "$(on "cat /root/homeos/server/private/made/claude-passes.json") $(ids alpha) $(ids claude)" "$PASSES $A $C"
+ok "and only root can read it" "$(on "stat -c '%u %a' /root/homeos/server/private/made/claude-passes.json")" "0 600"
+cp "$T/good.json" "$T/server/private/settings.json"; cp test/alpha/homeos.json "$T/server/test/alpha/"; on "docker rm -f homeos-claude-claude-1" >/dev/null; R=$(setup); ok "and it can leave again" "$?" 0; A=$(ids alpha)
+
 sed 's/^\(.*\)if self.headers.get("Host").*else 403)/\1)/' test/beta/app.py > "$T/server/test/beta/app.py"
 sed 's/"beta-state:\/state"/"beta-state:\/state", ".\/homeos.json:\/changed:ro"/' test/beta/compose.yaml > "$T/server/test/beta/compose.yaml"
 R=$(setup); has "an app that answers to any hostname is stopped" "$R" "beta: stopped, because it answers to any hostname"

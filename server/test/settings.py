@@ -68,6 +68,14 @@ refused("no memory limit", "memory", lambda s: s["apps"]["alpha"].pop("memory"))
 refused("a misspelt setting", "unknown", alpha(acces_tag="a" * 64))
 refused("no team", "team", lambda s: s.update(team=""))
 refused("an app folder without homeos.json", "Missing", alpha(folder="server"))
+homeos_json = json.load(open(here + "/alpha/homeos.json"))
+for given, word in ((True, None), ("yes", "claude must be"), (1, "claude must be")):
+    with tempfile.TemporaryDirectory(dir=here) as d:   # an app in this folder, but for its claude
+        os.mkdir(d + "/alpha"), open(d + "/alpha/compose.yaml", "w").close()
+        with open(d + "/alpha/homeos.json", "w") as f:
+            json.dump({**homeos_json, "claude": given}, f)
+        r = result(alpha(folder="server/test/" + os.path.basename(d) + "/alpha"))
+        ok(f"claude: {given!r} in homeos.json", word in r if word else [a["claude"] for a in r["apps"]], True if word else [True, False])
 refused("an app called server", "can't have this name", lambda s: s["apps"].update(server=s["apps"].pop("alpha")))
 refused("files outside /srv", "plain names", alpha(box={"at": "../x"}))
 refused("another tunnel's credentials", "different tunnel", lambda s: s.update(tunnel=ID.replace("1", "2")))

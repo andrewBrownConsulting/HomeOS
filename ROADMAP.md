@@ -26,6 +26,7 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 - [x] **Front page**: how full the Storage Box is, and What's new on its own page, across news, videos and podcasts. Live
 - [x] **Keyboard shortcuts** in every app, with `?` for the list. Live
 - [x] **Settings**: a Claude key saved on the site, checked, and never shown again. Live
+- [x] **One Claude service** (`claude/`): the only place with the key. Every app asks through it with its own money for the month, all shown in Settings
 - [x] **Music's look**: the same as the other apps, laid out as before. Live
 - [x] **Claude in Videos**: better picks, and what each video is, from its transcript. Live, with a real key since 29 December 2026
 - [x] **Paper** (`paper/`): a daily newspaper from five papers' feeds. Written by Claude and laid out like a printed one, with a free edition when Claude can't. Live

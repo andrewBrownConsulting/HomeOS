@@ -108,6 +108,30 @@ const hit = (title, more) => ({ title, from: "", kind: "Book", at: null, picture
   await small.getByRole("button", { name: "No", exact: true }).tap(); replies = [wants(["h", "agenda__add", { long: true }]), text("Saved.")]; await small.waitForFunction(() => document.querySelector("#finder .blue").textContent === "Send"); await small.locator("#finder input").fill("a long note"); await small.getByRole("button", { name: "Send", exact: true }).tap(); await small.waitForSelector("#talk .check"); await small.waitForTimeout(900); await shot(small, "phone-long")
   const inView = () => small.evaluate(() => { const t = document.getElementById("talk").getBoundingClientRect(), all = [...document.querySelectorAll("#talk .check > small:first-child, #talk .check p, #talk .check button")]; return [all.every(e => { const r = e.getBoundingClientRect(); return r.top >= t.top - 1 && r.bottom <= Math.min(t.bottom, innerHeight) + 1 }), document.querySelector("#talk .check p + p").scrollTop, document.querySelector("#talk .check .blue").disabled] })
   ok("a long text is shown from its start, with the question and the buttons, and no yes yet", await inView(), [true, 0, true]); await small.evaluate(() => { const p = document.querySelector("#talk .check p + p"); p.scrollTop = p.scrollHeight }); await small.waitForFunction(() => !document.querySelector("#talk .check .blue").disabled); await small.getByRole("button", { name: "Yes, do it" }).tap(); await waits(small, "Saved."); ok("after reading it to its end he can say yes", turns.at(-1).messages.at(-1).content[0].is_error || false, false)
+  {   // Settings, for Claude
+  const c = await browser.newPage({ viewport: { width: 390, height: 844 } }); c.on("pageerror", e => said.push(e.message)); c.on("dialog", d => d.accept())
+  const app = (name, more = {}) => ({ name, spent: 0, monthly: 5, working: false, at: null, trouble: "", ...more }), sent = []; let away = false
+  let has = { set: false, apps: [app("paper", { monthly: 10 }), app("watch"), app("cards")] }
+  await c.route("**/api/hub", r => r.fulfill({ json: { apps: [{ name: "claude", at: "/claude/", backup: null }], memory: { used: 1, total: 4 }, disk: { used: 1, total: 4 }, box: null } }))
+  await c.route("**/claude/api/key", r => {
+    if (away) return r.fulfill({ status: 502, body: "x" })
+    if (r.request().method() === "GET") return r.fulfill({ json: has })
+    const { key } = r.request().postDataJSON(); sent.push([key, r.request().headers()["x-homeos"]])
+    if (key === "bad") return r.fulfill({ status: 422, json: { error: "Claude doesn't know this key." } })
+    has = { ...has, set: !!key }; r.fulfill({ json: has })
+  })
+  const uses = () => c.locator("#uses > *").allInnerTexts().then(l => l.map(t => t.replace(/\s+/g, " ").trim())), told = t => c.waitForFunction(t => document.getElementById("told").textContent.startsWith(t), t)
+  const again = async () => { await c.goto("about:blank"); await c.goto(url + "#settings"); await c.locator("#uses > *").first().waitFor() }
+  await again(); ok("without a key every app is off, and there's none to remove", [(await uses()).slice(0, 3), await c.locator("#drop").isVisible()], [["News, the assistant and Tomorrow Off", "Videos Off", "Flash Cards Off"], false])
+  await c.locator("#key").fill("bad"); await c.locator("#keep").click(); await told("Claude doesn't know this key."); ok("a wrong key is refused", (await uses())[0], "News, the assistant and Tomorrow Off")
+  await c.locator("#key").fill("sk-ant-x"); await c.locator("#keep").click(); await told("Saved."); ok("one key for all, sent once and gone from the page", [sent.at(-1), await c.locator("#key").inputValue(), (await uses())[1]], [["sk-ant-x", "1"], "", "Videos Ready · $0.00 of $5.00 used this month"])
+  has.apps = [app("paper", { monthly: 10, spent: 1.5, working: true, at: Date.now() / 1000 }), app("watch", { spent: 5, trouble: "money", at: Date.now() / 1000 - 7200 }), app("cards")]; await again()
+  const l = await uses(); ok("what each app does, spends and runs into", [l[0], l[1].startsWith("Videos Last used "), l[1].includes("$5.00 of $5.00 used this month"), l[1].includes("This month's money is used up"), l[2]], ["News, the assistant and Tomorrow Working now · $1.50 of $10.00 used this month", true, true, true, "Flash Cards Ready · $0.00 of $5.00 used this month"])
+  ok("and all of them together", /^All together .*\$6\.50 of \$20\.00/.test(l[3]), true); ok("Claude's Settings fit a phone", await c.evaluate(() => document.documentElement.scrollWidth), 390); await shot(c, "settings-claude")
+  await c.locator("#drop").click(); await told("Removed"); ok("removed for all", [sent.at(-1)[0], (await uses())[2]], ["", "Flash Cards Off"])
+  away = true; await again(); ok("the service being away is said", (await uses())[0].startsWith("Claude service Can't be reached right now"), true); await shot(c, "settings-claude-away")
+  }
+
   {   // Settings, for Mail
   const m = await browser.newPage({ viewport: { width: 390, height: 844 } }); m.on("pageerror", e => said.push(e.message)); m.on("dialog", d => d.accept())
   let has = { set: false, own: false, user: "", error: null, busy: false }; const sent = []
