@@ -1,6 +1,6 @@
 // The bar on top of every page of this site. Each app's page loads this first, so nothing jumps.
 (() => {
-  const TABS = /* tabs */ [], FINDS = /* finds */ [], root = document.documentElement, bar = document.createElement("nav"), style = document.createElement("style")
+  const TABS = /* tabs */ [], FINDS = /* finds */ [], ASKS = /* asks */ "", TOOLS = /* tools */ [], root = document.documentElement, bar = document.createElement("nav"), style = document.createElement("style")
   root.classList.add("tabs"); root.style.setProperty("--tabs", "52px")
   style.textContent = `
     #tabs { position: sticky; top: 0; z-index: 10; display: flex; gap: 4px; height: 52px; box-sizing: border-box; margin: 0; padding: 0 max(10px, env(safe-area-inset-left)); overflow-x: auto; scrollbar-width: none; scroll-padding-right: 96px; background: #16161d; border-bottom: 1px solid #2a2a36; font: 600 16px/1 system-ui, -apple-system, Roboto, sans-serif; }
@@ -26,6 +26,12 @@
     #finder a { display: flex; align-items: center; gap: 12px; min-height: 56px; box-sizing: border-box; padding: 6px 8px; border-radius: 12px; color: #fff; text-decoration: none; font: inherit; } #finder a:hover, #finder a:focus { background: #2a2a36; } #finder :focus-visible { outline: 3px solid #93c5fd; outline-offset: -2px; }
     #finder i { flex: none; display: grid; place-items: center; width: 64px; height: 44px; border-radius: 8px; background: #2a2a36; color: #b4b4c0; font: 12px/1 system-ui, sans-serif; overflow: hidden; } #finder a:hover i, #finder a:focus i { background: #343442; } #finder i > * { grid-area: 1 / 1; } #finder img { width: 64px; height: 44px; object-fit: cover; }
     #finder a > span { min-width: 0; } #finder b, #finder small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #finder b { font-size: 16px; font-weight: 600; } #finder small { color: #b4b4c0; font-size: 14px; }
+    #finder header button { flex: none; } #finder header button:disabled { opacity: .5; } #finder .do { background: #2563eb; }
+    #talk { min-height: 0; overflow-y: auto; padding: 0 16px 16px; overflow-wrap: anywhere; } #talk > * { margin: 0 0 12px; } #talk > :last-child { margin: 0; } #talk .you { width: fit-content; max-width: 85%; margin-left: auto; padding: 9px 14px; box-sizing: border-box; border-radius: 16px; background: #1e3a8a; white-space: pre-line; } #talk .soft { color: #b4b4c0; font-size: 14px; }
+    #talk .says p, #talk .says ul { margin: 0 0 8px; padding: 0; color: #fff; font-size: 16px; line-height: 1.5; } #talk .says ul { padding-left: 20px; list-style: disc; } #talk .says ul + ul { border: 0; } #talk .says li { margin: 0 0 4px; } #talk .says b { display: inline; overflow: visible; white-space: normal; }
+    #talk .says a { display: inline; min-height: 0; padding: 0; border-radius: 3px; color: #93c5fd; text-decoration: underline; } #talk .says a:hover, #talk .says a:focus { background: none; }
+    #talk .check { padding: 14px; border-radius: 14px; background: #2a2a36; } #talk .check p { margin: 0 0 12px; color: #fff; font-size: 16px; white-space: pre-line; } #talk .check div { display: flex; flex-wrap: wrap; gap: 8px; } #talk .check button { background: #3b3b4a; } #talk .check .do { background: #2563eb; }
+    #talk .check small { margin: 0 0 4px; }
     #shortcuts button { display: block; min-height: 44px; margin: 0 0 0 auto; padding: 0 18px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }`
   document.head.append(style)
   bar.id = "tabs"; bar.ariaLabel = "HomeOS"
@@ -103,8 +109,8 @@
   }
 
   // ---- One search over every app. Each answers GET api/find with its best few. What they say was partly written by strangers, so it only goes in as text
-  const finder = make("dialog"), what = make("input"), close = make("button", "Close"), told = make("p"), hits = make("section"), glass = make("button")
-  let stop = null, wait = 0
+  const finder = make("dialog"), what = make("input"), close = make("button", "Close"), told = make("p"), hits = make("section"), glass = make("button"), ask1 = make("button", "Ask"), talk = make("div"), again = make("button", "New chat")
+  let stop = null, wait = 0, found = "", enter = false   // found: what the shown hits are for. enter: he pressed it before they came
   const words = s => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/\s+/).filter(Boolean)
   const fits = (hit, q) => { const t = words(hit.title).join(" ") + " "; return t === q.join(" ") + " " ? 0 : t.startsWith(q.join(" ")) ? 1 : q.every(w => t.includes(w)) ? 2 : 3 }
   function row(base, h) {
@@ -114,16 +120,18 @@
     return make("li", "", a)
   }
   async function find() {
-    stop?.abort(); const mine = stop = new AbortController(), text = what.value.trim().slice(0, 100), q = words(text)
-    if (text.length < 2) { hits.replaceChildren(); told.textContent = ""; return }
+    stop?.abort(); if (talking) return
+    const mine = stop = new AbortController(), text = what.value.trim().slice(0, 100), q = words(text)
+    if (text.length < 2) { enter = false; hits.replaceChildren(); told.textContent = ""; return }
     const ready = [], silent = []; let drawn = false, left = FINDS.length, count = 0
     const put = some => { for (const [base, list] of some) { hits.append(make("ul", "", ...list.map(h => row(base, h)))); count += list.length } }
     const draw = () => {   // the best first. What comes in later goes below, so nothing moves away from under his finger
       if (mine.signal.aborted) return
-      if (!drawn) { drawn = true; hits.replaceChildren(); hits.scrollTop = 0 }
+      if (!drawn) { drawn = true; hits.replaceChildren(); hits.scrollTop = 0; found = text }
       put(ready.splice(0).sort((a, b) => fits(a[1][0], q) - fits(b[1][0], q) || FINDS.indexOf(a[0]) - FINDS.indexOf(b[0])))
       const away = silent.length && `${new Intl.ListFormat("en").format(silent.map(at => (TABS.find(t => t[1].startsWith(at)) || [at])[0]))} can't be reached right now. If you were logged out, reload the page.`
       told.textContent = [left ? count ? "" : "Searching…" : !count && !away && `Nothing found for “${text}”.`, !left && away].filter(Boolean).join(" ")
+      if (enter && (count || !left)) { enter = false; count ? hits.querySelector("a").click() : ASKS && question() }
     }
     const soon = setTimeout(draw, 500)
     await Promise.all(FINDS.map(async at => {
@@ -135,26 +143,132 @@
       left--; if (drawn || !left) draw()
     })); clearTimeout(soon)
   }
-  function seek() { if (finder.open) return what.select(); document.body.append(finder); finder.showModal(); what.focus(); what.select(); if (what.value) find() }
-  finder.id = "finder"; finder.ariaLabel = "Search everything"; what.type = "text"; what.enterKeyHint = "search"; what.autocomplete = "off"; what.spellcheck = false; what.maxLength = 100; what.placeholder = "Search everything"; what.ariaLabel = "Search everything"; told.setAttribute("role", "status")
-  what.setAttribute("autocapitalize", "off"); close.type = glass.type = "button"; close.onclick = () => finder.close(); finder.append(make("header", "", what, close), told, hits)
-  what.oninput = () => { clearTimeout(wait); wait = setTimeout(find, 200) }; finder.onclose = () => { stop?.abort(); clearTimeout(wait) }
+  // ---- The assistant. Claude thinks, and News, which has the key, asks it. This page keeps the conversation and uses the apps' tools (MCP), since the apps
+  // can't reach each other. An app never changes anything before he has said yes to its own sentence about it
+  const VERSION = "2026-07-28", CHAT = "homeos-chat", app = at => at.replaceAll("/", ""), wire = b => ({type: "text", text: b})
+  let chat = null, talking = false, busy = null, turn = 0   // chat: {tools, reads, messages, results, log}, exactly as Claude got it, for as long as this tab is open
+  try { chat = JSON.parse(sessionStorage.getItem(CHAT)); talking = !!chat } catch {}
+  const save = () => { try { chat ? sessionStorage.setItem(CHAT, JSON.stringify(chat)) : sessionStorage.removeItem(CHAT) } catch {} }
+  async function rpc(at, method, params, signal) {
+    const r = await fetch(at + "mcp", {method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]), headers: {"Content-Type": "application/json", Accept: "application/json, text/event-stream", "X-HomeOS": "1", "MCP-Protocol-Version": VERSION, "Mcp-Method": method, ...params.name && {"Mcp-Name": params.name}},
+      body: JSON.stringify({jsonrpc: "2.0", id: ++turn, method, params: {...params, _meta: {"io.modelcontextprotocol/protocolVersion": VERSION, "io.modelcontextprotocol/clientInfo": {name: "HomeOS", version: "1"}, "io.modelcontextprotocol/clientCapabilities": {elicitation: {form: {}}}}}})})
+    const got = await r.json(); if (got.error || !got.result) throw Error(got.error?.message || "It didn't answer"); return got.result
+  }
+  async function begin(signal) {   // what every app can do now. It stays the same for the whole conversation, as Claude needs it to
+    const all = await Promise.all(TOOLS.map(async ([at]) => { try { return (await rpc(at, "tools/list", {}, signal)).tools.map(t => ({at, ...t})) } catch { signal.throwIfAborted(); return [] } })), tools = all.flat(), missing = TOOLS.filter((_, i) => !all[i].length).map(t => t[1])
+    if (!tools.length) throw Error("away")
+    chat = {tools: tools.map(t => ({name: app(t.at) + "__" + t.name, description: t.description, input_schema: t.inputSchema})), about: Object.fromEntries(tools.map(t => [app(t.at) + "__" + t.name, {at: t.at, name: t.name, title: t.title, reads: t.annotations?.readOnlyHint === true}])), missing, messages: [], results: {}, log: []}
+  }
+  const line = (kind, text) => { chat.log.push([kind, text]); draw() }
+  function link(text, to) {   // only to an app of this site
+    let u; try { u = new URL(to, location.origin) } catch { return text }
+    if (u.origin !== location.origin || !TABS.some(t => u.pathname === new URL(t[1], location.origin).pathname)) return text
+    const a = make("a", text); a.href = u.href; a.onclick = e => { if (!e.ctrlKey && !e.metaKey && !e.shiftKey) finder.close() }; return a
+  }
+  function rich(text) {   // the few marks Claude may use. Everything goes in as text
+    const inline = s => s.split(/(\[[^\]\n]+\]\([^)\s]+\)|\*\*[^*\n]+\*\*)/).map(p => { const l = p.match(/^\[([^\]]+)\]\(([^)]+)\)$/); return l ? link(l[1], l[2]) : /^\*\*[^*]+\*\*$/.test(p) ? make("b", p.slice(2, -2)) : p })
+    const box = make("div"); let list = null
+    for (const l of text.split("\n")) { if (/^\s*[-*] /.test(l)) { if (!list) box.append(list = make("ul")); list.append(make("li", "", ...inline(l.replace(/^\s*[-*] /, "")))) } else { list = null; if (l.trim()) box.append(make("p", "", ...inline(l))) } }
+    return box
+  }
+  function draw(...more) {
+    finder.classList.toggle("talks", talking); hits.hidden = talking; talk.hidden = !talking; ask1.textContent = busy ? "Stop" : talking ? "Send" : "Ask"; ask1.hidden = !ASKS; what.placeholder = talking ? "Reply" : ASKS ? "Search or ask" : "Search everything"
+    if (!talking) return talk.replaceChildren()
+    told.textContent = ""; again.hidden = !!busy
+    talk.replaceChildren(...(chat?.log || []).map(([kind, text]) => { const e = kind === "says" ? rich(text) : make("div", text); e.className = {you: "you", says: "says"}[kind] || "soft"; return e }), ...more, again); talk.scrollTop = talk.scrollHeight
+  }
+  const think = text => { const e = make("div", text); e.className = "soft"; e.setAttribute("role", "status"); draw(e) }
+  function consent(where, says, signal) {
+    return new Promise((yes, no) => {
+      const box = make("div"), doit = make("button", "Yes, do it"), not = make("button", "No"); box.className = "check"; doit.className = "do"; doit.type = not.type = "button"; box.setAttribute("role", "group"); box.ariaLabel = "Shall this be done?"
+      box.append(make("small", where), make("p", says), make("div", "", doit, not)); signal.addEventListener("abort", () => no(signal.reason), {once: true}); doit.onclick = () => yes(true); not.onclick = () => yes(false); draw(box); not.focus({preventScroll: true}); talk.scrollTop = talk.scrollHeight
+    })
+  }
+  async function use(b, signal) {
+    const t = chat.about[b.name], done = (text, bad) => { chat.results[b.id] = {type: "tool_result", tool_use_id: b.id, content: [wire(text || "(nothing)")], ...bad && {is_error: true}}; save() }
+    if (!t) return done("There is no such tool.", true)
+    const where = (TOOLS.find(x => x[0] === t.at) || [0, "HomeOS"])[1], params = {name: t.name, arguments: b.input}; let sent = false
+    try {
+      let got = await rpc(t.at, "tools/call", params, signal)
+      for (let n = 0; got.resultType === "input_required" && n < 3; n++) {
+        const [key, q] = Object.entries(got.inputRequests || {})[0] || []; if (q?.method !== "elicitation/create") throw Error("It asked for something this page can't give.")
+        if (!await consent(where, q.params.message, signal)) { chat.log.push(["did", "You said no. Nothing was changed."]); return done("The person said no. Nothing was changed.", true) }
+        sent = true; done("The person said yes, but whether it was done isn't known. Look before trying again.", true); think("Doing it…")
+        got = await rpc(t.at, "tools/call", {...params, inputResponses: {[key]: {action: "accept", content: {}}}, requestState: got.requestState}, signal)
+        if (got.resultType === "input_required") sent = false
+      }
+      if (got.resultType === "input_required") throw Error("It kept asking.")
+      chat.log.push(["did", got.isError ? `${where}: that didn't work` : sent ? `${where}: done` : `Looked in ${where}`]); done(got.content.filter(c => c.type === "text").map(c => c.text).join("\n"), got.isError)
+    } catch (e) {
+      if (signal.aborted) throw e
+      chat.log.push(["did", sent ? `${where} didn't answer, so look there whether it was done` : `${where} didn't answer`]); if (!sent) done("The app didn't answer: " + e.message, true)
+    }
+  }
+  function settle() {   // every tool Claude called needs a result, also when he stopped it or left the page
+    const last = chat.messages.at(-1); if (last?.role !== "assistant") return
+    const calls = last.content.filter(b => b.type === "tool_use"); if (calls.length) chat.messages.push({role: "user", content: calls.map(b => chat.results[b.id] || {type: "tool_result", tool_use_id: b.id, content: [wire("Not done: the person stopped it.")], is_error: true})})
+    chat.results = {}
+  }
+  const WHY = {nokey: "There is no Claude key yet. Add it in Settings on Home.", key: "Claude didn't accept the key. Look at it in Settings on Home.", credit: "The Claude account has no credit left.", money: "The assistant has used its part of this month's money for Claude. The rest is kept for your newspaper.", busy: "Claude is busy. Try again in a minute.", long: "This chat is full. Start a new one.", unfinished: "Claude couldn't finish that. Try asking in another way."}
+  async function question(retry) {
+    const text = retry ? "" : what.value.trim(); if (busy || !text && !retry) return
+    stop?.abort(); clearTimeout(wait); enter = false; talking = true; const mine = busy = new AbortController(), signal = mine.signal
+    think("Thinking…")
+    try {
+      if (!chat) await begin(signal)
+      settle()
+      if (text) {
+        const now = `(${new Date().toLocaleString("en-GB", {weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit"})}, ${Intl.DateTimeFormat().resolvedOptions().timeZone}. The page: ${document.title.slice(0, 100)}, ${location.pathname}${location.hash.slice(0, 200)}${chat.missing.length && !chat.messages.length ? `. Can't be reached now: ${chat.missing.join(", ")}` : ""})\n\n`
+        const last = chat.messages.at(-1); last?.role === "user" ? last.content.push(wire(now + text)) : chat.messages.push({role: "user", content: [wire(now + text)]})
+        chat.log.push(["you", text]); what.value = ""
+      }
+      for (let n = 0; ; n++) {
+        save(); think("Thinking…")
+        const body = JSON.stringify({tools: chat.tools, messages: chat.messages}); if (body.length > 450000 || new Blob([body]).size > 500000) throw Error("long")
+        const r = await fetch(ASKS + "api/ask", {method: "POST", headers: {"X-HomeOS": "1", "Content-Type": "application/json"}, body, signal: AbortSignal.any([signal, AbortSignal.timeout(170000)])}); if (r.redirected || !r.ok) throw Error("away")
+        const got = await r.json(); if (got.error) throw Error(got.error)
+        signal.throwIfAborted(); chat.messages.push({role: "assistant", content: got.content}); chat.results = {}
+        const says = got.content.filter(b => b.type === "text").map(b => b.text).join("\n\n").trim(); if (says) chat.log.push(["says", says])
+        const calls = got.content.filter(b => b.type === "tool_use"); save(); if (!got.more || !calls.length) break
+        if (n === 11) { settle(); chat.log.push(["did", "That took too many steps, so I stopped."]); break }
+        const reads = calls.filter(b => chat.about[b.name]?.reads); think(reads.length ? `Looking in ${[...new Set(reads.map(b => (TOOLS.find(x => x[0] === chat.about[b.name].at) || [])[1]))].filter(Boolean).join(", ")}…` : "Thinking…")
+        await Promise.all(reads.map(b => use(b, signal))); for (const b of calls) if (!reads.includes(b)) await use(b, signal)
+        settle()
+      }
+      busy = null; save(); draw()
+    } catch (e) {
+      busy = null; const stopped = signal.aborted, more = make("button", "Try again"); more.type = "button"; more.onclick = () => question(true)
+      if (!chat) { talking = false; draw(); told.textContent = stopped ? "" : "The assistant can't be reached right now. If you were logged out, reload the page."; return }
+      save(); const note = make("div", stopped ? "Stopped." : WHY[e.message] || "The assistant can't be reached right now. If you were logged out, reload the page."); note.className = "soft"; draw(note, ...stopped || ["nokey", "key", "credit", "money", "long"].includes(e.message) ? [] : [more])
+    }
+    if (finder.open && !talk.contains(document.activeElement)) what.focus()
+  }
+  again.type = ask1.type = "button"; ask1.className = "do"; talk.id = "talk"; ask1.onclick = () => busy ? busy.abort() : question()
+  again.onclick = () => { chat = null; talking = false; save(); what.value = ""; draw(); what.focus() }
+
+  function seek() { if (finder.open) return what.select(); document.body.append(finder); finder.showModal(); if (!busy) draw(); what.focus(); what.select(); if (what.value) find() }
+  finder.id = "finder"; finder.ariaLabel = "Search everything"; what.type = "text"; what.enterKeyHint = "search"; what.autocomplete = "off"; what.spellcheck = false; what.maxLength = ASKS ? 2000 : 100; what.ariaLabel = "Search everything"; told.setAttribute("role", "status")
+  what.setAttribute("autocapitalize", "off"); close.type = glass.type = "button"; close.onclick = () => finder.close(); finder.append(make("header", "", what, ask1, close), told, hits, talk); draw()
+  what.oninput = () => { enter = false; clearTimeout(wait); wait = setTimeout(find, 200) }; finder.onclose = () => { stop?.abort(); clearTimeout(wait) }
   finder.onclick = e => { const r = at(finder); if (e.target === finder && (e.clientY > r.bottom || e.clientY < r.top || e.clientX < r.left || e.clientX > r.right)) finder.close() }
   finder.onkeydown = e => {   // the app must not act on keys meant for this
     e.stopPropagation(); if (e.isComposing) return
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); return what.focus(), what.select() }
-    const all = [...hits.querySelectorAll("a")], n = all.indexOf(document.activeElement)
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const to = n + (e.key === "ArrowDown" ? 1 : -1); (to < 0 ? n < 0 ? null : what : all[to])?.focus() }
-    if (e.key === "Enter" && e.target === what) { e.preventDefault(); all[0]?.click() }
+    const all = [...(talking ? [] : hits.querySelectorAll("a"))], n = all.indexOf(document.activeElement)
+    if (!talking && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); const to = n + (e.key === "ArrowDown" ? 1 : -1); (to < 0 ? n < 0 ? null : what : all[to])?.focus() }
+    if (e.key === "Enter" && e.target === what) {   // the best hit, or else the assistant
+      e.preventDefault(); if (e.repeat || busy) return
+      if (talking) question(); else if (all.length && found === what.value.trim().slice(0, 100)) all[0].click(); else { clearTimeout(wait); enter = true; find() }
+    }
   }
-  glass.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.500" cy="10.500" r="6.500"/><path d="m15.500 15.500 5 5"/></svg>'; glass.ariaLabel = glass.title = "Search everything"; glass.onclick = seek
+  glass.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.500" cy="10.500" r="6.500"/><path d="m15.500 15.500 5 5"/></svg>'; glass.ariaLabel = glass.title = ASKS ? "Search or ask" : "Search everything"; glass.onclick = seek
 
   const NAMES = {" ": "Space", ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc"}, help = make("dialog"), list = make("dl"), shut = make("button", "Close"), ask = make("button", "?")
   const shared = [
     {key: ["ArrowLeft", "ArrowUp", "ArrowDown", "ArrowRight"], does: "Move around the page", run: e => move(e.key)},
     {key: "Enter", does: "Open or press it"},
     {key: "Tab", does: "The next thing, also text boxes, lists and sliders"},
-    ...FINDS.length ? [{key: "Mod+K", name: /Mac|iP/.test(navigator.platform) ? "⌘ K" : "Ctrl K", does: "Search everything"}] : [],
+    ...FINDS.length ? [{key: "Mod+K", name: /Mac|iP/.test(navigator.platform) ? "⌘ K" : "Ctrl K", does: ASKS ? "Search everything, or ask the assistant" : "Search everything"}] : [],
     {key: "/", does: "Search this page", run() { const s = search(); s.focus(); s.select(); reveal(s) }, when: search},
     {key: links.slice(0, 9).map((_, i) => `${i + 1}`), name: `1 to ${Math.min(9, links.length)}`, does: "Open a tab at the top", run: e => links[e.key - 1].click(), when: () => links.length && !over()},
     {key: "Escape", does: "Close what is open", when: over},   // the browser or the app does it

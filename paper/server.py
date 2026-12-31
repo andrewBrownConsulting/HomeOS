@@ -24,6 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
+import mcp
+
 DATA = os.environ.get("DATA", "/data")
 BASE = os.environ.get("BASE_PATH", "")   # such as "/paper", when it shares its site with other apps
 TABS = b'<script src="/tabs.js"></script>' if BASE else b""   # the site's own bar, from its front page
@@ -36,12 +38,14 @@ LONGEST = 25   # seconds one request to them may take
 LONDON, HOUR, DAY = ZoneInfo("Europe/London"), 3600, 86400
 KEPT_DAYS, KEPT_PICTURES, SHOWN, STORIES, BRIEFS = 60, 150 * 2**20, 700, 16, 6   # back issues, bytes of pictures, items Claude sifts, stories and one-liners in a plain paper
 GROUPS, PICKED, PAGES, PAGE_WORDS, ALL_WORDS = 25, 60, 10, 900, 5000   # what the writer gets: groups, items, whole articles a day, words of one, words of all of them
+CHAT_LEAVES = 2   # dollars of the month's money that the assistant leaves for the paper
+ASKING = threading.Semaphore(2)   # each question to Claude takes about 70 MB while it lasts
 ASKS, AHEADS = 3, 20   # times a day "Write today's now" works, and times it writes up tomorrow, once for every change in the calendar
 
 GIVEN, KEY_FILE = os.environ.get("ANTHROPIC_API_KEY", ""), DATA + "/claude.key"
 CLAUDE, MONTHLY = bool(GIVEN), float(os.environ.get("CLAUDE_MONTHLY") or 5)   # use_key() has the last word on the first
 # model, dollars for one token in and one out, tokens in an answer at most, seconds it may take
-JOBS = {"ahead": ("claude-opus-5-6", 4e-6, 20e-6, 3000, 60), "sift": ("claude-haiku-5-5", .1e-6, .5e-6, 8000, 240), "write": ("claude-opus-5-6", 4e-6, 20e-6, 16000, 540)}
+JOBS = {"chat": ("claude-opus-5-6", 4e-6, 20e-6, 4000, 120), "ahead": ("claude-opus-5-6", 4e-6, 20e-6, 3000, 60), "sift": ("claude-haiku-5-5", .1e-6, .5e-6, 8000, 240), "write": ("claude-opus-5-6", 4e-6, 20e-6, 16000, 540)}
 SIFT_BYTES = 180_000   # stays below 100,000 tokens, where Haiku's price is five times as much
 WAITS = [float(w) for w in os.environ.get("WAITS", "300 900").split()]   # before asking again, only when it cost nothing
 
@@ -567,24 +571,17 @@ def add_cost(dollars):
         set_("spent", {**s, "sum": max(0, s["sum"] + dollars)})
 
 
-def ask_claude(job, text):
-    """What claude.py brings back, or None. Never past the month's money."""
-    global TROUBLE, AGAIN
-    ours, with_ = job != "ahead", os.environ["ANTHROPIC_API_KEY"]   # an agenda that fails says nothing about the paper, which may be on its way at the same time
-    if ours:
-        AGAIN = False
-    if not with_:   # it was taken away meanwhile
-        TROUBLE = "nokey" if ours else TROUBLE
-        return None
+def paid(job, size, kept=0, **ask):
+    """What claude.py brings back. Never past the month's money, of which it leaves what is to be kept."""
     model, in_, out, most_out, seconds = JOBS[job]
-    most = (len(text.encode()) + 12000) / 2 * in_ + most_out * out   # more than it can cost: no text has a token for every 2 bytes. The 12,000 are the rules in claude.py
+    most = (size + 12000) / 2 * 1.25 * in_ + most_out * out   # more than it can cost: no text has a token for every 2 bytes. The 12,000 are the rules in claude.py
     with LOCK:
-        if spent()["sum"] + most > MONTHLY:
-            TROUBLE = "money" if ours else TROUBLE
-            return None
+        if spent()["sum"] + most > MONTHLY - kept:
+            return {"error": "money"}
         add_cost(most)   # first, so that a crash can't spend more than it counts
     try:
-        p = subprocess.run([sys.executable, HERE + "/claude.py"], input=json.dumps({"job": job, "text": text, "model": model, "most": most_out, "seconds": seconds}), capture_output=True, text=True, timeout=seconds + 30)
+        with ASKING:
+            p = subprocess.run([sys.executable, HERE + "/claude.py"], input=json.dumps({"job": job, "model": model, "most": most_out, "seconds": seconds, **ask}), capture_output=True, text=True, timeout=seconds + 30)
         got = json.loads(p.stdout)
     except (subprocess.TimeoutExpired, ValueError):
         got = {"error": "broken", "free": False}
@@ -593,6 +590,37 @@ def ask_claude(job, text):
         cost = (got["used"]["in"] * in_ + got["used"]["out"] * out) * (5 if job == "sift" and got["used"]["in"] > 100_000 else 1)
     add_cost(cost - most)
     print(f"claude: {job} ${cost:.3f}", got.get("used", ""), got.get("error", ""), got.get("code", ""), flush=True)
+    return got
+
+
+def chat(q):
+    """The next turn of the assistant on every page. The page keeps the conversation and uses the tools: the apps can't reach each other."""
+    if not CLAUDE:
+        return {"error": "nokey"}
+    names = [t["name"] for t in q["tools"]]
+    if not 0 < len(names) <= 80 or len(set(names)) < len(names) or not all(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", n) for n in names) or any(set(t) != {"name", "description", "input_schema"} for t in q["tools"]):
+        raise ValueError("no such tools")
+    kinds = {"user": {"text", "tool_result"}, "assistant": {"text", "thinking", "redacted_thinking", "tool_use"}}
+    for n, m in enumerate(q["messages"]):
+        if set(m) != {"role", "content"} or m["role"] != ("assistant" if n % 2 else "user") or not m["content"] or any(b["type"] not in kinds[m["role"]] for b in m["content"]):
+            raise ValueError("no such conversation")
+    if len(q["messages"]) % 2 == 0:
+        raise ValueError("nothing to answer")
+    ask = {"tools": q["tools"], "messages": q["messages"]}
+    got = paid("chat", len(json.dumps(ask).encode()), min(CHAT_LEAVES, MONTHLY / 2), **ask)
+    return got["answer"] if "answer" in got else {"error": got["error"]}
+
+
+def ask_claude(job, text):
+    """What Claude answers, or None."""
+    global TROUBLE, AGAIN
+    ours, with_ = job != "ahead", os.environ["ANTHROPIC_API_KEY"]   # an agenda that fails says nothing about the paper, which may be on its way at the same time
+    if ours:
+        AGAIN = False
+    if not with_:   # it was taken away meanwhile
+        TROUBLE = "nokey" if ours else TROUBLE
+        return None
+    got = paid(job, len(text.encode()), text=text)
     if not ours:
         return got.get("answer")
     TROUBLE = got.get("error", "")
@@ -1032,6 +1060,19 @@ def find(q):
     return [{"title": s["headline"], "from": f"{date.fromisoformat(e['day']):%-d %B %Y}", "kind": "News", "at": e["at"], "picture": "picture/" + s["picture"]["id"] if s["picture"] else None, "open": f"#{e['day']}/{n}"} for _, e, n, s in found[:8]]
 
 
+def one_paper(day=None):
+    """For the assistant: what a paper says, in short. Without a day, the latest."""
+    e = db("SELECT day, paper FROM editions WHERE day = ?", day) if day else db("SELECT day, paper FROM editions ORDER BY day DESC LIMIT 1")
+    if not e:
+        raise mcp.Wrong(f"There is no paper of {day}." if day else "There is no paper yet.")
+    day, p = e[0]["day"], json.loads(e[0]["paper"])
+    return {"day": day, "stories": [{"section": s["section"], "headline": s["headline"], "text": s["text"], "from": [x["paper"] for x in s["sources"]], "open": f"{BASE}/#{day}/{n}"} for n, s in enumerate(p["stories"], 1)], "briefs": [b["text"] for b in p["briefs"]]}
+
+
+TOOLS = [mcp.tool("find", "Look in the newspapers", "Finds stories in the person's own daily newspapers of the last 60 days. All the words must be in the story.", lambda words: mcp.linked(BASE, find(words)), {"words": mcp.text("A few words", maxLength=100)}),
+         mcp.tool("paper", "Read a newspaper", "The whole newspaper of one day, or the latest one if no day is given.", one_paper, takes={"day": mcp.text("YYYY-MM-DD", maxLength=10)})]
+
+
 def about_me(q):
     """Saves the whole form, unless it was changed on another device in the meantime."""
     if type(q["bio"]) is not str or type(q["interests"]) is not list or any(type(i) is not str for i in q["interests"]):
@@ -1124,10 +1165,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def post(self):
         size = int(self.headers.get("Content-Length") or 0)
-        if not 0 <= size <= 2**16:
+        path = urlsplit(self.path).path
+        if not 0 <= size <= (2**19 if path == "/api/ask" else 2**16):
             self.close_connection = True
             return self.reply(413, {"error": "Too big"})
-        path, q = urlsplit(self.path).path, json.loads(self.rfile.read(size) or b"{}")
+        raw = self.rfile.read(size)
+        if path == "/mcp":
+            code, body = mcp.answer("news", TOOLS, self.headers, raw, (Refused,))
+            return self.reply(code, b"" if body is None else body)
+        q = json.loads(raw or b"{}")
+        if path == "/api/ask":
+            return self.reply(200, chat(q))
         if path == "/api/key":
             set_key(str(q["key"]).strip())
             return self.reply(200, key())

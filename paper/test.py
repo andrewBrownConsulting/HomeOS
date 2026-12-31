@@ -274,6 +274,20 @@ class Plain(Running):
         self.assertEqual(len(find("the")), 8)
         self.assertEqual((call("GET", "/api/find")[1], call("GET", "/api/find?q=bridge", headers={"Host": "evil.example"})[0]), ([], 403))
 
+    def test_tools(self):
+        e = self.paper()
+        def rpc(method, headers=None, **params):
+            params["_meta"] = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+            return call("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, {"X-HomeOS": "1", "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method, **({"Mcp-Name": params["name"]} if "name" in params else {})} if headers is None else headers)[:2]
+        use = lambda name, **given: (r := rpc("tools/call", name=name, arguments=given)[1]["result"], json.loads(r["content"][0]["text"]) if not r["isError"] else None)[1]
+        self.assertEqual([t["name"] for t in rpc("tools/list")[1]["result"]["tools"]], ["find", "paper"])
+        self.assertEqual((use("find", words="bridge")[0]["open"].split("/")[:-1], use("paper", day="2001-01-01"), rpc("tools/list", {})[0]), ([*BASE.split("/"), "#" + e["day"]], None, 403))
+        whole = use("paper")
+        self.assertEqual((whole["day"], len(whole["stories"]), whole, whole["stories"][0]["open"]), (e["day"], len(e["stories"]), use("paper", day=e["day"]), f"{BASE}/#{e['day']}/1"))
+
+    def test_the_assistant_without_a_key(self):
+        self.assertEqual(post("/api/ask", tools=[], messages=[]), (200, {"error": "nokey"}))
+
     def test_no_agenda_without_a_key(self):
         self.assertEqual(ahead(event("Dentist", "10:00", "10:30")), (200, {"text": None}))
 
@@ -379,6 +393,35 @@ class Written(Running):
         for n in range(30):
             ahead(event(f"Change {n}", "10:00", "10:30"))
         self.assertEqual(len(Claude.asked), 20 - 6)   # never more than 20 a day
+
+    def test_the_assistant(self):
+        self.paper(), Claude.asked.clear()
+        tools, first = [{"name": "news__find", "description": "Finds.", "input_schema": {"type": "object", "properties": {}}}], {"role": "user", "content": [{"type": "text", "text": "Any bridges?"}]}
+        blocks = [{"type": "thinking", "thinking": "", "signature": "abc"}, {"type": "text", "text": "Let me look."}, {"type": "tool_use", "id": "t1", "name": "news__find", "input": {"words": "bridge"}}]
+        usage = lambda n: {"input_tokens": n, "output_tokens": 1000, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 100000}
+        message = lambda content, stop, n=1000: (200, {"id": "m", "type": "message", "role": "assistant", "model": "x", "content": content, "stop_reason": stop, "stop_sequence": None, "usage": usage(n)})
+        ask = lambda messages, tools=tools: post("/api/ask", tools=tools, messages=messages)
+        before = self.db("SELECT json_extract(value, '$.sum') FROM settings WHERE name = 'spent'")[0]
+        Claude.say = lambda q: message(blocks, "tool_use")
+        code, got = ask([first])
+        self.assertEqual((code, got), (200, {"content": blocks, "more": True}))
+        self.assertAlmostEqual(self.db("SELECT json_extract(value, '$.sum') FROM settings WHERE name = 'spent'")[0] - before, (1000 + 1250 + 5000) * 4e-6 + 1000 * 20e-6, 5)
+        both = [first, {"role": "assistant", "content": got["content"]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "None"}]}]}]
+        Claude.say = lambda q: message([{"type": "text", "text": "No."}], "end_turn")
+        self.assertEqual(ask(both)[1], {"content": [{"type": "text", "text": "No."}], "more": False})
+        one, two = (q for *_, q in Claude.asked)
+        self.assertEqual((two["messages"], one["tools"], one["system"] == two["system"], two["model"], two["output_config"], set(two) & {"thinking", "tool_choice", "temperature"}), (both, tools, True, "claude-opus-5-6", {"effort": "low"}, set()))
+        for stop in ("max_tokens", "refusal"):
+            Claude.say = lambda q: message(blocks, stop)
+            self.assertEqual(ask([first])[1], {"error": "unfinished"})
+        for say, why in ((refusal(401, "authentication_error"), "key"), (refusal(529, "overloaded_error"), "busy"), (refusal(400, "invalid_request_error", "Your credit balance is too low"), "credit"), ((0, 0), "away")):
+            Claude.say = lambda q: say
+            self.assertEqual((ask([first])[1], call("GET", "/api/key")[1]["trouble"]), ({"error": why}, ""))
+        Claude.asked.clear()
+        self.assertEqual([ask(m, t)[0] for m, t in (([], tools), (both[:2], tools), ([both[1]], tools), ([first, first, first], tools), ([{**first, "content": "x"}], tools), ([{"role": "system", "content": first["content"]}], tools), ([{**first, "content": [{"type": "image"}]}], tools), ([first], []), ([first], tools * 2), ([first], [{**tools[0], "type": "bash"}]), ([first], [{**tools[0], "name": "a b"}]))], [400] * 11)
+        self.assertEqual((call("POST", "/api/ask", {"tools": tools, "messages": [first]}, {})[0], ask([{"role": "user", "content": [{"type": "text", "text": "x" * 2**19}]}])[0], Claude.asked), (403, 413, []))
+        self.db("UPDATE settings SET value = json_set(value, '$.sum', 2.95) WHERE name = 'spent'")   # of 5, and 2 are the paper's
+        self.assertEqual((ask([first])[1], Claude.asked), ({"error": "money"}, []))
 
     def test_nonsense_from_the_sift(self):
         for answer in (said({"groups": [{"items": [9999], "section": "UK", "weight": 3}]}), said(None, text="{not json"), said({"groups": []}, stop="max_tokens")):
