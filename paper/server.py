@@ -12,15 +12,16 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 import zlib
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 DATA = os.environ.get("DATA", "/data")
@@ -35,12 +36,12 @@ LONGEST = 25   # seconds one request to them may take
 LONDON, HOUR, DAY = ZoneInfo("Europe/London"), 3600, 86400
 KEPT_DAYS, KEPT_PICTURES, SHOWN, STORIES, BRIEFS = 60, 150 * 2**20, 700, 16, 6   # back issues, bytes of pictures, items Claude sifts, stories and one-liners in a plain paper
 GROUPS, PICKED, PAGES, PAGE_WORDS, ALL_WORDS = 25, 60, 10, 900, 5000   # what the writer gets: groups, items, whole articles a day, words of one, words of all of them
-ASKS = 3   # times a day "Write today's now" works
+ASKS, AHEADS = 3, 20   # times a day "Write today's now" works, and times it writes up tomorrow, once for every change in the calendar
 
 GIVEN, KEY_FILE = os.environ.get("ANTHROPIC_API_KEY", ""), DATA + "/claude.key"
 CLAUDE, MONTHLY = bool(GIVEN), float(os.environ.get("CLAUDE_MONTHLY") or 5)   # use_key() has the last word on the first
 # model, dollars for one token in and one out, tokens in an answer at most, seconds it may take
-JOBS = {"sift": ("claude-haiku-5-5", .1e-6, .5e-6, 8000, 240), "write": ("claude-opus-5-6", 4e-6, 20e-6, 16000, 540)}
+JOBS = {"ahead": ("claude-opus-5-6", 4e-6, 20e-6, 3000, 60), "sift": ("claude-haiku-5-5", .1e-6, .5e-6, 8000, 240), "write": ("claude-opus-5-6", 4e-6, 20e-6, 16000, 540)}
 SIFT_BYTES = 180_000   # stays below 100,000 tokens, where Haiku's price is five times as much
 WAITS = [float(w) for w in os.environ.get("WAITS", "300 900").split()]   # before asking again, only when it cost nothing
 
@@ -569,15 +570,17 @@ def add_cost(dollars):
 def ask_claude(job, text):
     """What claude.py brings back, or None. Never past the month's money."""
     global TROUBLE, AGAIN
-    AGAIN, with_ = False, os.environ["ANTHROPIC_API_KEY"]
+    ours, with_ = job != "ahead", os.environ["ANTHROPIC_API_KEY"]   # an agenda that fails says nothing about the paper, which may be on its way at the same time
+    if ours:
+        AGAIN = False
     if not with_:   # it was taken away meanwhile
-        TROUBLE = "nokey"
+        TROUBLE = "nokey" if ours else TROUBLE
         return None
     model, in_, out, most_out, seconds = JOBS[job]
     most = (len(text.encode()) + 12000) / 2 * in_ + most_out * out   # more than it can cost: no text has a token for every 2 bytes. The 12,000 are the rules in claude.py
     with LOCK:
         if spent()["sum"] + most > MONTHLY:
-            TROUBLE = "money"
+            TROUBLE = "money" if ours else TROUBLE
             return None
         add_cost(most)   # first, so that a crash can't spend more than it counts
     try:
@@ -589,11 +592,13 @@ def ask_claude(job, text):
     if "used" in got:
         cost = (got["used"]["in"] * in_ + got["used"]["out"] * out) * (5 if job == "sift" and got["used"]["in"] > 100_000 else 1)
     add_cost(cost - most)
+    print(f"claude: {job} ${cost:.3f}", got.get("used", ""), got.get("error", ""), got.get("code", ""), flush=True)
+    if not ours:
+        return got.get("answer")
     TROUBLE = got.get("error", "")
     if TROUBLE == "key" and with_ != os.environ["ANTHROPIC_API_KEY"]:   # the old one, which says nothing about the new one
         TROUBLE = "broken"
     AGAIN = TROUBLE in ("busy", "away") and bool(got.get("free"))
-    print(f"claude: {job} ${cost:.3f}", got.get("used", ""), TROUBLE, got.get("code", ""), flush=True)
     return got.get("answer")
 
 
@@ -637,6 +642,50 @@ def set_key(new):
             os.remove(KEY_FILE)
         use_key()
         TROUBLE = ""
+
+
+AHEAD, AHEAD_FAILED = threading.Lock(), {}
+
+
+def ahead(q):
+    """Tomorrow in words, from the events that the front page read in the calendar. The text is null when there is none: the front page shows the
+    events themselves in any case. The same day with the same events is written once."""
+    day, lines, times = date.fromisoformat(q["day"]), [], set()
+    if abs((day - datetime.now(LONDON).date()).days) > 3 or not 0 < len(q["events"]) <= 40:
+        raise ValueError("not a day to write up")
+    for e in q["events"]:
+        a, b = (datetime.fromisoformat(e[k]) for k in ("start", "end"))
+        if type(e["allday"]) is not bool or a.tzinfo or b.tzinfo:
+            raise ValueError("no such event")
+        if e["allday"]:
+            n, days = (day - a.date()).days + 1, (b - a).days
+            when = "all day" + (f", day {n} of {days}" if days > 1 else "")
+        else:
+            here = [f"{t:%H:%M}" if t.date() == day else None for t in (a, b)]
+            times |= {t for t in here if t}
+            when = "all day" if not any(here) else f"until {here[1]}, since the day before" if not here[0] else here[0] + (" to " + here[1] if here[1] and b > a else "" if here[1] else ", past midnight")
+        name, place = (" ".join(str(e[k]).split())[:200] for k in ("title", "place"))
+        lines.append(f"- {when}: {name or '(no name)'}{f' (place: {place})' if place else ''}")
+    text = f"The day: {day:%A %-d %B %Y}\n\nThe calendar:\n" + "\n".join(lines)
+    same = sha256(text.encode()).hexdigest()
+    with AHEAD:   # two pages open at once ask one after the other, and the second finds it written
+        was, today = setting("ahead", {}), f"{datetime.now(LONDON):%F}"
+        if was.get("of") == same:
+            return {"text": was["text"]}
+        times_ = was.get("times", 0) if was.get("on") == today else 0
+        if not CLAUDE or times_ >= AHEADS or AHEAD_FAILED.get(same, 0) > time.time():
+            return {"text": None}
+        got = ask_claude("ahead", text)
+        said = str(got["text"]).strip() if isinstance(got, dict) and "text" in got else ""
+        known = "\n".join(lines)   # a time may also be part of a name
+        wrong = [t for t in re.findall(r"\b\d{1,2}[:.]\d\d\b", said) if t not in times and t not in known]
+        if not said or len(said) > 1500 or wrong or re.search(r"https?:|www\.", said):
+            AHEAD_FAILED[same] = time.time() + 1800
+            set_("ahead", {**was, "on": today, "times": times_ + 1})
+            print("no agenda:", "a wrong time" if wrong else "nothing usable", flush=True)
+            return {"text": None}
+        set_("ahead", {"of": same, "text": said, "on": today, "times": times_ + 1})
+        return {"text": said}
 
 
 def ask_patiently(job, text):
@@ -970,6 +1019,19 @@ def new():
             for e in found for n, s in enumerate(json.loads(e["paper"])["stories"][:8], 1)]
 
 
+def find(q):
+    """For the search box on every page: stories from the kept papers with all of these words in them, in the headline first, then the newest."""
+    plainly = lambda s: "".join(c for c in unicodedata.normalize("NFD", s) if not unicodedata.combining(c)).casefold()
+    words, found = plainly(q.strip()[:100]).split(), []
+    for e in db("SELECT day, at, paper FROM editions ORDER BY day DESC") if words else ():
+        for n, s in enumerate(json.loads(e["paper"])["stories"], 1):
+            title = plainly(s["headline"])
+            if all(w in title or w in plainly(s["text"]) for w in words):
+                found.append((0 if title.startswith(" ".join(words)) else 1 if all(w in title for w in words) else 2, e, n, s))
+    found.sort(key=lambda f: f[0])
+    return [{"title": s["headline"], "from": f"{date.fromisoformat(e['day']):%-d %B %Y}", "kind": "News", "at": e["at"], "picture": "picture/" + s["picture"]["id"] if s["picture"] else None, "open": f"#{e['day']}/{n}"} for _, e, n, s in found[:8]]
+
+
 def about_me(q):
     """Saves the whole form, unless it was changed on another device in the meantime."""
     if type(q["bio"]) is not str or type(q["interests"]) is not list or any(type(i) is not str for i in q["interests"]):
@@ -1050,6 +1112,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, key())
         if path == "/api/new":
             return self.reply(200, new())
+        if path == "/api/find":
+            return self.reply(200, find(parse_qs(urlsplit(self.path).query).get("q", [""])[0]))
         if m := re.fullmatch(r"/api/edition/(\d{4}-\d\d-\d\d)", path):
             if found := db("SELECT * FROM editions WHERE day = ?", m[1]):
                 return self.reply(200, {**found[0], **json.loads(found[0]["paper"]), "paper": None})
@@ -1067,6 +1131,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/key":
             set_key(str(q["key"]).strip())
             return self.reply(200, key())
+        if path == "/api/ahead":
+            return self.reply(200, ahead(q))
         if path == "/api/me":
             return self.reply(200, about_me(q))
         if path == "/api/switch":

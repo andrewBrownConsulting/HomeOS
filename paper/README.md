@@ -23,6 +23,9 @@ Without a Claude key it's a plain paper: the papers' own headlines and first wor
 - **Without Claude**, or when it fails or the month's money is used up, the plain paper is there, and the page says why.
   It goes by the words you share with a story, how many papers tell it, and which names are suddenly everywhere. One chance word never makes the lead.
 - **Pictures** are the ones in the feeds, with their credit. They come through this server, only from the papers' four picture hosts, and stay as long as the paper they are in, 150 MB at most.
+- **Tomorrow**: the front page reads tomorrow's events in the calendar and sends them to `POST api/ahead`, and Opus writes them up. It's here because the key is.
+  Claude gets the events' names, places and times, not their notes. A text with a time that isn't in the calendar is thrown away, and the list below it always comes straight from the
+  calendar. It's written once for each change, at most 20 times a day, for about a cent, from the same `CLAUDE_MONTHLY`.
 - **Kept**: 60 days of papers, 3 days of news items, all in the volume.
 
 ## What it costs

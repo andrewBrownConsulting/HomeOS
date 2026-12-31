@@ -16,6 +16,7 @@ get() { curl -s -m 10 -H "$H" $U/api/hub | python3 -c "import json,sys;s=json.lo
 ok "the page opens" "$(code $U/)" 200
 ok "every other app is listed, with its address" "$(get '[(a["name"], a["at"]) for a in s["apps"]]')" "[('photos', 'https://pics.example.com/'), ('shelf', '/shelf/'), ('keep', '/notes/'), ('agenda', '/agenda/'), ('chess', '/chess/')]"
 ok "the tabs are this site's own apps" "$(curl -s -H "$H" $U/tabs.js | grep -o 'TABS = .*]], ')" 'TABS = [["Home", "/"], ["What'"'"'s new", "/#whats-new"], ["Books", "/shelf/#books"], ["Podcasts", "/shelf/#podcasts"], ["Notes", "/notes/#"], ["Files", "/notes/#Files/"], ["Calendar", "/agenda/#calendar"], ["Contacts", "/agenda/#contacts"], ["Chess", "/chess/"]], '
+ok "the search asks this site's apps that can answer" "$(curl -s -H "$H" $U/tabs.js | grep -o 'FINDS = .*\], root')" 'FINDS = ["/shelf/", "/notes/", "/agenda/"], root'
 ok "backed up, and not yet" "$(get '[bool(a["backup"]) for a in s["apps"]]')" "[False, False, True, False, False]"
 ok "memory and disk make sense" "$(get 'all(0 < s[k]["used"] < s[k]["total"] for k in ("memory", "disk"))')" True
 ok "another address is refused" "$(H='Host: evil.example'; code $U/; code $U/api/hub; code $U/tabs.js)" 403403403
@@ -25,4 +26,5 @@ echo '{"used": 5, "total": 10}' > "$T/box.json"; ok "how full the Storage Box is
 touch -t 202601010000 "$T/box.json"; ok "an old note says so" "$(get 's["box"]["old"]')" True
 echo '{"keep": "home.example.com/notes"}' > "$T/apps.json"; ok "no tab for new things when no app has any" "$(curl -s -H "$H" $U/tabs.js | grep -c "TABS = .*whats-new")" 0
 echo broken > "$T/apps.json"; ok "unreadable notes are an error, not an empty page" "$(code $U/api/hub)" 503
+if node -e 'require(process.env.PLAYWRIGHT || "playwright")' 2>/dev/null; then node test-page.js $SHOTS || bad=1; else echo "The page was NOT checked: node or Playwright is missing"; fi
 [ $bad = 0 ] && echo "ALL PASSED"; exit $bad

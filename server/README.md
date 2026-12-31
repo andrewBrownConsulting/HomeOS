@@ -48,6 +48,8 @@ What an app gets, and has to live with:
 - An app called `hub` is the front page, and serves `/tabs.js`. Its `/status` holds `apps.json` (each app's address) every app's `NAME/last-backup`, and `box.json` (how full the Storage Box is, noted every five minutes).
 - An app with new things to show answers `GET api/new` with a list of `title`, `from` (who made it), `at` (seconds), `picture` and `open` (both
   addresses inside the app, `picture` may be null), newest first. The front page asks the apps it knows and mixes them into one feed, on its What's new page.
+- An app with things to find answers `GET api/find?q=WORDS` with at most 8, best first: `title`, `from`, `kind` (such as `Book`), `at` (seconds or null), `picture` and `open`
+  as above. All the words must be in it, whatever their case or accents. It only reads, and asks nothing of the internet. The search box on every page asks the apps in `FINDS` in `hub/server.py`.
 - An app that uses Claude answers `GET api/key` with whether it has a key (`set`, and `own` if it was saved on the page), `spent` and `monthly` in dollars, and `trouble`, but never the key.
   `POST api/key` with `key` checks and keeps one, and an empty one removes it. The front page's Settings asks the apps it knows. The key lies in the app's volume, so it is in the encrypted backup too.
 - Files on the Storage Box always belong to root and can't change owner, so whatever writes them must run as root (reading them works for anyone). Databases,

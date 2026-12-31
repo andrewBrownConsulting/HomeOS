@@ -19,6 +19,7 @@ from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlencode
 
 HERE, PORT, BASE = Path(__file__).parent, int(os.environ.get("TEST_PORT", 38410)), os.environ.get("BASE_PATH", "")
 OWN = tempfile.TemporaryDirectory()
@@ -149,6 +150,9 @@ def call(method, path, body=None, headers=None):
 
 post = lambda path, **body: call("POST", path, body)[:2]
 state = lambda: call("GET", "/api/state")[1]
+TOMORROW = datetime.now(server.LONDON).date() + timedelta(days=1)
+event = lambda title, a, b, place="", on=TOMORROW, to=None: {"title": title, "place": place, "allday": len(a) > 5, "start": a if len(a) > 5 else f"{on}T{a}", "end": b if len(b) > 5 else f"{to or on}T{b}"}
+ahead = lambda *events, day=TOMORROW: post("/api/ahead", day=str(day), events=list(events))
 
 
 def until(true, seconds=20):
@@ -259,6 +263,20 @@ class Plain(Running):
         self.assertEqual(([i["title"] for i in got], [i["open"] for i in got], {i["at"] for i in got}), ([s["headline"] for s in e["stories"][:8]], [f"#{e['day']}/{n}" for n in range(1, len(got) + 1)], {e["at"]}))
         self.assertEqual(call("GET", "/" + next(i["picture"] for i in got if i["picture"]))[0], 200)
 
+    def test_find(self):
+        e = self.paper()
+        find = lambda q: call("GET", "/api/find?" + urlencode({"q": q}))[1]
+        got = find("  BRIDGÉ ")
+        self.assertEqual((got[0]["kind"], set(got[0]), all("bridge" in e["stories"][int(i["open"].split("/")[1]) - 1]["headline"].lower() or i for i in got)), ("News", {"title", "from", "kind", "at", "picture", "open"}, True))
+        self.assertIn("bridge", got[0]["title"].lower())
+        self.assertEqual(got[0]["open"].split("/")[0], "#" + e["day"])
+        self.assertEqual([len(find(q)) for q in ("", "  ", "bridge volcano zebra", "%", "_", "\\", "' OR 1=1 --", "🦓")], [0] * 8)
+        self.assertEqual(len(find("the")), 8)
+        self.assertEqual((call("GET", "/api/find")[1], call("GET", "/api/find?q=bridge", headers={"Host": "evil.example"})[0]), ([], 403))
+
+    def test_no_agenda_without_a_key(self):
+        self.assertEqual(ahead(event("Dentist", "10:00", "10:30")), (200, {"text": None}))
+
     def test_choices(self):
         self.paper()
         ok, me = post("/api/me", bio=" I like glaciers. ", interests=["Railway", "railway", " "], version=0)
@@ -337,6 +355,30 @@ class Written(Running):
         post("/api/write")
         until(lambda: state()["failed"] == "key")
         self.assertEqual(self.paper()["kind"], "claude")
+
+    def test_tomorrow(self):
+        self.paper(), Claude.asked.clear()
+        before, yesterday = state()["claude"]["spent"], TOMORROW - timedelta(days=1)
+        Claude.say = lambda q: said({"text": "You start at 10:00 with the dentist.\n\nLunch is at 12:30."}, used=(1000, 200))
+        day = [event("Dentist", "10:00", "10:30", "1 High\nStreet"), event("Lunch", "12:30", "12:30"), event("Fair", str(yesterday), str(TOMORROW + timedelta(days=1))), event("Night bus", "23:50", "06:00", to=TOMORROW + timedelta(days=1)), event("Party", "20:00", "01:15", on=yesterday, to=TOMORROW)]
+        self.assertEqual(ahead(*day), (200, {"text": "You start at 10:00 with the dentist.\n\nLunch is at 12:30."}))
+        self.assertEqual(ahead(*day)[1]["text"][:9], "You start")   # once is enough
+        (_, _, q), = Claude.asked
+        self.assertEqual((q["model"], q["output_config"]["effort"], asked_of(q).split("\n")[3:]), ("claude-opus-5-6", "low", ["- 10:00 to 10:30: Dentist (place: 1 High Street)", "- 12:30: Lunch", "- all day, day 2 of 2: Fair", "- 23:50, past midnight: Night bus", "- until 01:15, since the day before: Party"]))
+        self.assertGreaterEqual(state()["claude"]["spent"], before)
+        for text in ("It starts at 11:45.", "", "x" * 1501, "See https://evil.example at 10:00."):
+            Claude.say, new = lambda q: said({"text": text}), event("Dentist " + text[:9], "10:00", "10:30")
+            Claude.asked.clear()
+            self.assertEqual(([ahead(new)[1]["text"] for _ in "ab"], len(Claude.asked)), ([None, None], 1), text[:20])
+        Claude.say = lambda q: refusal(401, "authentication_error")
+        self.assertEqual((ahead(event("Other", "10:00", "10:30"))[1], call("GET", "/api/key")[1]["trouble"]), ({"text": None}, ""))
+        good_, bad = event("A", "10:00", "11:00"), [{"day": "x", "events": day}, {"day": str(TOMORROW), "events": []}, {"day": str(TOMORROW), "events": day * 9}, {"day": "2031-01-01", "events": day}, {"day": str(TOMORROW), "events": [{"title": "A"}]}, {}]
+        self.assertEqual(([post("/api/ahead", **b)[0] for b in bad], ahead({**good_, "allday": "yes"})[0], ahead({**good_, "start": "10"})[0], call("POST", "/api/ahead", {"day": str(TOMORROW), "events": day}, {})[0]), ([400] * 6, 400, 400, 403))
+        Claude.say = lambda q: said({"text": "A quiet day."})
+        Claude.asked.clear()
+        for n in range(30):
+            ahead(event(f"Change {n}", "10:00", "10:30"))
+        self.assertEqual(len(Claude.asked), 20 - 6)   # never more than 20 a day
 
     def test_nonsense_from_the_sift(self):
         for answer in (said({"groups": [{"items": [9999], "section": "UK", "weight": 3}]}), said(None, text="{not json"), said({"groups": []}, stop="max_tokens")):

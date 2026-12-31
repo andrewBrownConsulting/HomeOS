@@ -11,6 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Each app's tabs: name, and the part of its page. In this order; an app that isn't here still gets one, with its own name.
 TABS = {"photos": [("Photos", "")], "shelf": [("Books", "#books"), ("Podcasts", "#podcasts")], "music": [("Music", "")], "watch": [("Videos", "")], "paper": [("News", "")], "keep": [("Notes", "#"), ("Files", "#Files/")],
         "agenda": [("Calendar", "#calendar"), ("Contacts", "#contacts")]}
+FINDS = {"photos", "shelf", "music", "watch", "paper", "keep", "agenda"}   # the apps that answer the search box on every page
 FEEDS = {"paper", "watch", "shelf"}   # the apps with new things to show, as in index.html
 RULES = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
@@ -56,7 +57,7 @@ def tabs():
     here = {n: at for n, at in apps().items() if at[0] == "/"}
     found = [["Home", "/"]] + ([["What's new", "/#whats-new"]] if FEEDS & {*here} else []) + [[name, at + part] for n, at in here.items() for name, part in TABS.get(n, [(n.capitalize(), "")])]
     with open(HERE + "/tabs.js") as f:
-        return f.read().replace("/* tabs */ []", json.dumps(found)).encode()
+        return f.read().replace("/* tabs */ []", json.dumps(found)).replace("/* finds */ []", json.dumps([at for n, at in here.items() if n in FINDS])).encode()
 
 
 def hub():
