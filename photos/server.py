@@ -195,7 +195,7 @@ count(*) FILTER (WHERE EXISTS (SELECT FROM asset_job_status j WHERE j."assetId" 
 (SELECT count(*) FROM person), coalesce(extract(epoch FROM max("createdAt"))::bigint, 0) FROM a"""
 DATABASE = {"PGHOST": "db", "PGUSER": "postgres", "PGPASSWORD": "internal", "PGDATABASE": "immich", "PGCONNECT_TIMEOUT": "3",
             "PGOPTIONS": "-c default_transaction_read_only=on -c statement_timeout=5000"}
-STATUS, ASKING, RETRY = {"at": 0.0}, threading.Lock(), 6 * 3600
+STATUS, ASKING, RETRY = {"at": 0.0}, threading.Lock(), (60, 300, 1800, 6 * 3600)   # seconds until a failed photo's next try
 
 
 def awake():
@@ -219,7 +219,7 @@ def progress(name, done, total, queued, working, finished, stopped=""):
     if queued or (left and working):
         return part(name, "busy", f"{done:,} of {total:,} done")
     if left:
-        return part(name, "bad", f"{left:,} of {total:,} failed. They are tried again every {RETRY // 3600} hours")
+        return part(name, "bad", f"{left:,} of {total:,} failed, and will be tried again")
     return part(name, "ok", finished)
 
 
@@ -260,17 +260,20 @@ def status():
 
 
 def catch_up():
-    """New photos join the engine's queues by themselves. Four times a day this adds those that aren't done: from before, or failed."""
+    """New photos join the engine's queues by themselves. This adds those that aren't done: from before, or failed."""
+    tries, last = 0, 0.0
     while True:
-        if not awake():   # still starting: whatever is sent to it now would fail
-            time.sleep(10)
-            continue
-        for queue in "smartSearch", "faceDetection":
-            try:
-                engine("PUT", "/jobs/" + queue, {"command": "start", "force": False})
-            except (OSError, ValueError, http.client.HTTPException) as e:   # 400 while it is still busy with the last lot
-                print("queue:", queue, repr(e), flush=True)
-        time.sleep(RETRY)
+        failed = [p for p in status()["parts"] if p["name"] in ("Search", "Faces") and p["state"] == "bad"]
+        if not failed:
+            tries = 0
+        elif awake() and (not tries or time.monotonic() - last > RETRY[min(tries, len(RETRY)) - 1]):   # sent to it while it starts, they would fail again
+            for queue in "smartSearch", "faceDetection":
+                try:
+                    engine("PUT", "/jobs/" + queue, {"command": "start", "force": False})
+                except (OSError, ValueError, http.client.HTTPException) as e:   # 400 while it is still busy with the last lot
+                    print("queue:", queue, repr(e), flush=True)
+            tries, last = tries + 1, time.monotonic()
+        time.sleep(10)
 
 
 def have(sums):

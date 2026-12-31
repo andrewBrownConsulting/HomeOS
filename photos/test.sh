@@ -102,14 +102,14 @@ ok "nobody is found where nobody is" "$(curl -s -m 20 $U/api/people)" "[]"
 ok "someone unknown has no photos, face or name" "$(curl -s -m 20 "$U/api/photos?person=$P" | grep -c '"items": \[\]') $(code $U/face/$P) $(code -X POST -H 'X-HomeOS: 1' -d '{"name":"x"}' $U/api/person/$P) $(code -X POST -H 'X-HomeOS: 1' -d '{}' $U/api/person/$P)" "1 404 502 400"
 # Status. Each part as name:state, once the queues have run dry.
 state() { curl -s -m 20 $U/api/status | python3 -c 'import json,sys;print(" ".join(p["name"]+":"+p["state"] for p in json.load(sys.stdin)["parts"]))'; }
-for _ in $(seq 30); do [ "$(state)" = "Library:ok Previews:ok Videos:ok Search:ok Faces:ok Space:ok" ] && break; sleep 2; done
+for _ in $(seq 90); do [ "$(state)" = "Library:ok Previews:ok Videos:ok Search:ok Faces:ok Space:ok" ] && break; sleep 2; done
 ok "status: everything done" "$(state)" "Library:ok Previews:ok Videos:ok Search:ok Faces:ok Space:ok"
 sql() { docker compose exec -T db psql -U postgres -qAt immich -c "$1" >/dev/null; }
-sql "CREATE TABLE kept AS SELECT * FROM smart_search WHERE \"assetId\" IN (SELECT id FROM asset WHERE \"deletedAt\" IS NULL AND visibility <> 'hidden') LIMIT 1; DELETE FROM smart_search WHERE \"assetId\" IN (SELECT \"assetId\" FROM kept)"; sleep 4
-ok "status: one that failed is seen" "$(curl -s -m 20 $U/api/status | grep -o '"Search", "state": "bad", "text": "1 of')" '"Search", "state": "bad", "text": "1 of'
-docker compose stop -t 2 eyes >/dev/null 2>&1; sleep 4
-ok "status: and that nobody is looking" "$(curl -s -m 20 $U/api/status | grep -c 'Stopped: the part')" 1
-docker compose start eyes >/dev/null 2>&1; sql "INSERT INTO smart_search SELECT * FROM kept; DROP TABLE kept"
+docker compose stop -t 2 eyes >/dev/null 2>&1; sql "DELETE FROM smart_search"; sleep 4
+ok "status: nobody is looking, with work to do" "$(curl -s -m 20 $U/api/status | grep -c '"Search", "state": "bad", "text": "Stopped: the part')" 1
+docker compose start eyes >/dev/null 2>&1
+for _ in $(seq 60); do [ "$(state)" = "Library:ok Previews:ok Videos:ok Search:ok Faces:ok Space:ok" ] && break; sleep 2; done
+ok "status: it catches up by itself" "$(state)" "Library:ok Previews:ok Videos:ok Search:ok Faces:ok Space:ok"
 docker compose pause immich >/dev/null 2>&1; docker compose pause db >/dev/null 2>&1; docker compose unpause immich >/dev/null 2>&1; sleep 4
 ok "status: a stuck database is told, not waited for" "$(curl -s -m 150 $U/api/status | grep -c 'Photo engine", "state": "bad')" 1
 docker compose unpause db >/dev/null 2>&1; sleep 4

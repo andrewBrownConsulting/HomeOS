@@ -8,7 +8,7 @@ any request without a valid Cloudflare login. Backups run nightly, encrypted, to
 **What is in a photo, and people.** The search box finds photos by what they show ("dog on a beach"), and faces seen in at least three
 photos appear above the grid, where they can be named. The container `eyes` does this on the server itself; nothing goes elsewhere.
 Photos wait in the engine's own queue and are done one at a time, with a cap on memory and the last place in line for the processor.
-The app adds whatever is not done yet when it starts and every six hours. To switch it off, set `machineLearning.enabled` to `false`
+The app sends failed ones again after 1, 5 and 30 minutes, and then every six hours. To switch it off, set `machineLearning.enabled` to `false`
 in `engine.json`: the queue stops, and what was found stays.
 
 **Status.** A line at the top of the page always says what is being worked on or what is wrong, and opens the whole list. It comes from
