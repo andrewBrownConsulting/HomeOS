@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0f14">
+<title>Mail</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0f0f14; color: #fff; font: 16px/1.4 system-ui, -apple-system, Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; height: 68px; padding: 0 16px; }
+  h1 { margin: 0 8px 0 0; font-size: 22px; } .tabs h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  h2, h3 { margin: 0; overflow-wrap: anywhere; } h2 { font-size: 20px; } h2:focus { outline: none; }
+  button, .button { display: inline-flex; align-items: center; justify-content: center; font: inherit; font-weight: 600; min-height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; cursor: pointer; text-decoration: none; }
+  button:disabled { opacity: .5; cursor: default; }
+  .main { background: #3b82f6; color: #0b0b10; }
+  .quiet { background: none; color: #93c5fd; padding: 0 8px; }
+  :focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+  input, textarea, select { width: 100%; min-height: 44px; padding: 10px 14px; border-radius: 12px; border: 1px solid #55556a; background: #1c1c26; color: #fff; font: inherit; } textarea { display: block; min-height: 220px; resize: vertical; line-height: 1.5; }
+  small, .soft { color: #b4b4c0; font-size: 14px; }
+  .warn { margin: 0 8px 12px; padding: 12px 16px; border-radius: 12px; background: #7f1d1d; overflow-wrap: anywhere; }
+  .line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #seek { display: flex; gap: 8px; flex: 1; max-width: 460px; } #sought { flex: 1; min-width: 0; } #new { margin-left: auto; white-space: nowrap; }
+  #app { display: grid; grid-template-columns: minmax(300px, 400px) minmax(0, 1fr); height: calc(100dvh - 68px - var(--tabs, 0px)); }
+  #side { overflow: auto; padding: 4px 8px 90px; overscroll-behavior: contain; }
+  #listhead { padding: 0 12px 8px; justify-content: space-between; } #listhead h2 { font-size: 16px; }
+  #list { margin: 0; padding: 0; list-style: none; }
+  .row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; padding: 10px 12px 10px 26px; border-radius: 12px; color: #c9c9d3; text-decoration: none; scroll-margin: 8px; }
+  .row:hover { background: #1c1c26; } .row[aria-current] { background: #252532; }
+  .row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .row .who { color: #ededf2; } .row .wide { grid-column: 1 / -1; } .row time { color: #b4b4c0; font-size: 14px; line-height: 22px; }
+  .row i { font-style: normal; color: #b4b4c0; font-size: 14px; }
+  .row.unread .who, .row.unread .about { color: #fff; font-weight: 700; } .row.unread::before { content: ""; position: absolute; left: 9px; top: 17px; width: 9px; height: 9px; border-radius: 50%; background: #60a5fa; } .row.unread time { color: #93c5fd; font-weight: 600; }
+  .under { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: 16px 12px; text-align: center; }
+  #paper { overflow: auto; border-left: 1px solid #22222c; padding: 4px 24px 90px; overscroll-behavior: contain; } #paper > * { max-width: 820px; margin-left: auto; margin-right: auto; }
+  #none { margin-top: 24vh; text-align: center; color: #b4b4c0; }
+  #bar { position: sticky; top: -4px; z-index: 2; margin-bottom: 16px; padding: 4px 0 10px; background: #0f0f14; }
+  #back { display: none; }
+  #subject { margin-bottom: 12px; font-size: 24px; line-height: 1.25; }
+  .mail { margin-bottom: 12px; padding: 16px; border-radius: 16px; background: #1c1c26; } .mail h3 { font-size: 16px; }
+  .mail .top { display: flex; align-items: baseline; gap: 12px; } .mail .top > div { flex: 1; min-width: 0; overflow-wrap: anywhere; } .mail time { flex: none; color: #b4b4c0; font-size: 14px; }
+  .mail > .body { margin-top: 6px; } .mail > details { margin: -4px 0; }
+  .short { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; gap: 12px; width: 100%; min-height: 52px; margin-bottom: 12px; border-radius: 16px; background: #1c1c26; text-align: left; font-weight: 400; } .short:hover { background: #252532; } .short span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .short b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; } .text a, .mail summary { color: #93c5fd; }
+  summary { min-height: 44px; display: flex; align-items: center; width: fit-content; cursor: pointer; font-size: 14px; } summary::before { content: "▸"; margin-right: 8px; } [open] > summary::before { content: "▾"; }
+  .new { margin-left: 8px; padding: 2px 8px; border-radius: 8px; background: #3b82f6; color: #0b0b10; font-size: 13px; } .quote { color: #b4b4c0; }
+  iframe { display: block; width: 100%; height: 120px; border: 0; border-radius: 12px; background: #fff; }
+  .beware { margin: 0 0 10px; padding: 10px 14px; border-radius: 12px; background: #7f1d1d; overflow-wrap: anywhere; }
+  .ask { margin-bottom: 10px; justify-content: space-between; }
+  .files { margin: 14px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; } .files li { max-width: 100%; } .files a { max-width: 100%; gap: 10px; font-size: 15px; } .files a span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .files small { flex: none; font-weight: 400; }
+  #write { scroll-margin-top: 64px; padding: 16px; border-radius: 16px; background: #1c1c26; } #write h2 { margin-bottom: 12px; } #write h2:not(.unseen) + label { margin-top: 0; } #write input, #write textarea, #write select { background: #0f0f14; }
+  #write label { display: grid; grid-template-columns: 68px minmax(0, 1fr); align-items: center; margin-bottom: 8px; color: #b4b4c0; } #write textarea { margin-bottom: 12px; }
+  #how { margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; background: #2a2a36; } #how.bad { background: #7f1d1d; }
+  #hello { max-width: 560px; margin: 10vh auto 0; padding: 0 16px; } #hello h2 { font-size: 24px; } #hello code { color: #93c5fd; overflow-wrap: anywhere; }
+  #note { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 14px; background: #2a2a36; box-shadow: 0 8px 30px #0009; overflow-wrap: anywhere; } #note button { background: #3f3f50; }
+  @media (max-width: 860px) {
+    #app { display: block; height: auto; } #side { overflow: visible; } #paper { display: none; overflow: visible; border: 0; padding: 0 12px 90px; } .open #paper { display: block; } .open #side, .open header { display: none; } #back { display: inline-flex; } #none { display: none; }
+    header { padding: 0 12px; } #seek button { display: none; } #bar { top: var(--tabs, 0px); padding: 8px 0; } #bar button { padding: 0 12px; } #write { scroll-margin-top: calc(var(--tabs, 0px) + 66px); } #subject { font-size: 21px; } .mail { padding: 14px; } #app .mail iframe { width: calc(100% + 16px); margin: 0 -8px; }
+  }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<!-- tabs -->
+<header id="top" hidden><h1>Mail</h1><form id="seek" role="search"><input type="search" id="sought" maxlength="200" placeholder="Search mail" aria-label="Search mail" autocomplete="off" enterkeyhint="search"><button>Search</button></form><button id="new" class="main">New message</button></header>
+<section id="hello" hidden><h2>Mail isn't set up yet</h2><div id="missing"></div><p class="soft">These go in this app's settings on the server, never on this page. For Gmail, the password is an app password, which you make in your Google account under Security. The README in the app's folder says more.</p></section>
+<div id="app" hidden>
+  <nav id="side" aria-label="Conversations"><div id="warnings" role="status"></div><div id="listhead" class="line"><h2 id="listname">Inbox</h2><button id="clear" class="quiet" hidden>Back to inbox</button></div><ul id="list"></ul><div id="under" class="under"></div></nav>
+  <main id="paper">
+    <p id="none">Choose a conversation, or write a new message.</p>
+    <div id="bar" class="line" hidden><button id="back" aria-label="Back to the list">‹ Back</button><button id="archive">Archive</button><button id="bin">Bin</button><button id="unread"></button></div>
+    <h2 id="subject" tabindex="-1" hidden></h2>
+    <div id="mails"></div>
+    <div id="answers" class="line" hidden><button id="reply" class="main">Reply</button><button id="replyall">Reply to all</button></div>
+    <form id="write" hidden autocomplete="off"><h2 id="writename">New message</h2>
+      <label id="fromline">From<select id="from"></select></label><label>To<input id="to" type="text" inputmode="email" autocapitalize="off" spellcheck="false"></label><label>Cc<input id="cc" type="text" inputmode="email" autocapitalize="off" spellcheck="false"></label><label>Subject<input id="about" maxlength="500"></label>
+      <textarea id="words" maxlength="500000" aria-label="Message" rows="12"></textarea><div id="how" role="status" hidden></div>
+      <div class="line"><button id="send" class="main">Send</button><button type="button" id="check" hidden>Check again</button><button type="button" id="again" hidden>Send it again anyway</button><button type="button" id="discard">Discard</button><small id="kept">Kept in this browser until you send it</small></div></form>
+  </main>
+</div>
+<div id="note" role="status" hidden></div>
+<script>
+const $ = id => document.getElementById(id), STEP = 50
+const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
+let now = null, count = STEP, found = null, talk = null, draft = null, noteTimer = 0, turns = 0   // now: the server's last answer. found: the search that is shown. talk: the open conversation. draft: what is being written
+
+async function api(path, body) {
+  const r = await fetch("api/" + path, {redirect: "manual", ...body && {method: "POST", headers: {"X-HomeOS": "1"}, body: JSON.stringify(body)}}).catch(() => { throw Error("No connection. Try again.") })
+  if (r.type === "opaqueredirect") { location.reload(); throw Error("Signing in again") }
+  const got = await r.json().catch(() => null)
+  if (!r.ok || !got) throw Object.assign(Error(got?.error || "Something went wrong. Try again."), {code: r.status})
+  return got
+}
+function say(text, ...more) { clearTimeout(noteTimer); $("note").replaceChildren(text, ...more); $("note").hidden = false; noteTimer = setTimeout(quiet, 9000) }
+const quiet = () => { if ($("note").matches(":hover, :focus-within")) noteTimer = setTimeout(quiet, 3000); else $("note").hidden = true }   // Undo doesn't go away under his finger
+const attempt = work => work().catch(e => say(e.message))
+const time = at => new Date(at * 1000).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})
+const day = at => { const d = new Date(at * 1000), t = new Date(); return d.toDateString() === t.toDateString() ? time(at) : d.toLocaleDateString("en-GB", {day: "numeric", month: "short", ...d.getFullYear() !== t.getFullYear() && {year: "numeric"}}) }
+const full = at => new Date(at * 1000).toLocaleDateString("en-GB", {weekday: "short", day: "numeric", month: "short", year: "numeric"}) + ", " + time(at)
+const size = n => { let i = 0; while (n >= 1000 && i < 3) { n /= 1000; i++ } return `${i && n < 10 ? n.toFixed(1) : Math.round(n)} ${["bytes", "KB", "MB", "GB"][i]}` }
+const named = c => c.subject || "(No subject)"
+
+// ---- The list
+function row(c) {
+  const a = el("a", {className: "row" + (c.unread ? " unread" : ""), href: "#open/" + c.id, onclick: e => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); go("#open/" + c.id) }},
+    el("span", {className: "who"}, ...c.unread ? [el("span", {className: "unseen", textContent: "Unread. "})] : [], c.who, ...c.count > 1 ? [el("i", {textContent: "  " + c.count, ariaLabel: `, ${c.count} messages`})] : []),
+    el("time", {textContent: day(c.at), dateTime: new Date(c.at * 1000).toISOString()}), el("span", {className: "wide about", textContent: named(c)}),
+    el("span", {className: "wide soft", textContent: [now.accounts.length > 1 && c.account, c.place === "archive" && "Archived", c.files && "Attachment", c.snip].filter(Boolean).join(" · ") || " "}))
+  a.dataset.id = c.id
+  if (talk && (talk.id === c.id || c.ids.some(i => talk.messages.some(m => m.id === i)))) a.setAttribute("aria-current", "true")
+  return el("li", {}, a)
+}
+function drawList() {
+  const list = found ? found.list : now.list, had = document.activeElement?.dataset?.id, under = [], unsent = found ? [] : Object.entries(drafts()).filter(([key]) => !draft || draft.key !== key)
+  $("listname").textContent = found ? `Results for “${found.words}”` : "Inbox"; $("clear").hidden = !found
+  $("warnings").replaceChildren(...[...now.missing.map(m => m + " in this app's settings on the server."), ...now.accounts.filter(a => a.error).map(a => (now.accounts.length > 1 ? a.name + ": " : "") + a.error)].map(t => el("p", {className: "warn", textContent: t})))
+  $("list").replaceChildren(...unsent.map(([key, d]) => {
+    const a = el("a", {className: "row", href: "#", onclick: e => { e.preventDefault(); go(d.reply ? "#open/" + d.reply : "#write") }}, el("span", {className: "who", textContent: "Not sent yet"}), el("time", {textContent: day(d.at)}), el("span", {className: "wide about", textContent: named(d)}), el("span", {className: "wide soft", textContent: d.text.split("\n")[0] || " "}))
+    a.dataset.id = key; return el("li", {}, a) }), ...list.map(row))
+  if (found) {
+    if (found.busy) under.push(el("p", {className: "soft", textContent: found.busy}))
+    else if (!list.length) under.push(el("p", {className: "soft", textContent: found.there ? "Nothing found." : `Nothing found in the mail kept here, which is the last ${now.days} days.`}))
+    if (found.sorry) under.push(el("p", {className: "soft", textContent: found.sorry}))
+    if (!found.busy && !found.there) under.push(el("button", {textContent: "Search older mail on the server", onclick: older}))
+    if (found.there && list.length >= 50) under.push(el("p", {className: "soft", textContent: "Only the newest are shown. Add a word to find others."}))
+  } else {
+    const busy = now.accounts.some(a => a.busy)
+    if (busy) under.push(el("p", {className: "soft", textContent: "Taking in your mail…"}))
+    else if (!list.length) under.push(el("p", {className: "soft", textContent: "Your inbox is empty."}))
+    if (now.more) under.push(el("button", {textContent: "Show more", onclick: () => { count += STEP; attempt(load) }}))
+    else if (!busy && list.length) under.push(el("small", {textContent: `That's the last ${now.days} days. Search finds older mail.`}))
+  }
+  $("under").replaceChildren(...under); $("under").setAttribute("role", "status")
+  document.title = (now.unread ? `(${now.unread}) ` : "") + "Mail"
+  if (had) $("list").querySelector(`[data-id="${CSS.escape(had)}"]`)?.focus({preventScroll: true})
+}
+async function load() {
+  now = await api("state?count=" + count)
+  const none = !now.accounts.length
+  $("hello").hidden = !none; $("app").hidden = $("top").hidden = none
+  if (none) return $("missing").replaceChildren(...now.missing.length ? now.missing.map(m => el("p", {textContent: m + "."})) : [el("p", {}, "The server needs ", el("code", {textContent: "MAIL_USER"}), " (your email address) and ", el("code", {textContent: "MAIL_PASSWORD"}), ".")])
+  drawList()
+  const here = talk && now.list.find(c => c.ids.some(i => talk.messages.some(m => m.id === i)))   // something new in the open conversation
+  if (here && here.ids.some(i => !talk.messages.some(m => m.id === i))) await open(talk.id, true)
+}
+async function search(words) {
+  const mine = found = {words, list: [], busy: "Searching…"}
+  $("sought").value = words; drawList()
+  try { const got = await api("search", {words}); mine.list = got.list; mine.busy = "" } catch (e) { mine.busy = ""; mine.sorry = e.message }
+  if (found === mine) drawList()
+}
+async function older() {
+  const mine = found; mine.busy = "Searching older mail on the server…"; drawList()
+  try { const got = await api("search", {words: mine.words, there: true}), had = new Set(got.list.map(c => c.id)); mine.list = [...got.list, ...mine.list.filter(c => !had.has(c.id))].sort((a, b) => b.at - a.at); mine.sorry = got.sorry.join(" "); mine.there = !got.sorry.length } catch (e) { mine.sorry = e.message }
+  mine.busy = ""; if (found === mine) drawList()
+}
+
+// ---- One conversation. Everything strangers wrote goes in as text; their HTML only into the sealed frame, cleaned by the server
+function linked(text) {
+  const out = []; let from = 0
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"]+/g)) {
+    if (m[0].length > 2000) continue
+    let at = m[0].replace(/[.,;:!?'’*_]+$/, ""), to; if (at.endsWith(")") && !at.includes("(")) at = at.slice(0, -1).replace(/[.,;:!?]+$/, "")
+    try { to = new URL(at) } catch { continue }
+    if (to.username) continue   // only ever there to mislead
+    const host = at.match(/^https?:\/\/[^\/?#\\]*/)[0], most = Math.max(80, host.length)   // the host is always there whole, with its real letters where they only look like others
+    out.push(text.slice(from, m.index), el("a", {href: to.href, target: "_blank", rel: "noopener noreferrer", title: to.href, textContent: (at.length > most ? at.slice(0, most) + "…" : at) + (host.replace(/^https?:\/\//, "").replace(/:\d*$/, "").toLowerCase() !== to.hostname ? ` (${to.hostname})` : "")})); from = m.index + at.length
+  }
+  return [...out, text.slice(from)]
+}
+function textual(text) {   // with the quoted part at its end folded away
+  const lines = text.split("\n"); let n = lines.length; while (n && /^(>|[ \t]*$)/.test(lines[n - 1])) n--
+  const said = text.search(/\n(On [^\n]{5,200}(\n[^\n]{1,100})?\bwrote:|-{2,5} ?Original Message ?-{2,5})/), cut = said > 0 ? said : n < lines.length ? lines.slice(0, n).join("\n").length : -1, whole = cut < 1 || !text.slice(0, cut).trim()
+  const e = el("div", {className: "text"}, ...linked(whole ? text : text.slice(0, cut).trimEnd()))
+  return whole ? [e] : [e, el("details", {}, el("summary", {textContent: "Show quoted text"}), el("div", {className: "text quote"}, ...linked(text.slice(cut).trim())))]
+}
+function framed(m, pictures) {
+  const f = el("iframe", {title: `Message from ${m.name || m.addr}`, referrerPolicy: "no-referrer"}); let watch
+  f.setAttribute("sandbox", "allow-same-origin allow-popups allow-popups-to-escape-sandbox"); f.src = `message/${m.id}${pictures ? "?pictures=1" : ""}`
+  const fit = () => {
+    const d = f.contentDocument; if (!d?.body || !f.isConnected) return
+    d.body.style.zoom = 1; const wide = d.documentElement.scrollWidth; if (wide > f.clientWidth + 1) d.body.style.zoom = Math.max(.45, f.clientWidth / (wide + 16))
+    f.style.height = Math.min(30000, Math.max(60, Math.ceil(d.documentElement.offsetHeight) + 2)) + "px"
+  }
+  f.onload = () => { fit(); watch?.disconnect(); watch = new ResizeObserver(fit); watch.observe(f.contentDocument.documentElement); let was = f.clientWidth; new ResizeObserver(() => { if (f.clientWidth !== was) { was = f.clientWidth; fit() } }).observe(f) }
+  return f
+}
+const people = list => list.map(([n, a]) => now.accounts.some(x => x.name.toLowerCase() === a.toLowerCase()) ? "me" : n || a).join(", ")
+function mail(m) {
+  const body = el("div", {className: "body"}), to = people(m.to), cc = people(m.cc)
+  const e = el("article", {className: "mail"}, el("div", {className: "top"}, el("div", {}, el("h3", {textContent: m.mine ? "Me" : m.name || m.addr || "Unknown sender"}), ...m.name && !m.mine ? [el("small", {textContent: m.addr})] : []),
+    el("time", {textContent: full(m.at), dateTime: new Date(m.at * 1000).toISOString()})), el("details", {}, el("summary", {textContent: `To ${to.length > 60 ? to.slice(0, 60) + "…" : to || "nobody named"}`}), el("div", {className: "soft"}, ...[["From", [[m.name, m.addr]]], ["To", m.to], ["Cc", m.cc]].filter(x => x[1].length).map(([k, l]) => el("div", {textContent: `${k}: ${l.map(([n, a]) => n ? `${n} <${a}>` : a).join(", ")}`})))), body)
+  const asText = (...more) => body.replaceChildren(...more, ...m.text ? textual(m.text) : [el("p", {className: "soft", textContent: m.files.length ? "No text, only attachments." : "This message has no text."})])
+  const show = (got, rich, pictures) => {
+    const top = got.warnings.map(w => el("p", {className: "beware", textContent: w + " Be careful: this can be a trick."})), line = el("div", {className: "line ask"})
+    if (rich && got.remote) line.append(el("small", {textContent: pictures ? "Pictures are shown." : "Pictures are blocked, as they can tell the sender that you read this."}), ...pictures ? [] : [el("button", {textContent: "Show pictures", onclick: () => { show(got, true, true); body.querySelector("iframe").focus() }})])
+    if (line.children.length) top.push(line)
+    if (rich) body.replaceChildren(...top, framed(m, pictures), ...m.text ? [el("button", {className: "quiet", textContent: "Show as plain text", onclick: () => show(got, false, false)})] : [])
+    else { asText(...top); body.append(el("button", {className: "quiet", textContent: "Show with its own formatting", onclick: () => show(got, true, false)})) }
+    if (got.cut || !rich && m.cut && !got.text) body.append(el("p", {className: "soft"}, "This message is very long, so only its start is shown. ", el("a", {className: "button", href: `attachment/${m.id}/all`, download: "", textContent: "Save all of it"})))
+  }
+  asText()
+  if (m.html || m.cut) {
+    if (m.html && !m.text) body.replaceChildren(el("p", {className: "soft", textContent: "Opening…"}))
+    api("body/" + m.id).then(got => { if (got.text) m.text = got.text; if (got.html) show(got, got.rich, false); else { asText(); if (got.cut) body.append(el("a", {className: "button", href: `attachment/${m.id}/all`, download: "", textContent: "Save the whole message"})) } })
+      .catch(x => { asText(); body.append(el("p", {className: "soft"}, `The whole message can't be shown. ${x.message} `)) })
+  }
+  if (m.files.length) e.append(el("ul", {className: "files", ariaLabel: "Attachments"}, ...m.files.map(f => el("li", {}, el("a", {className: "button", href: `attachment/${m.id}/${f.n}`, download: f.name, ariaLabel: `Save ${f.name}, ${size(f.size)}`}, el("span", {textContent: f.name}), el("small", {textContent: size(f.size)}))))))
+  if (m.more) e.append(el("p", {className: "soft", textContent: `And ${m.more} more attachments.`}))
+  return e
+}
+function mails(list, again) {
+  const shown = again ? new Set([...$("mails").children].filter(e => e.tagName === "ARTICLE").map(e => e.dataset.id)) : new Set()
+  const old = new Map([...$("mails").children].map(e => [e.dataset.id, e]))
+  $("mails").replaceChildren(...list.map((m, i) => {
+    if (again && old.has(String(m.id))) return old.get(String(m.id))
+    let e
+    if (i === list.length - 1 || !m.seen || shown.has(String(m.id)) || m.id === talk.id) e = mail(m)
+    else e = el("button", {className: "short", onclick() { const big = mail(m); big.dataset.id = m.id; big.tabIndex = -1; this.replaceWith(big); big.focus() }}, el("b", {textContent: m.mine ? "Me" : m.name || m.addr}), el("span", {className: "soft", textContent: m.snip}), el("small", {textContent: day(m.at)}))
+    if (again && !m.seen) e.querySelector("h3").append(el("span", {className: "new", textContent: "New"}))
+    e.dataset.id = m.id; return e
+  }))
+}
+async function open(id, again, unread) {
+  const mine = again ? turns : ++turns
+  const got = await api("open/" + id)
+  if (mine !== turns) return
+  talk = got
+  if (!again) { document.body.classList.add("open"); $("write").hidden = true; draft = null; $("paper").scrollTop = 0; scrollTo(0, 0) }
+  $("none").hidden = true; $("bar").hidden = $("subject").hidden = false; $("answers").hidden = !$("write").hidden
+  $("subject").textContent = named(got); mails(got.messages, again); buttons(); drawList()
+  if (!again) $("subject").focus({preventScroll: true})
+  const news = got.messages.filter(m => !m.seen && m.place !== "bin").map(m => m.id)
+  if (news.length && !unread && !again) attempt(async () => {   // he opened it, so now it is read. One that comes in later isn't: he may not be looking
+    await api("mark", {ids: news, seen: true}); got.messages.forEach(m => m.seen = 1); buttons()
+    if (found) for (const c of found.list) if (c.ids.some(i => news.includes(i))) c.unread = false
+    await load()
+  })
+}
+const inInbox = () => talk.messages.filter(m => m.place === "inbox").map(m => m.id), last = () => talk.messages.at(-1)
+function buttons() {
+  const gone = last().place === "bin"
+  $("archive").hidden = !inInbox().length; $("bin").hidden = gone; $("unread").hidden = gone; $("unread").textContent = talk.messages.some(m => !m.seen) ? "Mark read" : "Mark unread"
+  for (const e of document.querySelectorAll(".new")) if (talk.messages.find(m => String(m.id) === e.closest("article").dataset.id)?.seen) e.remove()
+  const r = last().reply; $("replyall").hidden = r.to.length + r.cc.length < 2
+}
+async function away(to) {   // to the archive goes what is in the inbox, and to the bin all that he got
+  const got = talk.messages.filter(m => m.place !== "sent"), ids = to === "archive" ? inInbox() : (got.length ? got : [last()]).map(m => m.id), own = got.length && got.length < talk.messages.length, buttons = [$("archive"), $("bin")]
+  buttons.forEach(b => b.disabled = true)
+  try {
+    const {undo, gone} = await api("move", {ids, to}), spot = found ? found.list : now.list, at = spot.findIndex(c => c.id === talk?.id || c.ids.some(i => ids.includes(i)))
+    if (found) found.list = found.list.filter((_, i) => i !== at)
+    go(found ? "#search/" + encodeURIComponent(found.words) : "#", null, true); await load()
+    say(gone === ids.length ? "It was already gone from there, so nothing was moved." : to === "archive" ? "Archived." : own ? "Moved to the bin. What you sent stays with your sent mail." : "Moved to the bin.", ...undo.length ? [el("button", {textContent: "Undo", onclick: () => attempt(async () => { const back = await api("move", {ids: undo, to: "back"}); if (found) await search(found.words); await load(); say(back.gone === undo.length ? "It isn't there any more, so it can't be put back." : "It's back.") })})] : [])
+    ;($("list").children[Math.max(0, Math.min(at, $("list").children.length - 1))]?.firstChild || $("new")).focus({preventScroll: true})
+  } finally { buttons.forEach(b => b.disabled = false) }
+}
+$("archive").onclick = () => attempt(() => away("archive"))
+$("bin").onclick = () => attempt(() => away("bin"))
+$("unread").onclick = () => attempt(async () => {
+  const seen = talk.messages.some(m => !m.seen), ids = seen ? talk.messages.filter(m => !m.seen).map(m => m.id) : [(talk.messages.findLast(m => m.place === "inbox" && !m.mine) || last()).id]
+  await api("mark", {ids, seen})
+  if (seen) { talk.messages.forEach(m => m.seen = 1); buttons() } else go(found ? "#search/" + encodeURIComponent(found.words) : "#")
+  if (found) for (const c of found.list) if (c.ids.some(i => ids.includes(i))) c.unread = !seen
+  await load(); say(seen ? "Marked as read." : "Marked as unread.", el("button", {textContent: "Undo", onclick: () => attempt(async () => { await api("mark", {ids, seen: !seen}); if (found) await search(found.words); await load(); say(seen ? "Marked as unread." : "Marked as read.") })}))
+})
+
+// ---- Writing. A draft stays in this browser until it is sent. Its request ID goes with it, so that the server never sends it twice
+const drafts = () => { try { return JSON.parse(localStorage.mailDrafts || "{}") } catch { return {} } }
+function keep() { try { const all = drafts(); if (draft) all[draft.key] = draft; localStorage.mailDrafts = JSON.stringify(all); $("kept").hidden = false } catch { $("kept").hidden = true } }
+function drop(key) { const all = drafts(); delete all[key]; try { localStorage.mailDrafts = JSON.stringify(all) } catch {} }
+const letter = d => ({request: d.request, account: d.account, to: d.to, cc: d.cc, subject: d.subject, text: d.text, ids: d.ids})
+const fresh = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join("")
+const address = ([n, a]) => n ? `${/[^\w\s.'-]/.test(n) ? `"${n.replace(/[\\"]/g, "")}"` : n} <${a}>` : a
+function write(key, start) {
+  draft = drafts()[key] || {key, request: fresh(), account: now.accounts[0].name, to: "", cc: "", subject: "", text: "", reply: null, ids: [], state: "", at: Date.now() / 1000, ...start}
+  $("from").replaceChildren(...now.accounts.map(a => new Option(a.name))); $("from").value = draft.account; $("fromline").hidden = now.accounts.length < 2 || !!draft.reply
+  $("to").value = draft.to; $("cc").value = draft.cc; $("about").value = draft.subject; $("words").value = draft.text
+  $("writename").textContent = draft.reply ? "Reply" : "New message"; $("write").hidden = false; $("answers").hidden = true; $("none").hidden = true
+  doing(); if (draft.state) check()
+  if (draft.to) { $("words").focus({preventScroll: true}); $("words").setSelectionRange(0, 0); $("words").scrollTop = 0 } else $("to").focus()
+  if (draft.reply) $("write").scrollIntoView({block: "start"})
+}
+function answer(all) {
+  const m = last(), r = m.reply, said = m.text.length > 20000 ? m.text.slice(0, 20000) + "\n…" : m.text
+  write("reply " + m.id, {reply: m.id, ids: r.ids, account: talk.account, to: r.to.map(address).join(", "), cc: all ? r.cc.map(address).join(", ") : "", subject: /^\s*re:/i.test(m.subject) ? m.subject : "Re: " + m.subject,
+    text: `\n\nOn ${full(m.at)}, ${m.mine ? "I" : m.name || m.addr} wrote:\n${said.split("\n").map(l => l.startsWith(">") ? ">" + l : "> " + l).join("\n")}\n`})
+  if (all && !draft.cc && r.cc.length) { $("cc").value = draft.cc = r.cc.map(address).join(", "); keep() }
+}
+function doing(text = "", bad = false) {   // what may be pressed while it goes, or when nobody knows whether it went
+  const s = draft.state, held = !!s
+  for (const id of ["to", "cc", "about", "words"]) $(id).readOnly = held
+  $("from").disabled = held; $("send").hidden = s === "unknown"; $("send").disabled = held; $("send").textContent = s === "sending" ? "Sending…" : "Send"
+  $("check").hidden = $("again").hidden = s !== "unknown"; $("discard").disabled = s === "sending"
+  $("how").textContent = text; $("how").hidden = !text; $("how").className = bad ? "bad" : ""
+}
+async function went(d, got) {   // what the server says about it
+  if (got.state === "sent") {
+    drop(d.key); if (draft === d) { draft = null; $("write").hidden = true; if (d.reply && talk) { $("answers").hidden = false; const id = talk.id; setTimeout(() => talk?.id === id && attempt(() => open(id, true)), 4000) } else go("#", null, true) }
+    say(got.why ? "Sent. " + got.why : "Sent."); return load()
+  }
+  if (got.state === "other") d.request = fresh()   // so Send is meant for these words now
+  d.state = got.state === "sending" ? "sending" : got.state === "unknown" ? "unknown" : ""
+  const all = drafts(); if (all[d.key]) { all[d.key] = d; localStorage.mailDrafts = JSON.stringify(all) }
+  if (draft === d) doing(got.state === "unknown" ? "The connection broke at the very end, so it isn't known whether this was sent. Look in your sent mail before you send it again." : got.state === "failed" ? got.why : got.state === "other" ? "Not sent: this draft was already sent from another window, with other words. Press Send if this one should go too." : got.state === "none" ? "Not sent: there was no connection. Try again." : "", got.state !== "sending")
+  if (d.state === "sending") setTimeout(() => draft === d && check(), 2000)
+}
+async function check() {
+  const d = draft
+  try { await went(d, await api("sent", letter(d))) } catch { if (draft === d) { doing("No connection, so it isn't known yet whether this was sent. It is checked again by itself.", true); setTimeout(() => draft === d && d.state && check(), 5000) } }
+}
+$("write").onsubmit = async e => {
+  e.preventDefault(); const d = draft
+  if (!d || d.state) return
+  if (!d.to.trim()) { doing("Who is it for? Fill in To.", true); return $("to").focus() }
+  if (!d.subject.trim() && !d.text.trim()) return doing("There is nothing in this message yet.", true)
+  d.state = "sending"; $("note").hidden = true; keep(); doing()   // an old "Sent." must not stand beside this one
+  try { await went(d, await api("send", letter(d))) }
+  catch (x) { if (x.code >= 400 && x.code < 500) { d.state = ""; keep(); if (draft === d) doing("Not sent. " + x.message, true) } else if (draft === d) check() }
+}
+$("check").onclick = () => check()
+$("again").onclick = () => { if (!confirm("If the first one did arrive, they get it twice. Send it again?")) return; draft.request = fresh(); draft.state = ""; keep(); doing(); $("write").requestSubmit() }
+$("discard").onclick = () => {
+  const d = draft, had = d.text.trim() || d.to; drop(d.key); draft = null; $("write").hidden = true
+  if (d.reply && talk) { $("answers").hidden = false; $("reply").focus(); drawList() } else go("#", null, true)
+  if (had) say("Discarded.", el("button", {textContent: "Undo", onclick: () => { const all = drafts(); all[d.key] = d; localStorage.mailDrafts = JSON.stringify(all); $("note").hidden = true; if (d.reply && talk?.messages.some(m => m.id === d.reply)) write(d.key); else if (!d.reply) go("#write"); else drawList() }}))
+}
+for (const [id, what] of [["to", "to"], ["cc", "cc"], ["about", "subject"], ["words", "text"], ["from", "account"]]) $(id).oninput = () => { if (!draft || draft.state) return; draft[what] = $(id).value; draft.at = Date.now() / 1000; keep(); if (!$("how").hidden) doing() }
+$("reply").onclick = () => answer(false); $("replyall").onclick = () => answer(true)
+
+// ---- Which part is shown is in the address, so the back button works
+function go(hash, more, instead) { history[instead ? "replaceState" : "pushState"]({here: 1, ...more}, "", hash === "#" ? location.pathname + location.search : hash); turn() }
+function close() { turns++; talk = draft = null; document.body.classList.remove("open"); $("mails").replaceChildren(); for (const id of ["bar", "subject", "answers", "write"]) $(id).hidden = true; $("none").hidden = false; $("paper").scrollTop = 0 }
+function alone(key) { document.body.classList.add("open"); $("bar").hidden = false; for (const b of ["archive", "bin", "unread"]) $(b).hidden = true; write(key) }   // a draft without a conversation above it
+function turn() {
+  if (!now?.accounts.length) return
+  const at = location.hash, id = at.match(/^#open\/(\d{1,12})$/)?.[1], had = talk?.id
+  if (id) return attempt(async () => {
+    try { await open(+id, false, history.state?.read) } catch (e) {
+      close()
+      if (e.code === 404 && drafts()["reply " + id]) { alone("reply " + id); drawList(); return say("The message that this answers isn't here any more. You can still send your reply.") }
+      history.replaceState({here: 1}, "", location.pathname); drawList(); throw e
+    }
+    history.replaceState({...history.state, read: 1}, "")   // a reload doesn't mark it as read once more
+    const key = ["reply " + id, ...Object.keys(drafts())].find(k => drafts()[k] && talk.messages.some(m => k === "reply " + m.id)); if (key) write(key)
+  })
+  close()
+  if (at === "#write") alone("new")
+  let words = ""; try { words = at.startsWith("#search/") ? decodeURIComponent(at.slice(8)) : "" } catch {}
+  if (words && found?.words !== words) return search(words)
+  if (!words && at !== "#write") { found = null; $("sought").value = "" }
+  drawList(); if (had) $("list").querySelector(`[data-id="${had}"]`)?.focus()
+}
+$("back").onclick = () => go(found ? "#search/" + encodeURIComponent(found.words) : "#")
+$("clear").onclick = () => go("#")
+$("new").onclick = () => go("#write")
+$("seek").onsubmit = e => { e.preventDefault(); const words = $("sought").value.trim(); if (!words) return go("#"); $("sought").blur(); found = null; go("#search/" + encodeURIComponent(words)) }
+$("list").onkeydown = e => { const to = {ArrowDown: "nextElementSibling", ArrowUp: "previousElementSibling"}[e.key]; if (to) { e.preventDefault(); e.target.closest("li")?.[to]?.firstChild.focus() } }
+addEventListener("popstate", turn)
+addEventListener("beforeunload", e => { if (draft?.state === "sending") e.preventDefault() })
+const look = () => document.hidden || load().catch(() => {})
+addEventListener("visibilitychange", look)
+setInterval(() => document.hidden || load().catch(() => {}), 30000)
+setInterval(() => document.hidden || now?.accounts.some(a => a.busy) && look(), 3000)
+load().then(() => {   // the front page sends him straight to one conversation. The list goes under it, so that Back leads there
+  if (/^#open\//.test(location.hash) && !history.state) { const to = location.hash; history.replaceState({here: 1}, "", location.pathname); history.pushState({here: 1}, "", to) }
+  turn()
+}).catch(e => { $("app").hidden = $("top").hidden = true; say(e.message, el("button", {textContent: "Try again", onclick: () => location.reload()})); clearTimeout(noteTimer) })
+</script>
+</body>
+</html>
