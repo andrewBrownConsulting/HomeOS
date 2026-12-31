@@ -8,7 +8,8 @@ Your mail over IMAP and SMTP, from Gmail or any other provider: read, search, re
 
 ## Settings
 
-Only in the environment: on the shared server in `server/private/mail.env`, never in this folder's files or on the page.
+Only in the environment: on the shared server in `server/private/mail.env`, never in this folder's files or on the page. `mail/connect root@SERVER`
+asks for the address and the app password, tries them, writes that file and updates the server.
 
 | Setting | What it is |
 | --- | --- |

@@ -10,7 +10,7 @@ STATUS, HOST = os.environ.get("STATUS", "/status"), os.environ.get("PUBLIC_HOST"
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Each app's tabs: name, and the part of its page. In this order; an app that isn't here still gets one, with its own name.
 TABS = {"photos": [("Photos", "")], "shelf": [("Books", "#books"), ("Podcasts", "#podcasts")], "music": [("Music", "")], "watch": [("Videos", "")], "paper": [("News", "")], "keep": [("Notes", "#"), ("Files", "#Files/")],
-        "agenda": [("Calendar", "#calendar"), ("Contacts", "#contacts")]}
+        "agenda": [("Calendar", "#calendar"), ("Contacts", "#contacts")], "mail": [("Mail", "")]}
 FINDS = {"photos", "shelf", "music", "watch", "paper", "keep", "agenda"}   # the apps that answer the search box on every page
 TOOLS = {"photos", "shelf", "music", "watch", "paper", "keep", "agenda"}   # the apps that let the assistant do things, over MCP
 FEEDS = {"paper", "watch", "shelf"}   # the apps with new things to show, as in index.html

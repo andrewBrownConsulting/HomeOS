@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Asks for a mail account's app password, tries it, keeps it in server/private/mail.env and updates the server.
+Usage: mail/connect root@SERVER. Only for the first account; others go in that file by hand, see README.md."""
+import getpass
+import imaplib
+import os
+import re
+import ssl
+import subprocess
+import sys
+
+TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FILE = TOP + "/server/private/mail.env"
+
+if len(sys.argv) != 2:
+    sys.exit("usage: mail/connect root@SERVER")
+if not os.path.isdir(os.path.dirname(FILE)):
+    sys.exit("server/private isn't here. Run this from the copy that the server is updated from.")
+if os.path.exists(FILE) and input("Mail has an account already. Replace it? y/n: ").strip().lower() != "y":
+    sys.exit("Left as it was.")
+user = input("Email address: ").strip()
+if not re.fullmatch(r"[^\s@<>\"(),:;\\]+@[\w.-]+", user):
+    sys.exit("That isn't an email address. Nothing was changed.")
+host = input("Its mail server (IMAP). Just press Enter for Gmail: ").strip() or "imap.gmail.com"
+sends = "smtp.gmail.com:465" if host == "imap.gmail.com" else input("Its server for sending (SMTP), such as smtp.example.com:465: ").strip()
+if not re.fullmatch(r"[\w.-]+", host) or not re.fullmatch(r"[\w.-]+:\d+", sends):
+    sys.exit("Those don't look like mail servers. Nothing was changed.")
+password = getpass.getpass("App password (it stays hidden while you type or paste): ").strip()
+if host == "imap.gmail.com":
+    password = re.sub(r"\s", "", password)   # Google shows it in four groups
+if not password or re.search(r"[\s'\"$#\\]", password):
+    sys.exit("That password is empty, or has a character that the settings file can't hold. Nothing was changed.")
+print("Trying it…")
+try:
+    with imaplib.IMAP4_SSL(host, 993, ssl_context=ssl.create_default_context(), timeout=30) as box:
+        box.login(user, password)
+except imaplib.IMAP4.error as e:
+    sys.exit(f"{host} refused it: {e}\nNothing was changed.")
+except OSError as e:
+    sys.exit(f"{host} can't be reached: {e}\nNothing was changed.")
+with open(os.open(FILE + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+    f.write(f"MAIL_USER={user}\nMAIL_PASSWORD={password}\nMAIL_IMAP={host}:993\nMAIL_SMTP={sends}\n")
+os.replace(FILE + ".new", FILE)
+print("It works. Updating the server…", flush=True)
+sys.exit(subprocess.run([TOP + "/server/setup.sh", sys.argv[1]]).returncode)

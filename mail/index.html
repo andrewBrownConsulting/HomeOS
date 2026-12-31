@@ -356,6 +356,15 @@ $("clear").onclick = () => go("#")
 $("new").onclick = () => go("#write")
 $("seek").onsubmit = e => { e.preventDefault(); const words = $("sought").value.trim(); if (!words) return go("#"); $("sought").blur(); found = null; go("#search/" + encodeURIComponent(words)) }
 $("list").onkeydown = e => { const to = {ArrowDown: "nextElementSibling", ArrowUp: "previousElementSibling"}[e.key]; if (to) { e.preventDefault(); e.target.closest("li")?.[to]?.firstChild.focus() } }
+// Shortcuts. The site's tabs hold the shared ones, and the listener: without them there are none. Sending and the bin have none, on purpose
+const seen = id => $(id).checkVisibility() && !$(id).disabled
+window.keys?.([
+  {key: "n", does: "New message", run: () => $("new").click(), when: () => seen("new")},
+  {key: "r", does: "Reply", run: () => $("reply").click(), when: () => seen("reply")},
+  {key: "a", does: "Reply to all", run: () => $("replyall").click(), when: () => seen("replyall")},
+  {key: "e", does: "Archive", run: () => $("archive").click(), when: () => seen("archive")},
+  {key: "u", does: "Mark read or unread", run: () => $("unread").click(), when: () => seen("unread")},
+  {key: "b", does: "Back to the list", run: () => talk || !$("write").hidden ? go(found ? "#search/" + encodeURIComponent(found.words) : "#") : $("clear").click(), when: () => talk || !$("write").hidden || seen("clear")}])
 addEventListener("popstate", turn)
 addEventListener("beforeunload", e => { if (draft?.state === "sending") e.preventDefault() })
 const look = () => document.hidden || load().catch(() => {})
