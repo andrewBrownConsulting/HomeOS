@@ -20,12 +20,12 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 - [x] **Podcasts page**: listening now, then new episodes, with your shows on their own page, and chapters. Live
 - [x] **Videos, more**: full screen, sponsored parts skipped, your own pace with the transcript, up to 4× with a small Chrome extension, search with channels to follow, comments, and a pile of videos to carry on with. Live
 - [x] **Front page**: how full the Storage Box is, and What's new on its own page, across news, videos and podcasts. Live
-- [x] **Keyboard shortcuts** in every app, with `?` for the list. Live. Mail gets them before it goes live
+- [x] **Keyboard shortcuts** in every app, with `?` for the list. Live
 - [x] **Settings**: a Claude key saved on the site, checked, and never shown again. Live
 - [x] **Music's look**: the same as the other apps, laid out as before. Live
 - [x] **Claude in Videos**: better picks, and what each video is, from its transcript. Live, with a real key since 29 December 2026
 - [x] **Paper** (`paper/`): a daily newspaper from five papers' feeds. Written by Claude and laid out like a printed one, with a free edition when Claude can't. Live
-- [ ] **Mail** (`mail/`): read, search and answer email here. Built, branch `mail`; on hold until Andy wants to try it, then needs his app password
+- [ ] **Mail** (`mail/`): read, search and answer email here. On the site; waits for Andy to enter his app password with `mail/connect`
 - [ ] **WhatsApp**: read and answer chats here, linked as a device. On hold: Andy doesn't need it for now
 - [x] **Books and podcasts** (`shelf/`): our own page in front, with Audiobookshelf as the hidden engine. Branch `homeos-shelf-fixes`
   - Books: upload an EPUB, read it on the page, and carry on where you stopped on any device
