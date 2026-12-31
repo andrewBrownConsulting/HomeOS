@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 from base64 import b64encode
 from hashlib import sha256
@@ -671,15 +672,13 @@ def keep_place(video, place, length):
     place, length = float(place), float(length)
     if not (0 <= place < 1e6 and 0 < length < 1e6):
         raise ValueError("bad place")
-    known = db("SELECT v.channel, v.title, c.name, v.at FROM videos v JOIN channels c ON c.id = v.channel WHERE v.id = ?", video) or db("SELECT channel, title, name, at FROM places WHERE id = ?", video) or ([FOUND[video]] if video in FOUND else [])
-    if not known:
-        raise Refused(404, "That video isn't here any more")
+    v = known(video)
     ended = length - place < min(120, length / 20)
     with LOCK:
         watched = bool(db("SELECT video FROM marks WHERE video = ? AND watched", video))
         if not ended and place < 10:   # only looked at
             return {"watched": int(watched)}
-        db("INSERT OR REPLACE INTO places VALUES (?, ?, ?, ?, ?, ?, ?, ?)", video, *(known[0][k] for k in ("channel", "title", "name", "at")), place, length, time.time())
+        db("INSERT OR REPLACE INTO places VALUES (?, ?, ?, ?, ?, ?, ?, ?)", video, *(v[k] for k in ("channel", "title", "name", "at")), place, length, time.time())
         if ended != watched:   # also back again, if he watches it once more
             mark(video, watched=int(ended))
         if ended:
@@ -715,13 +714,63 @@ def new():
     return [{"title": v["title"], "from": v["name"], "at": v["at"], "picture": "picture/video/" + v["id"], "open": "#play/" + v["id"]} for v in found if v["id"] not in done][:40]
 
 
-def one(video):
-    found = db("SELECT v.id, v.title, v.channel, v.at, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE v.id = ?", video) or db("SELECT id, title, channel, at, name FROM places WHERE id = ?", video)
+def known(video):
+    """A video from wherever it is still remembered. Of one that is long gone, a mark only keeps the title and the channel's ID."""
+    found = db("SELECT v.id, v.title, v.channel, v.at, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE v.id = ?", video) or db("SELECT id, title, channel, at, name FROM places WHERE id = ?", video) or \
+        ([FOUND[video]] if video in FOUND else []) or db("SELECT m.video AS id, m.title, m.channel, NULL AS at, coalesce(c.name, '') AS name FROM marks m LEFT JOIN channels c ON c.id = m.channel WHERE m.video = ?", video)
     if not found:
         raise Refused(404, "That video isn't here any more")
+    return found[0]
+
+
+def one(video):
+    v = known(video)
     marks = db("SELECT liked, watched FROM marks WHERE video = ?", video) or [{"liked": 0, "watched": 0}]
     what = db("SELECT what FROM stories WHERE video = ?", video) if CLAUDE else []
-    return {**found[0], **marks[0], "what": what[0]["what"] if what else None}
+    return {**v, **marks[0], "what": what[0]["what"] if what else None}
+
+
+def channel(id_):
+    """One channel, with what is kept of its videos."""
+    found = db("SELECT id, name, picture IS NOT NULL AS picture FROM channels WHERE id = ?", id_)
+    if not found:
+        raise Refused(404, "That channel isn't here any more")
+    videos = db("""SELECT v.id, v.title, v.channel, v.at, v.short, coalesce(m.liked, 0) AS liked, coalesce(m.watched, 0) AS watched, s.what FROM videos v
+                   LEFT JOIN marks m ON m.video = v.id LEFT JOIN stories s ON s.video = v.id WHERE v.channel = ? ORDER BY v.at DESC""", id_)
+    return {**found[0], "videos": [{**v, "name": found[0]["name"], "what": v["what"] if CLAUDE else None} for v in videos]}
+
+
+ALIKE = str.maketrans("øłđı‘’“”", "oldi''\"\"")   # what taking accents off leaves as it was, and the quotes a phone types
+ACCENTS = re.compile(r"[\u0300-\u036f\u0591-\u05c7\u064b-\u065f\u20d0-\u20ff\ufe00-\ufe0f]+")   # once they stand apart. Also what makes a sign an emoji
+
+
+def fold(text):
+    """Without capitals and accents, to compare by."""
+    text = text.casefold()
+    return text if text.isascii() else ACCENTS.sub("", unicodedata.normalize("NFKD", text)).casefold().translate(ALIKE)
+
+
+def find(q):
+    """For the search on every page: videos and channels that are here already, without what he refused. YouTube isn't asked, and q never gets near the database."""
+    asked, found = fold(q.strip()[:100]).split(), []
+    start, asked = " ".join(asked), set(asked)
+    if not asked:
+        return []
+    def look(title, others, at, **thing):
+        name = fold(title)
+        if all(w in name or w in others for w in asked):
+            fit = 0 if name.startswith(start) else 1 if all(" " + w in " " + name for w in asked) else 2 if all(w in name for w in asked) else 3
+            found.append((fit, thing["kind"] != "Channel", -(at or 0), {"title": title, **thing, "at": at}))
+    for c in db("SELECT id, name, picture, followed FROM channels WHERE (followed OR starter) AND name != ''"):
+        look(c["name"], "", None, kind="Channel", **{"from": "You follow it" if c["followed"] else ""}, picture="picture/channel/" + c["id"] if c["picture"] else None, open="#channel/" + c["id"])
+    videos = {v["id"]: v for v in db("""SELECT m.video AS id, m.title, coalesce(c.name, '') AS name, NULL AS at, '' AS what FROM marks m LEFT JOIN channels c ON c.id = m.channel
+        UNION ALL SELECT id, title, name, at, '' FROM places
+        UNION ALL SELECT v.id, v.title, c.name, v.at, coalesce(s.what, '') FROM videos v JOIN channels c ON c.id = v.channel LEFT JOIN stories s ON s.video = v.id WHERE c.followed OR c.starter""")}   # the last one knows most
+    refused = {m["video"] for m in db("SELECT video FROM marks WHERE liked < 0")}
+    for v in videos.values():
+        if v["id"] not in refused:
+            look(v["title"], fold(v["name"] + "\n" + v["what"]), v["at"], kind="Video", **{"from": v["name"]}, picture="picture/video/" + v["id"], open="#play/" + v["id"])
+    return [f[3] for f in sorted(found, key=lambda f: f[:3])[:8]]
 
 
 def follow(what):
@@ -804,7 +853,7 @@ def picture(kind, id_):
     if kind == "channel":
         addresses = [c["picture"] for c in db("SELECT picture FROM channels WHERE id = ?", id_) if c["picture"]] or [FACES[i] for i in [id_] if i in FACES]
     else:
-        known = db("SELECT id FROM videos WHERE id = ? UNION SELECT id FROM places WHERE id = ?", id_, id_) or any(c["id"] == id_ for c in setting("taste", [])) or id_ in FOUND
+        known = db("SELECT id FROM videos WHERE id = ? UNION SELECT id FROM places WHERE id = ? UNION SELECT video FROM marks WHERE video = ?", id_, id_, id_) or any(c["id"] == id_ for c in setting("taste", [])) or id_ in FOUND
         addresses = [f"https://i.ytimg.com/vi/{id_}/{size}.jpg" for size in ("hq720" if kind == "big" else "sddefault", "hqdefault")] if known else []
     with SEEN_LOCK:
         if (kind, id_) in SEEN:
@@ -1032,6 +1081,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, key())
         if url.path == "/api/new":
             return self.reply(200, new())
+        if url.path == "/api/find":
+            return self.reply(200, find(parse_qs(url.query).get("q", [""])[0]))
+        if m := re.fullmatch(r"/api/channel/(UC[A-Za-z0-9_-]{22})", url.path):
+            return self.reply(200, channel(m[1]))
         if m := re.fullmatch(r"/api/video/([A-Za-z0-9_-]{11})", url.path):
             return self.reply(200, one(m[1]))
         if m := re.fullmatch(r"/api/sponsored/([A-Za-z0-9_-]{11})", url.path):

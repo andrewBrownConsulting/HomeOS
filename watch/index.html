@@ -81,6 +81,7 @@
   <section id="foryou" hidden aria-label="For you"></section>
   <section id="search" hidden aria-label="Search"></section>
   <section id="newest" hidden aria-label="Newest"></section>
+  <section id="channel" hidden aria-label="Channel"></section>
   <section id="channels" class="narrow" hidden aria-label="Channels">
     <form id="add"><label for="which">Add channels</label><p class="soft" id="whichhelp">A channel's address, its @handle, or the address of one of its videos. One on each line.</p>
       <textarea id="which" aria-describedby="whichhelp" placeholder="@veritasium" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
@@ -105,7 +106,7 @@
   <details id="said"><summary>Transcript</summary><div id="lines"></div></details>
   <section id="talk" aria-labelledby="talkname"><h2 id="talkname">Comments</h2><div id="talks"></div></section></dialog>
 <script>
-const $ = id => document.getElementById(id), PARTS = ["foryou", "search", "newest", "channels", "me", "taste"], STEP = 48
+const $ = id => document.getElementById(id), PARTS = ["foryou", "search", "newest", "channel", "channels", "me", "taste"], STEP = 48
 const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
 let now = null, part = "foryou", count = STEP, noteTimer = 0, card = null, changes = 0   // now: the server's last answer. card: which one of the taste test is shown. changes: how many were sent
 
@@ -246,6 +247,18 @@ $("add").onsubmit = async e => {
   }
   $("which").value = left.join("\n"); $("addthem").disabled = false; $("addthem").textContent = "Add"   // what didn't work stays, to be put right
   await load().catch(() => {})
+}
+
+let one = {}   // the channel whose own page is shown, and its videos
+function drawChannel() {
+  const id = location.hash.slice(9), at = $("channel"), hello = text => at.replaceChildren(el("p", {className: "soft", role: "status", textContent: text}))
+  if (one.id !== id) {
+    const mine = one = {id}
+    api("channel/" + encodeURIComponent(id)).then(got => { mine.got = got }, e => { mine.trouble = e.message }).then(() => { if (one === mine && part === "channel") drawChannel() })
+  }
+  if (!one.got) return hello(one.trouble || "Loading…")
+  at.replaceChildren(el("div", {className: "narrow found"}, channelRow({...one.got, size: ""})))
+  if (one.got.videos.length) grid(at, one.got.videos, false, false); else at.append(el("p", {className: "soft", textContent: "None of its videos are here yet."}))
 }
 
 // ---- About me. Only what changed is sent, as another page may have changed the rest
@@ -460,7 +473,7 @@ function play(v) {
   $("screen").replaceChildren(el("iframe", {title: v.title, allowFullscreen: true, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}${from ? "&start=" + Math.floor(from.place) : ""}`}))
   $("boxname").textContent = v.title; $("boxwhat").textContent = v.what || ""; $("boxwhat").hidden = !v.what; $("boxabout").textContent = [v.name, v.at && ago(v.at)].filter(Boolean).join(" · "); $("there").href = "https://www.youtube.com/watch?v=" + v.id
   $("boxlike").hidden = $("boxno").hidden = part === "taste"; $("boxlike").onclick = () => change({liked: v.liked > 0 ? 0 : 1}); $("boxno").onclick = () => change({liked: v.liked < 0 ? 0 : -1}); marks()
-  $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name}`; $("boxfollow").onclick = () => attempt(async () => { const late = await follow({id: v.channel}); $("boxfollow").hidden = true; $("screen").focus(); say(`You follow ${v.name} now.${late}`) })
+  $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name || "the channel"}`; $("boxfollow").onclick = () => attempt(async () => { const late = await follow({id: v.channel}); $("boxfollow").hidden = true; $("screen").focus(); say(`You follow ${v.name || "the channel"} now.${late}`) })
   opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []; spot = long = kept = total = settled = 0; here = from ? from.place : 0; loud = 100; muted = false
   api("sponsored/" + v.id).then(got => { if (opened === v.id) skips = got }).catch(() => {})   // without it, the video just plays
   lines = null; times = []; talk = 0; rate = asked = 1; line = -1; $("said").hidden = true; $("said").open = false; $("talks").replaceChildren(); $("talkname").textContent = "Comments"; $("pacenow").textContent = ""; drawPace()
@@ -511,7 +524,7 @@ keyed($("said").querySelector("summary"), "C")
 $("sought").onkeydown = e => { if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); $("sought").blur() } }   // back to the page, and the words stay
 
 // ---- The page
-function draw() { ({foryou: drawForYou, search: drawSearch, newest: drawNewest, channels: drawChannels, me: drawMe, taste: drawTaste})[part]() }
+function draw() { ({foryou: drawForYou, search: drawSearch, newest: drawNewest, channel: drawChannel, channels: drawChannels, me: drawMe, taste: drawTaste})[part]() }
 async function load(show = true) {   // without show, the page stays as it is, so nothing moves under his hand
   let at, got
   do { at = changes; got = await api("state?count=" + count) } while (at !== changes)   // something was sent meanwhile, so this may be from before it
@@ -524,21 +537,23 @@ async function load(show = true) {   // without show, the page stays as it is, s
 async function turn() {   // which part to show is in the address, so the back button works
   const at = location.hash.slice(1).split("/")[0]
   if (at !== "search") $("sought").value = ""
-  part = PARTS.includes(at) ? at : "foryou"; count = STEP; card = null
+  part = PARTS.includes(at) ? at : "foryou"; count = STEP; card = null; one = {}
   for (const p of PARTS) $(p).hidden = p !== part
   document.querySelectorAll("header a").forEach(a => a.hash.slice(1) === (part === "foryou" ? "" : part) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"))
   scrollTo(0, 0)
   if (now) draw()
   await load().catch(e => { if (now) return say(e.message); $("away").textContent = e.message; $("away").hidden = false })
 }
-addEventListener("hashchange", turn)
-async function arrive() {   // from the front page, straight to one video. The address is changed back, so a reload doesn't open it again
-  const id = location.hash.match(/^#play\/([\w-]{11})$/)?.[1]
+async function arrive() {   // also straight to one video, from the front page or the search. The address is changed back, so a reload doesn't open it again
+  const to = location.hash, id = to.match(/^#play\/([\w-]{11})$/)?.[1]
+  if ($("box").open && (id || to.startsWith("#channel/"))) await new Promise(done => { $("box").addEventListener("close", done, {once: true}); $("box").close() })   // it would cover what he asked for. Closing keeps its place and then empties the player, so that comes first
   if (!id) return turn()
+  await turn()   // first, as this may load the page again after an update, and that needs the address
+  if (location.hash !== to) return   // he went elsewhere meanwhile
   history.replaceState(null, "", location.pathname)
-  await turn()
-  if (now) attempt(async () => play(await api("video/" + id)))
+  if (now) attempt(async () => { const v = await api("video/" + id); if (!location.hash) play(v) })
 }
+addEventListener("hashchange", arrive)
 document.querySelector("header a").onclick = e => { e.preventDefault(); if (location.hash.length > 1) location.hash = ""; else turn() }
 setInterval(() => { if (!document.hidden && !$("box").open && (!now || part === "foryou" && !now.best.length)) load(!now).then(() => part === "foryou" && now.best.length && draw()).catch(() => {}) }, 5000)
 const renew = () => { if (!document.hidden && !$("box").open) load(false).then(() => { if (part === "me" && !$("gone").contains(document.activeElement)) drawMe(); if (part === "foryou" && !$("pile")?.querySelector(".undo")) drawPile() }).catch(() => {}) }

@@ -12,7 +12,7 @@ import icalendar
 import recurring_ical_events
 from dateutil.rrule import rrulestr
 from icalendar.timezone import tzp
-from lines import Line, Part, fold, one, plain, quoted, read, safe
+from lines import Line, Part, fold, one, plain, quoted, read, safe, simple
 
 UTC, DAY = timezone.utc, timedelta(days=1)
 DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
@@ -84,6 +84,37 @@ def between(text, first, last, zone):
         found.append({"title": str(ev.get("SUMMARY", "")), "place": str(ev.get("LOCATION", "")), "allday": not isinstance(start, datetime), "start": a, "end": max(a, b),
                       "at": key(ev["RECURRENCE-ID"].dt) if repeats and "RECURRENCE-ID" in ev else key(start) if repeats else None, "off": str(ev.get("STATUS", "")).upper() == "CANCELLED"})
     return found
+
+
+# For the search. The event itself comes first, then the ones of its series that have a version of their own.
+
+def words(text):
+    """What it is found by, as one text for each version. Of very long notes only the start, as all of this stays in memory."""
+    own = sorted(one(text, "VCALENDAR").parts("VEVENT"), key=lambda e: bool(e.line("RECURRENCE-ID")))
+    return [simple(*(plain(e.line(n).value[:4000])[:2000] if e.line(n) else "" for n in TEXTS.values())) for e in own], bool(own[0].lines("RRULE", "RDATE"))
+
+
+def nearest(text, versions, now, last):
+    """When it is next, or was last, and what it is called then. Of a series only the times with one of those versions count, and it is
+    over at the time last. None if it never happens."""
+    if re.search(r"^RRULE.*FREQ=(SECOND|MINUTE)LY", text, re.M | re.I):
+        return None
+    cal = parsed(text)
+    own = sorted(cal.walk("VEVENT"), key=lambda e: "RECURRENCE-ID" in e)
+    series = any(k in own[0] for k in ("RRULE", "RDATE"))
+    at = lambda e: key(e["RECURRENCE-ID" if "RECURRENCE-ID" in e else "DTSTART"].dt)
+    differ, moment = {at(e) for e in own[1:]}, lambda t: (t if isinstance(t, datetime) and t.tzinfo else wall(t).replace(tzinfo=UTC)).timestamp()
+    found = [own[n] for n in versions if n or not series]
+    if series and 0 in versions:
+        plain_ones, query = lambda some: [e for e in some if at(e) not in differ], recurring_ical_events.of(cal)
+        ahead = plain_ones(islice(query.after(datetime.fromtimestamp(now, UTC)), 50))[:1] if last > now else []
+        for days in () if ahead else (2, 40, 800, 8000):   # back from its end, which can have been deleted
+            if ahead := plain_ones(query.between(*(datetime.fromtimestamp(min(last, now), UTC) + n * DAY for n in (-days, 1)))):
+                break
+        found += ahead
+    found = [{"title": str(e.get("SUMMARY", "")), "place": str(e.get("LOCATION", "")), "at": at(e) if series else None, "day": wall(e["DTSTART"].dt).date(),
+              "start": moment(e["DTSTART"].dt), "end": moment(ends(e))} for e in found]
+    return min((e for e in found if e["end"] >= now), key=lambda e: e["start"], default=None) or max(found, key=lambda e: e["start"], default=None)
 
 
 # Repeats. What the form can show: {"every": "day|week|month|year", "step": 1, "days": ["MO"], "by": "date|weekday|last", "count": 5, "until": "2026-05-01"}

@@ -11,7 +11,7 @@ const get = async path => (await fetch(url + "api/" + path)).json()
   const visit = async (width, height, touch) => {
     const context = await browser.newContext({ viewport: { width, height }, hasTouch: !!touch, timezoneId: "Europe/London", locale: "en-GB" }), page = await context.newPage()
     await context.route("**/tabs.js", r => r.fulfill({ contentType: "text/javascript", body: "" }))   // on a shared site the front page has it
-    page.on("pageerror", e => said.push(String(e))); page.on("console", m => m.type() === "error" && !/409|400|ERR_FAILED/.test(m.text()) && said.push(m.text()))
+    page.on("pageerror", e => said.push(String(e))); page.on("console", m => m.type() === "error" && !/409|400|404|ERR_FAILED/.test(m.text()) && said.push(m.text()))
     await page.clock.setFixedTime(new Date("2026-03-18T09:30:00Z")); await page.goto(url); await page.waitForSelector(".day.today"); return page
   }
   const shot = (page, name) => shots && page.screenshot({ path: `${shots}/${name}.png` })
@@ -120,6 +120,18 @@ const get = async path => (await fetch(url + "api/" + path)).json()
   let late, asked = new Promise(done => s.route("**/api/person?*", r => { late = r; done() }, { times: 1 })); await s.locator("#people .row").first().click(); await asked; await s.evaluate(() => location.hash = "contacts"); await s.waitForTimeout(100)
   const answered = s.waitForResponse(/api\/person\?/); await late.continue(); await answered; await s.waitForTimeout(200); ok("a late answer opens nothing", await s.evaluate(() => [document.body.classList.contains("open"), location.hash]), [false, "#contacts"])
   await s.keyboard.press("/"); ok("/ goes to the search", await s.evaluate(() => document.activeElement.id), "find"); await shot(s, "site")
+
+  // What the search over all apps found, by its address: on a page just opened, and on one that is open already
+  const find = async q => (await get("find?q=" + encodeURIComponent(q)))[0], box = p => p.waitForFunction(() => document.getElementById("box").open).then(() => p.evaluate(() => [document.getElementById("boxname").textContent, document.querySelector("#box p").textContent.split("\n")[0], document.querySelector("#panel h2").textContent]))
+  const gig = { title: "Gig in Tokyo", time: { allday: false, start: "2027-03-01T02:00", end: "2027-03-01T03:00", zone: "Asia/Tokyo" } }; await post("event", { calendar: "calendar", changes: gig })   // here that is still February
+  const soon = await find("bouldering"), tokyo = await find("tokyo"), person = await find("zoe ang"), f = await visit(1200, 820), feb = "Sunday, 28 February 2027", hash = () => f.evaluate(() => location.hash), go = to => f.evaluate(h => { location.hash = h }, to)
+  await f.goto("about:blank"); await f.goto(url + tokyo.open); ok("a found event opens on a new page", await box(f), ["Gig in Tokyo", feb, feb])
+  await f.reload(); ok("and again when loaded anew", (await box(f))[0], "Gig in Tokyo"); await press(f, "Close"); await f.waitForFunction(() => location.hash === "#calendar"); await go(tokyo.open); ok("the same link works again", (await box(f))[0], "Gig in Tokyo")
+  await go(soon.open); await f.waitForFunction(() => document.getElementById("boxname")?.textContent === "Bouldering"); const [, dated, panel] = await box(f); ok("one of a series, over another that is open", [dated === panel, dated.split(" ")[0], await hash()], [true, "Wednesday,", soon.open])
+  await press(f, "Edit this one"); await f.getByLabel("Title").fill("Typed"); await go(tokyo.open); await f.waitForTimeout(300); ok("it drops nothing that was typed", [await f.getByLabel("Title").inputValue(), await hash()], ["Typed", soon.open])
+  await f.keyboard.press("Escape"); await f.waitForFunction(() => location.hash === "#calendar"); await go(person.open); await f.waitForSelector("#paper h1"); ok("a found contact opens", await f.textContent("#paper h1"), "Zoë Ångström")
+  await f.click("#own a[href='#calendar']"); await f.click("#aslist"); await f.waitForSelector("#list:not([hidden])"); await go(tokyo.open); ok("from the list too", (await box(f))[0], "Gig in Tokyo"); await f.goBack(); await f.waitForFunction(() => !document.getElementById("box").open); ok("Back closes it", await hash(), "#calendar")
+  await f.route("**/api/event?*", r => r.fulfill({ status: 404, contentType: "application/json", body: '{"error": "That is no longer there."}' }), { times: 1 }); await f.goto("about:blank"); await f.goto(url + tokyo.open); await f.waitForSelector(".day"); await saved(f, "That is no longer there."); ok("one that is gone leaves the calendar", [await hash(), await f.locator("#away").isHidden()], ["#calendar", true])
 
   ok("no errors on the page", said, [])
   await browser.close(); process.exit(bad)

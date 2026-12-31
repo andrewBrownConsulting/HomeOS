@@ -120,6 +120,7 @@ else:
     feed("headed", "Headed Show", [(n, f"http://feeds:8000/{n - 6}.mp3") for n in (9, 8, 7)], about=notes)
     points = {3: "http://feeds:8000/list.json", 2: "http://feeds:8000/away", 1: "http://inside:8000/list.json"}
     feed("points", "Pointing Show", [here(n) for n in (3, 2, 1)], more=lambda n: f'<podcast:chapters url="{points[n]}" type="application/json+chapters"/>')
+    feed("odd", "Café Olé", [here(2), here(1)], called="Crème brûlée’s 100%_* “best\" \\ 🎧 {}")
     json.dump({"version": "1.2.0", "chapters": [{"startTime": 0, "title": "From the feed"}, {"startTime": 5, "title": "A picture", "toc": False}, {"startTime": 30.5, "title": "Later on"}]}, open(T + "/feeds/list.json", "w"))
     open(T + "/feeds/serve.py", "w").write('''from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 class Feeds(SimpleHTTPRequestHandler):

@@ -141,6 +141,26 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   ok("and can open one of them, once", await direct.evaluate(() => [document.getElementById("title").textContent, location.hash, document.getElementById("player").checkVisibility()]), [list[0].title, "#podcasts", true]);
   await direct.evaluate(() => stop()); await direct.close();
 
+  // From a search: each kind of thing, at its own address, first on a new page and then on one already open
+  const things = await wide.evaluate(async () => Promise.all(["a plain book", "a hostile book", "the test garden", "episode"].map(async q => (await (await fetch("api/find?q=" + encodeURIComponent(q))).json())[0])));
+  const [plainBook, hostileBook, garden, episode] = things, context = wide.context();
+  const seesBook = page => page.waitForFunction(() => $("done").textContent && open?.frame).then(() => page.evaluate(() => [open.id, $("box").open, location.hash]));
+  const seesShow = page => page.waitForFunction(() => document.activeElement.matches("#shows summary")).then(() => page.evaluate(() => { const e = document.activeElement, b = e.getBoundingClientRect(); return [e.querySelector("b").textContent, e.parentNode.open, b.top > 0 && b.bottom < innerHeight, $("box").open, location.hash]; }));
+  const seesEpisode = page => page.waitForFunction(() => playing?.ready && !audio.paused).then(() => page.evaluate(() => [playing.id, $("title").textContent, $("box").open, location.hash]));
+  const wants = [[plain, true, "#books"], ["The Test Garden", true, true, false, "#podcasts/shows"], [episode.open.split("/").pop(), episode.title, false, "#podcasts"]];
+  const fresh = []; for (const [thing, sees] of [[plainBook, seesBook], [garden, seesShow], [episode, seesEpisode]]) { const page = await context.newPage(); page.on("pageerror", e => wide.said.push(String(e))); await page.goto(url + "/" + thing.open); fresh.push(await sees(page)); await page.close(); }
+  ok("what a search finds opens on a new page", fresh, wants);
+  const there = await context.newPage(), follow = thing => there.evaluate(to => { const a = el("a", { href: to }); document.body.append(a); a.click(); a.remove(); }, thing.open);   // a click, whatever is on top
+  there.on("pageerror", e => wide.said.push(String(e))); await there.goto(url + "/#podcasts"); await there.waitForSelector("#fresh .episode"); await there.evaluate(() => { $("words").value = "half a na"; });
+  await follow(hostileBook); const other = await seesBook(there); await follow(plainBook); await there.waitForFunction(id => open?.id === id, plain); const opened = [await seesBook(there)];
+  await there.waitForTimeout(500); ok("one book takes another's place", [other[0], await there.evaluate(() => [open?.id, document.querySelectorAll("#stage iframe").length])], [hostile, [plain, 1]]);
+  await follow(garden); opened.push(await seesShow(there)); await follow(episode); opened.push(await seesEpisode(there));
+  ok("and on a page already open", opened, wants);
+  await follow(episode); await there.waitForTimeout(500); ok("asking again for what is playing doesn't stop it", await there.evaluate(() => [audio.paused, $("words").value]), [false, "half a na"]);
+  await follow(garden); await seesShow(there); await there.goBack(); await there.waitForFunction(() => location.hash === "#podcasts" && $("latest").checkVisibility()); ok("Back goes back, and the sound goes on", await there.evaluate(() => audio.paused), false);
+  await follow({ open: "#books/read/" + "0".repeat(8) + "-0000-4000-8000-" + "0".repeat(12) }); await there.waitForFunction(() => !$("note").hidden); ok("something since deleted says so", await there.evaluate(() => $("note").textContent), "That isn't here any more");
+  await there.evaluate(() => stop()); await there.close();
+
   // Chapters. Each episode is played by the button beside its title.
   const pick = async (page, n) => { await page.click(`.episode:has(b:text-is("Episode ${n}")) button[aria-label="Play Episode ${n}"]:visible`); await page.waitForFunction(() => playing.ready && playing.chapters && playing.checked); };
   const now = page => page.evaluate(() => [Math.round(audio.currentTime), document.getElementById("chapter").textContent.slice(0, 18), chapter]);

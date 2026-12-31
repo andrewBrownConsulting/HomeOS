@@ -124,7 +124,7 @@ const $ = id => document.getElementById(id), audio = $("audio");
 const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e; };
 let shelf = null, tab, view, many = 15, noteTimer, loadTimer, shown = new Set();
 
-const where = () => { tab = location.hash.startsWith("#podcasts") ? "podcasts" : "books"; view = location.hash === "#podcasts/shows" ? "shows" : "latest"; };
+const where = () => { tab = location.hash.startsWith("#podcasts") ? "podcasts" : "books"; view = location.hash.startsWith("#podcasts/shows") ? "shows" : "latest"; };
 where();
 
 async function api(path, body, options = {}) {
@@ -279,8 +279,9 @@ async function upload(files) {
 // Reading. The book is opened in a sealed frame that can only send us messages, and everything it says is checked.
 let open = null, size = Math.min(200, Math.max(70, +localStorage.size || 100));
 async function read(id) {
+  if (open?.id === id && open.frame) return;   // an address can ask for the book he is reading
   $("stage").replaceChildren(el("p", { textContent: "Opening…" })); $("contents").replaceChildren(new Option("Contents")); $("done").textContent = "";
-  $("box").showModal();
+  if (!$("box").open) $("box").showModal();
   const mine = open = { id };
   try {
     const [data] = await Promise.all([fetch("book/" + id).then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "The book didn't arrive"); return r.arrayBuffer(); }), flush().then(load)]);
@@ -479,7 +480,21 @@ if (window.keys) for (const [id, title] of Object.entries({ close: "Close (Esc)"
   on: "Forward 30 seconds (L)", speed: "Speed (< and >)", earlier: "Previous chapter ([)", later: "Next chapter (])", chapter: "Chapters (C)", unmute: "Unmute (M)" })) $(id).title = title;
 
 function go(where) { history.replaceState(null, "", "#" + where); dispatchEvent(new Event("hashchange")); }
-addEventListener("hashchange", () => { where(); draw(); });
+const asked = () => location.hash.match(/^#(books\/read|podcasts\/shows|podcasts\/play)\/([\w-]+)(?:\/([\w-]+))?$/);
+addEventListener("hashchange", () => { const one = asked(); if (one) return visit(one); where(); draw(); });
+// An address can name one book, show or episode, as from the front page or a search. It is changed back, so a reload doesn't start it again.
+async function visit([, how, id, episode]) {
+  go({ "books/read": "books", "podcasts/shows": "podcasts/shows", "podcasts/play": "podcasts" }[how]);
+  const there = () => shelf && (how === "books/read" ? shelf.books.find(b => b.id === id) : how === "podcasts/play" ? known(id, episode) : shelf.shows.find(s => s.id === id));
+  if (!there() && !await load()) return;
+  if (!there()) return note("That isn't here any more");
+  for (const d of ["find", "chapters", ...(how === "books/read" ? [] : ["box"])]) $(d).close();
+  if (how === "books/read") return read(id);
+  const at = shelf.shows.findIndex(s => s.id === id);
+  if (how === "podcasts/play") return playing?.id !== episode ? listen(shelf.shows[at], episode) : audio.paused && play();
+  shown.add(id); draw();
+  const top = $("shows").children[at].firstChild; top.focus({ preventScroll: true }); top.scrollIntoView({ block: "center" });
+}
 $("viewlatest").onclick = () => go("podcasts"); $("viewshows").onclick = () => go("podcasts/shows");
 $("tabbooks").onclick = () => go("books"); $("tabpodcasts").onclick = () => go("podcasts");
 $("add").onclick = () => tab === "books" ? $("pick").click() : $("find").showModal();
@@ -490,13 +505,8 @@ addEventListener("dragenter", e => { if (!files(e)) return; e.preventDefault(); 
 addEventListener("dragover", e => { if (files(e)) e.preventDefault(); });
 addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("drop").hidden = true; } });
 addEventListener("drop", e => { if (!files(e)) return; e.preventDefault(); depth = 0; $("drop").hidden = true; upload(e.dataTransfer.files); });
-const sent = location.hash.match(/^#podcasts\/play\/([\w-]+)\/([\w-]+)$/);   // from the front page, straight to one episode. The address is changed back, so a reload doesn't start it again
-if (sent) go("podcasts");
 draw();
-flush().then(load).then(() => {   // places kept from last time go first
-  const show = sent && shelf?.shows.find(s => s.id === sent[1]);
-  if (show) listen(show, sent[2]);
-});
+flush().then(load).then(() => { const one = asked(); if (one) visit(one); });   // places kept from last time go first
 </script>
 </body>
 </html>
