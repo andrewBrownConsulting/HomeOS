@@ -8,8 +8,8 @@ Your mail over IMAP and SMTP, from Gmail or any other provider: read, search, re
 
 ## Settings
 
-Only in the environment: on the shared server in `server/private/mail.env`, never in this folder's files or on the page. `mail/connect root@SERVER`
-asks for the address and the app password, tries them, writes that file and updates the server.
+On the shared site, connect an account under Settings on the front page: it is tried first, then kept in this app's volume. For more accounts, or without
+the front page, use the environment: on the shared server `server/private/mail.env`, never this folder's files.
 
 | Setting | What it is |
 | --- | --- |
@@ -30,7 +30,8 @@ password in your Google account: it stops working at once. Changing your Google 
 ## What is stored
 
 - One SQLite file in the volume: headers, the text and the names of attachments of the newest mail, so that the list and search are quick.
-  **The server's backup has it too.** The password isn't in it.
+  **The server's backup has it too.** No password is in it.
+- An account from Settings, with its app password, in `account.json` in the same volume. So the encrypted backup has that too
 - Attachments, HTML and older mail are fetched when you open them and not kept, except the text of older mail that a search found: a week
 - What you write stays in that browser until it is sent
 - Taking mail in never marks it as read. Opening it on this page does

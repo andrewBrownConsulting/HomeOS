@@ -108,5 +108,24 @@ const hit = (title, more) => ({ title, from: "", kind: "Book", at: null, picture
   await small.getByRole("button", { name: "No", exact: true }).tap(); replies = [wants(["h", "agenda__add", { long: true }]), text("Saved.")]; await small.waitForFunction(() => document.querySelector("#finder .blue").textContent === "Send"); await small.locator("#finder input").fill("a long note"); await small.getByRole("button", { name: "Send", exact: true }).tap(); await small.waitForSelector("#talk .check"); await small.waitForTimeout(900); await shot(small, "phone-long")
   const inView = () => small.evaluate(() => { const t = document.getElementById("talk").getBoundingClientRect(), all = [...document.querySelectorAll("#talk .check > small:first-child, #talk .check p, #talk .check button")]; return [all.every(e => { const r = e.getBoundingClientRect(); return r.top >= t.top - 1 && r.bottom <= Math.min(t.bottom, innerHeight) + 1 }), document.querySelector("#talk .check p + p").scrollTop, document.querySelector("#talk .check .blue").disabled] })
   ok("a long text is shown from its start, with the question and the buttons, and no yes yet", await inView(), [true, 0, true]); await small.evaluate(() => { const p = document.querySelector("#talk .check p + p"); p.scrollTop = p.scrollHeight }); await small.waitForFunction(() => !document.querySelector("#talk .check .blue").disabled); await small.getByRole("button", { name: "Yes, do it" }).tap(); await waits(small, "Saved."); ok("after reading it to its end he can say yes", turns.at(-1).messages.at(-1).content[0].is_error || false, false)
+  {   // Settings, for Mail
+  const m = await browser.newPage({ viewport: { width: 390, height: 844 } }); m.on("pageerror", e => said.push(e.message)); m.on("dialog", d => d.accept())
+  let has = { set: false, own: false, user: "", error: null, busy: false }; const sent = []
+  await m.route("**/api/hub", r => r.fulfill({ json: { apps: [{ name: "mail", at: "/mail/", backup: null }], memory: { used: 1, total: 4 }, disk: { used: 1, total: 4 }, box: null } }))
+  await m.route("**/mail/api/account", r => {
+    if (r.request().method() === "GET") return r.fulfill({ json: has })
+    const b = r.request().postDataJSON(); sent.push([b, r.request().headers()["x-homeos"]])
+    if (b.password === "bad") return r.fulfill({ status: 422, json: { error: "It was refused." } })
+    has = b.user ? { set: true, own: true, user: b.user, error: null, busy: true } : { set: false, own: false, user: "", error: null, busy: false }; r.fulfill({ json: has })
+  })
+  const told = t => m.waitForFunction(t => document.getElementById("mailtold").textContent.startsWith(t), t), is = () => m.locator("#mailis").innerText()
+  await m.goto(url + "#settings"); await m.waitForFunction(() => /Connect your/.test(document.getElementById("mailis").textContent)); ok("no account to remove yet", await m.locator("#leave").isVisible(), false)
+  await m.locator("#address").fill(" me@x.example "); await m.locator("#join").click(); ok("no password, nothing sent", [sent.length, await m.evaluate(() => document.activeElement.id)], [0, "pass"])
+  await m.locator("#pass").fill("bad"); await m.locator("#join").click(); await told("It was refused."); ok("after a refusal the address is still there", await m.locator("#address").inputValue(), " me@x.example ")
+  await m.locator("#pass").fill("abcd efgh"); await m.locator("#join").click(); await told("Connected."); ok("connected", [sent.at(-1), await is(), await m.locator("#pass").inputValue()], [[{ user: "me@x.example", password: "abcd efgh", imap: "", smtp: "" }, "1"], "me@x.example is connected. Taking in your mail…", ""])
+  ok("Settings fits a phone", await m.evaluate(() => document.documentElement.scrollWidth), 390); await shot(m, "settings-mail")
+  await m.locator("#leave").click(); await told("Removed"); ok("removed", [sent.at(-1)[0], await is()], [{ user: "" }, "Connect your email to read, search and answer it here."])
+  }
+
   ok("no errors on the page", said, []); await browser.close(); server.close(); process.exit(bad)
 })().catch(e => { console.log("FAIL", e.message.slice(0, 1200)); process.exit(1) })

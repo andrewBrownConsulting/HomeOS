@@ -46,7 +46,7 @@ TLS = ssl.create_default_context(cafile=os.environ.get("TEST_CA"))   # TEST_CA, 
 WEB = ssl.create_default_context()
 KB, MB, DAY = 2**10, 2**20, 86400
 AWAY = "The mail server can't be reached right now. It keeps trying."
-SHUT = "The mail server refused the password. Make a new app password, and put it in this app's settings on the server."
+SHUT = "The mail server refused the password. Make a new app password, and save it in Settings."
 BUSY = "The mail server doesn't let this app in right now. It tries again later."
 FALSE = "The mail server couldn't prove who it is, so the password wasn't sent to it."
 FULL = "The mailbox is full. Delete something first, then empty the bin."
@@ -690,6 +690,27 @@ class Account:
         self.ear, self.bell = os.pipe()
         os.set_blocking(self.bell, False)
         self.sent_due, self.idles, self.moving = 0, True, 0
+        self.gone, self.taking, self.thread = threading.Event(), None, None   # taking: the connection that takes in mail
+
+    def start(self):
+        self.gone.clear()
+        self.error, self.ready, self.hold, self.sent_due = None, False, 0, 0
+        self.thread = threading.Thread(target=self.keep_up, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        """Takes in no more, and hangs up. Whatever it is waiting for ends at once."""
+        self.gone.set()
+        self.ring(True)
+        try:
+            if m := self.taking:
+                m.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass   # it hung up by itself
+        if self.thread:
+            self.thread.join(30)
+        with self.lock:
+            self.close()
 
     def ring(self, sent=False):
         """Asks for a fresh look at the server."""
@@ -736,12 +757,12 @@ class Account:
 
     def keep_up(self):
         fails = 0
-        while True:
+        while not self.gone.is_set():
             m, began = None, time.monotonic()
             try:
-                m = self.connect()
+                m = self.taking = self.connect()
                 self.error, self.hold = None, 0
-                while True:
+                while not self.gone.is_set():
                     self.round(m)
                     self.ready, self.error = True, None
                     self.rest(m)
@@ -752,15 +773,20 @@ class Account:
             except Exception as e:   # never what it says, which could be from a message
                 print("failed:", type(e).__name__, e.__traceback__.tb_lineno, flush=True)
                 why, slow = "Something went wrong with taking in mail. It keeps trying.", True
+            else:
+                return
             finally:
+                self.taking = None
                 if m:
                     m.shutdown()
+            if self.gone.is_set():
+                return
             fails = 1 if time.monotonic() - began > 120 * PACE else fails + 1
             if fails > 1 or slow:   # one short break is nobody's business
                 self.error = why
             wait = min((300 if slow else 5) * 2 ** (fails - 1), 3600 if slow else 900) * random.uniform(.8, 1.2) * PACE
             self.hold = time.time() + wait if slow else 0
-            time.sleep(wait)
+            self.gone.wait(wait)
 
     def round(self, m):
         self.sync(m, "inbox")
@@ -998,9 +1024,93 @@ def settings():
     return accounts, missing
 
 
-ACCOUNTS, MISSING = settings()
-OWNERS = {a.user: a for a in ACCOUNTS}
+GIVEN, MISSING = settings()   # the accounts this was started with
 os.environ.update({k: "" for k in os.environ if k.startswith("MAIL_PASSWORD")})
+FILE, CHANGING = DATA + "/account.json", threading.Lock()   # the account he saved in Settings, with its password
+
+
+def saved():
+    try:
+        with open(FILE) as f:
+            a = json.load(f)
+        return Account(a["user"], a["password"], tuple(a["imap"]), tuple(a["smtp"]))
+    except FileNotFoundError:
+        return None
+
+
+def with_given(own):
+    """The one he saved comes first, and instead of a given one with the same address."""
+    return [*([own] if own else []), *(a for a in GIVEN if not own or a.user != own.user)]
+
+
+SAVED = saved()
+ACCOUNTS = with_given(SAVED)
+OWNERS = {a.user: a for a in ACCOUNTS}
+
+
+def tidy_owners():
+    """What belongs to an account that was taken out goes too."""
+    with together():
+        forget(r["id"] for r in db(f"SELECT id FROM mail WHERE account NOT IN ({marks(OWNERS)})", *OWNERS))
+        for table in ("links", "tries"):
+            db(f"DELETE FROM {table} WHERE account NOT IN ({marks(OWNERS)})", *OWNERS)
+
+
+def account():
+    """All that ever leaves here about the saved account. Never the password."""
+    a = SAVED or (GIVEN[0] if GIVEN else None)
+    return {"set": bool(a), "own": bool(SAVED), "user": a.user if a else "", "error": a.error if a else None, "busy": bool(a) and not a.ready and not a.error}
+
+
+def server_at(text, usual, port_):
+    host, colon, port = (str(text or "").strip() or usual).partition(":")
+    port = port if colon else str(port_)
+    if not re.fullmatch(r"[A-Za-z0-9][\w.-]{0,250}", host) or not port.isdigit() or not 0 < int(port) < 65536:
+        raise Refused(422, f"A mail server looks like {usual}")
+    return host, int(port)
+
+
+def set_account(q):
+    """Keeps an account once its server has let us in, for reading and for sending. Without an address the saved one is taken away."""
+    global SAVED, ACCOUNTS, OWNERS
+    user, password, new = str(q.get("user") or "").strip(), str(q.get("password") or "").strip(), None
+    if user:
+        if not re.fullmatch(r"[^\s@<>\"(),:;\\]+@[\w.-]+", user) or len(user) > 250:
+            raise Refused(422, "That isn't a whole email address.")
+        if not password or len(password) > 500 or re.search(r"[\x00-\x1f\x7f]", password):
+            raise Refused(422, "Fill in the app password.")
+        new = Account(user, password, server_at(q.get("imap"), "imap.gmail.com:993", 993), server_at(q.get("smtp"), "smtp.gmail.com:465", 465))
+        try:
+            new.connect().shutdown()
+        except Trouble as e:
+            raise Refused(422 if e.args[0] == SHUT else 503, {SHUT: "The mail server refused that address and password. For Gmail it must be an app password, not your usual one.",
+                AWAY: "The mail server can't be reached, so nothing was saved. Is its name right?"}.get(e.args[0], e.args[0] + " Nothing was saved.")) from None
+        except (OSError, ValueError, imaplib.IMAP4.error):
+            raise Refused(503, "The mail server gave an answer that this app doesn't understand, so nothing was saved.") from None
+        try:
+            mailer(new, 20).close()
+        except smtplib.SMTPAuthenticationError:
+            raise Refused(422, "Reading works, but the server for sending refused the password. Nothing was saved.") from None
+        except ssl.SSLCertVerificationError:
+            raise Refused(503, FALSE + " Nothing was saved.") from None
+        except Exception:
+            raise Refused(503, "Reading works, but the server for sending can't be reached. Nothing was saved.") from None
+    with CHANGING:
+        if new:
+            with open(os.open(FILE + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                json.dump({"user": new.user, "password": new.password, "imap": new.imap, "smtp": new.smtp}, f)
+            os.replace(FILE + ".part", FILE)
+        elif os.path.exists(FILE):
+            os.remove(FILE)
+        before, after = ACCOUNTS, with_given(new)
+        for a in before:
+            if a not in after:
+                a.stop()
+        SAVED, ACCOUNTS, OWNERS = new, after, {a.user: a for a in after}
+        tidy_owners()
+        for a in after:
+            if a not in before:
+                a.start()
 
 
 # ---- What the page asks
@@ -1491,17 +1601,28 @@ def send(q):
     return {"state": how, "why": why}
 
 
+def mailer(a, seconds=60):
+    """A connection for sending, logged in."""
+    if a.smtp[1] == 587:   # starts open and must then change over, or else this fails
+        s = smtplib.SMTP(*a.smtp, local_hostname="localhost", timeout=seconds)
+    else:
+        s = smtplib.SMTP_SSL(*a.smtp, local_hostname="localhost", timeout=seconds, context=TLS)
+    try:
+        if a.smtp[1] == 587:
+            s.starttls(context=TLS)
+        s.ehlo()
+        s.login(a.user, a.password)
+        return s
+    except BaseException:
+        s.close()
+        raise
+
+
 def post(a, to, data):
     """Hands a message to the mail server: "sent", "failed" when it surely wasn't, or "unknown" when the line broke while it was going."""
     s, going = None, False
     try:
-        if a.smtp[1] == 587:   # starts open and must then change over, or else this fails
-            s = smtplib.SMTP(*a.smtp, local_hostname="localhost", timeout=60)
-            s.starttls(context=TLS)
-        else:
-            s = smtplib.SMTP_SSL(*a.smtp, local_hostname="localhost", timeout=60, context=TLS)
-        s.ehlo()
-        s.login(a.user, a.password)
+        s = mailer(a)
         if s.mail(a.user)[0] != 250:
             return "failed", "Not sent: the mail server refused it."
         bad = [x for x in dict.fromkeys(to) if s.rcpt(x)[0] not in (250, 251)]
@@ -1606,6 +1727,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True})
         if path == "/api/state":
             return self.reply(200, state(max(1, min(int(q.get("count", ["50"])[0]), 1000))))
+        if path == "/api/account":
+            return self.reply(200, account())
         if path == "/api/new":
             return self.reply(200, new())
         m = re.fullmatch(r"/(api/open|api/body|message|attachment|picture|remote)/(\d{1,12})(?:/(\d{1,3}|all))?", path)
@@ -1675,6 +1798,9 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 <= size <= 4 * MB:
             raise Refused(413, "That is too long to send from here.")
         path, q = urlsplit(self.path).path, json.loads(self.rfile.read(size) or b"{}")
+        if path == "/api/account":
+            set_account(q)
+            return self.reply(200, account())
         if path == "/api/mark":
             mark(q["ids"], bool(q["seen"]))
             return self.reply(200, {"ok": True})
@@ -1696,12 +1822,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    if ACCOUNTS and not MISSING:   # what belongs to an account that was taken out goes too
-        with together():
-            forget(r["id"] for r in db(f"SELECT id FROM mail WHERE account NOT IN ({marks(OWNERS)})", *OWNERS))
-            db(f"DELETE FROM links WHERE account NOT IN ({marks(OWNERS)})", *OWNERS)
+    if ACCOUNTS and not MISSING:
+        tidy_owners()
     for a in ACCOUNTS:
-        threading.Thread(target=a.keep_up, daemon=True).start()
+        a.start()
     print("HomeOS Mail:", f"https://{PUBLIC}" if PUBLIC else "http://localhost:3900", *MISSING, sep="\n", flush=True)
     ThreadingHTTPServer.request_queue_size = 64
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", 3900))), Handler).serve_forever()

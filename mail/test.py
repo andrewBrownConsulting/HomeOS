@@ -507,6 +507,33 @@ class Running(unittest.TestCase):
         self.start()
         self.assertEqual((state()["accounts"], state()["missing"]), ([], ["MAIL_PASSWORD is missing", "MAIL_IMAP_2 must look like imap.gmail.com:993", "MAIL_USER_2 must be an email address"]))
 
+    def test_account_from_settings(self):
+        self.begin(MAIL_USER="", MAIL_PASSWORD="")
+        self.post.add(letter("First"))
+        good = {"user": ME, "password": PASSWORD, "imap": f"localhost:{PORT + 1}", "smtp": f"localhost:{PORT + 2}"}
+        file = Path(self.dir.name + "/account.json")
+        self.assertEqual(get("/api/account"), {"set": False, "own": False, "user": "", "error": None, "busy": False})
+        for wrong in ({"user": "me"}, {"password": ""}, {"password": "wrong"}, {"imap": "a b"}, {"smtp": "x:y"}):
+            self.assertEqual(post("/api/account", **{**good, **wrong})[0], 422, wrong)
+        self.assertEqual([post("/api/account", **{**good, k: "localhost:1"})[0] for k in ("imap", "smtp")], [503, 503])
+        self.assertEqual((file.exists(), state()["accounts"]), (False, []))
+        self.assertEqual(call("POST", "/api/account", good, {})[0], 403)
+        code, got = post("/api/account", **good)[:2]
+        self.assertEqual((code, got["set"], got["own"], got["user"], PASSWORD in json.dumps(got)), (200, True, True, ME, False))
+        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        self.have("First")
+        self.stop(), self.start()   # it is still there after a restart
+        self.have("First")
+        self.assertEqual(post("/api/account", **good)[0], 200)   # the same one again keeps its mail
+        self.post.add(letter("Second", id_="<second@a>"))
+        self.have("First", "Second")
+        began = time.monotonic()
+        self.assertEqual((post("/api/account", user="")[1]["set"], file.exists()), (False, False))
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual((state()["accounts"], subjects()), ([], []))
+        with contextlib.closing(sqlite3.connect(self.dir.name + "/mail.db")) as c:
+            self.assertEqual([c.execute("SELECT count(*) FROM " + t).fetchone()[0] for t in ("mail", "links", "words")], [0, 0, 0])
+
     def test_takes_in_and_follows(self):
         p = Post()
         a = p.add(letter("Boat trip", id_="<1@a>"), at=NOW - 3 * DAY, seen=True)

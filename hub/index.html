@@ -35,7 +35,7 @@
   #ahead { margin: 0 0 28px; padding: 20px; border-radius: 20px; background: #1c1c26; } #ahead h2 { margin: 0 0 10px; font-size: 20px; } #ahead p { max-width: 65ch; margin: 0 0 12px; font-size: 17px; line-height: 1.55; white-space: pre-line; overflow-wrap: anywhere; } #ahead a { display: inline-flex; align-items: center; min-height: 44px; color: #93c5fd; }
   #ahead dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 6px; } #ahead dt { color: #b4b4c0; font-variant-numeric: tabular-nums; } #ahead dd { margin: 0; min-width: 0; overflow-wrap: anywhere; } #aheadtext + dl { padding-top: 12px; border-top: 1px solid #2a2a36; }
   #settings { max-width: 620px; } #settings h2 { margin-top: 8px; font-size: 20px; } #uses { margin: 18px 0; padding: 0; list-style: none; } #uses li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; padding: 12px 0; border-top: 1px solid #2a2a36; } #uses .bad { flex-basis: 100%; color: #fca5a5; }
-  #settings label { display: block; margin-bottom: 6px; font-weight: 600; } #settings input { width: 100%; min-height: 48px; padding: 0 14px; border: 1px solid #6b6b7b; border-radius: 12px; background: #16161d; color: #fff; font: inherit; } #settings a { color: #93c5fd; } .do { display: flex; flex-wrap: wrap; gap: 10px; } .main { background: #2563eb; } button:disabled { opacity: .5; cursor: default; }
+  #settings label { display: block; margin-bottom: 6px; font-weight: 600; } #mailed { margin-top: 40px; } #mailed form > div, #mailed details { margin-bottom: 14px; } #mailed summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; } #settings input { width: 100%; min-height: 48px; padding: 0 14px; border: 1px solid #6b6b7b; border-radius: 12px; background: #16161d; color: #fff; font: inherit; } #settings a { color: #93c5fd; } .do { display: flex; flex-wrap: wrap; gap: 10px; } .main { background: #2563eb; } button:disabled { opacity: .5; cursor: default; }
   footer { display: flex; flex-wrap: wrap; gap: 0 24px; margin-top: 28px; } footer a { display: inline-flex; align-items: center; min-height: 44px; color: #93c5fd; }
   [hidden] { display: none !important; }
 </style>
@@ -51,7 +51,14 @@
     <form id="give"><label for="key">Claude API key</label><input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…" aria-describedby="about">
       <p class="soft" id="about">Make one on <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Claude's site</a>, in an account with some credit. It's checked, then kept on your server, and never shown again. <span id="limits"></span></p>
       <div class="do"><button class="main" id="keep">Save and use Claude</button><button type="button" id="drop" hidden>Remove the key</button></div></form>
-    <p id="told" role="status"></p></section>
+    <p id="told" role="status"></p>
+    <section id="mailed" aria-labelledby="mailhead" hidden><h2 id="mailhead">Mail</h2><p id="mailis"></p>
+      <form id="account" autocomplete="off"><div><label for="address">Email address</label><input id="address" type="text" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+        <div><label for="pass">App password</label><input id="pass" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" aria-describedby="aboutmail">
+          <p class="soft" id="aboutmail">For Gmail, make one on <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">Google's site</a>, which needs 2-Step Verification. It's tried, then kept on your server and in its encrypted backup, and never shown again.</p></div>
+        <details><summary>Not with Google?</summary><div><label for="imap">Server for reading (IMAP)</label><input id="imap" type="text" placeholder="imap.gmail.com:993" autocapitalize="off" spellcheck="false"></div><label for="smtp">Server for sending (SMTP)</label><input id="smtp" type="text" placeholder="smtp.gmail.com:465" autocapitalize="off" spellcheck="false"></details>
+        <div class="do"><button class="main" id="join">Connect</button><button type="button" id="leave" hidden>Remove this account</button></div></form>
+      <p id="mailtold" role="status"></p></section></section>
   <div id="home"><section id="ahead" aria-labelledby="aheadhead" hidden><h2 id="aheadhead"></h2><p id="aheadtext" role="status"></p><dl id="aheadlist"></dl><p class="soft" id="aheadnote" hidden></p><a id="aheadlink"></a></section>
   <ul id="apps"></ul>
   <section id="server" hidden><h2>Server</h2><div class="meters">
@@ -80,7 +87,7 @@ const ago = at => { const s = Date.now() / 1000 - at, f = new Intl.RelativeTimeF
 const FEEDS = {paper: "News", watch: "Videos", shelf: "Podcasts"}, el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
 let items = [], silent = [], kind = "All", many = 20
 const onNew = () => location.hash === "#whats-new", onSet = () => location.hash === "#settings"
-function page() { const n = onNew(), s = onSet(); $("new").hidden = !n; $("settings").hidden = !s; $("home").hidden = $("head").hidden = n || s; document.title = n ? "What's new" : s ? "Settings" : "HomeOS"; if (!s) $("key").value = $("told").textContent = "" }
+function page() { const n = onNew(), s = onSet(); $("new").hidden = !n; $("settings").hidden = !s; $("home").hidden = $("head").hidden = n || s; document.title = n ? "What's new" : s ? "Settings" : "HomeOS"; if (!s) $("key").value = $("told").textContent = $("pass").value = $("mailtold").textContent = "" }
 async function gather(apps) {
   const mine = apps.filter(a => FEEDS[a.name] && a.at[0] === "/")
   const got = await Promise.all(mine.map(a => fetch(a.at + "api/new", {signal: AbortSignal.timeout(8000)}).then(r => { if (r.redirected || !r.ok) throw 0; return r.json() }).then(list => list.map(i => ({...i, kind: FEEDS[a.name], base: a.at}))).catch(() => null)))
@@ -134,6 +141,33 @@ async function ask(app, key) {
   if (r.redirected) throw Error("You need to log in again. Reload the page.")
   const got = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(Error(got.error || "It can't be reached right now."), {refused: r.status === 422}); return got
 }
+// Mail keeps its own account the same way
+let post = null, posting = false
+async function askMail(body) {
+  let r; try { r = await fetch(post.at + "api/account", {signal: AbortSignal.timeout(90000), ...body && {method: "POST", headers: {"X-HomeOS": "1", "Content-Type": "application/json"}, body: JSON.stringify(body)}}) } catch { throw Error("Mail can't be reached right now.") }
+  if (r.redirected) throw Error("You need to log in again. Reload the page.")
+  const got = await r.json().catch(() => null); if (!r.ok || !got) throw Error(got?.error || "Mail can't be reached right now."); return got
+}
+function drawMail(has) {
+  $("mailis").textContent = !has ? "Mail can't be reached right now." : !has.set ? "Connect your email to read, search and answer it here." : has.error ? `${has.user}: ${has.error}` : has.busy ? `${has.user} is connected. Taking in your mail…` : `${has.user} is connected.`
+  $("leave").hidden = !has?.own; $("join").textContent = has?.set ? "Save" : "Connect"
+}
+async function mailing(apps) {
+  post = apps.find(a => a.name === "mail" && a.at[0] === "/"); $("mailed").hidden = !post; if (!post || posting) return
+  const has = await askMail().catch(() => null); if (!posting) drawMail(has)
+}
+async function join(body) {
+  posting = $("join").disabled = $("leave").disabled = true; $("mailtold").textContent = body.user ? "Trying it with the mail server…" : "Removing it…"
+  try { drawMail(await askMail(body)); $("pass").value = ""; if (body.user) $("address").value = ""; $("mailtold").textContent = body.user ? "Connected. Your mail is on its way to the Mail tab." : "Removed, with the mail that was kept here. Nothing changed in your mailbox." }
+  catch (e) { $("mailtold").textContent = e.message }
+  posting = $("join").disabled = $("leave").disabled = false
+}
+$("account").onsubmit = e => {
+  e.preventDefault(); if (posting) return
+  for (const id of ["address", "pass"]) if (!$(id).value.trim()) return $(id).focus()
+  join({user: $("address").value.trim(), password: $("pass").value, imap: $("imap").value.trim(), smtp: $("smtp").value.trim()})
+}
+$("leave").onclick = () => { if (confirm("Remove this account from this server? Your mailbox itself stays as it is.")) join({user: ""}) }
 async function settings(apps) {
   const got = await Promise.all(apps.filter(a => KEYED[a.name] && a.at[0] === "/").map(async a => ({...a, has: await ask(a).catch(() => null)}))); if (!busy) { users = got; drawKey() }
 }
@@ -175,8 +209,9 @@ async function show() {
     const s = await r.json()
     if (onNew()) gather(s.apps)   // the apps are only asked when he looks
     if (onSet() && !busy) settings(s.apps)
+    if (onSet()) mailing(s.apps)
     if (!onNew() && !onSet()) ahead(s.apps)
-    $("toset").hidden = !s.apps.some(a => KEYED[a.name] && a.at[0] === "/")
+    $("toset").hidden = !s.apps.some(a => (KEYED[a.name] || a.name === "mail") && a.at[0] === "/")
     const at = [...$("apps").querySelectorAll("a")].indexOf(document.activeElement)
     $("apps").replaceChildren(...s.apps.map(tile)); if (at >= 0) $("apps").querySelectorAll("a")[at]?.focus()
     for (const [id, text, v] of [["m", "memory", s.memory], ["d", "disk", s.disk]]) { $(id).value = v.used / v.total; $(text).textContent = `${size(v.used)} of ${size(v.total)} used` }

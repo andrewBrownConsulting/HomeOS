@@ -63,7 +63,7 @@
 <body>
 <!-- tabs -->
 <header id="top" hidden><h1>Mail</h1><form id="seek" role="search"><input type="search" id="sought" maxlength="200" placeholder="Search mail" aria-label="Search mail" autocomplete="off" enterkeyhint="search"><button>Search</button></form><button id="new" class="main">New message</button></header>
-<section id="hello" hidden><h2>Mail isn't set up yet</h2><div id="missing"></div><p class="soft">These go in this app's settings on the server, never on this page. For Gmail, the password is an app password, which you make in your Google account under Security. The README in the app's folder says more.</p></section>
+<section id="hello" hidden><h2>Mail isn't set up yet</h2><div id="missing"></div><p class="soft" id="where">These go in this app's settings on the server, never on this page. For Gmail, the password is an app password, which you make in your Google account under Security. The README in the app's folder says more.</p></section>
 <div id="app" hidden>
   <nav id="side" aria-label="Conversations"><div id="warnings" role="status"></div><div id="listhead" class="line"><h2 id="listname">Inbox</h2><button id="clear" class="quiet" hidden>Back to inbox</button></div><ul id="list"></ul><div id="under" class="under"></div></nav>
   <main id="paper">
@@ -138,6 +138,7 @@ async function load() {
   now = await api("state?count=" + count)
   const none = !now.accounts.length
   $("hello").hidden = !none; $("app").hidden = $("top").hidden = none
+  if (none && window.keys && !now.missing.length) { $("where").hidden = true; return $("missing").replaceChildren(el("p", {textContent: "Give your email address and an app password in Settings."}), el("a", {className: "button main", href: "/#settings", textContent: "Open Settings"})) }
   if (none) return $("missing").replaceChildren(...now.missing.length ? now.missing.map(m => el("p", {textContent: m + "."})) : [el("p", {}, "The server needs ", el("code", {textContent: "MAIL_USER"}), " (your email address) and ", el("code", {textContent: "MAIL_PASSWORD"}), ".")])
   drawList()
   const here = talk && now.list.find(c => c.ids.some(i => talk.messages.some(m => m.id === i)))   // something new in the open conversation
