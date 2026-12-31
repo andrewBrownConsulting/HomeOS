@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0f14">
+<title>Flash Cards</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0f0f14; color: #fff; font: 16px/1.4 system-ui, -apple-system, Roboto, sans-serif; }
+  header { position: sticky; top: var(--tabs, 0px); z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 12px max(16px, env(safe-area-inset-left)); background: #0f0f14ee; }
+  h1 { font-size: 22px; margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button, .button { font: inherit; font-weight: 600; min-height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+  .main { background: #3b82f6; color: #0b0b10; }
+  :focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+  main { max-width: 860px; margin: 0 auto; padding: 0 16px 80px; }
+  .soft { color: #b4b4c0; font-size: 14px; font-weight: 400; }
+  input, select { font: inherit; min-height: 44px; padding: 0 14px; border: 1px solid #6b6b7b; border-radius: 12px; background: #16161d; color: #fff; min-width: 0; }
+  #state { order: 2; flex: 0 0 100%; min-height: 36px; padding: 0; background: none; border-radius: 8px; font-size: 14px; font-weight: 500; color: #b4b4c0; gap: 8px; justify-content: flex-start; text-align: left; }
+  .mark { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font: 700 12px/1 system-ui; color: #0b0b10; background: #4ade80; }
+  .busy .mark { background: #93c5fd; } .bad .mark { background: #fca5a5; } #state.bad, .bad .why { color: #fca5a5; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 14px 16px; margin-bottom: 8px; border-radius: 14px; background: #1c1c26; } .row > div { flex: 1 1 220px; min-width: 0; } .row b { display: block; overflow-wrap: anywhere; }
+  .open { flex: 1 1 220px; min-width: 0; min-height: 0; padding: 0; background: none; display: block; text-align: left; border-radius: 6px; } .open span { display: block; } .due { color: #86efac; } .new { color: #93c5fd; } .learning { color: #fdba74; }
+  progress { flex: 0 0 100%; height: 8px; border: 0; border-radius: 4px; overflow: hidden; background: #2a2a36; appearance: none; -webkit-appearance: none; accent-color: #3b82f6; }
+  progress::-webkit-progress-bar { background: #2a2a36; } progress::-webkit-progress-value { background: #3b82f6; } progress::-moz-progress-bar { background: #3b82f6; }
+  .empty { display: grid; place-items: center; align-content: center; min-height: 50vh; text-align: center; color: #b4b4c0; } .empty b { font-size: 22px; color: #fff; }
+  summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: #b4b4c0; } #gone, #lost { margin-top: 32px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 16px; } #seek { flex: 1 1 200px; }
+  .off b { color: #b4b4c0; }
+  /* Studying */
+  #study { display: grid; grid-template-rows: auto 1fr auto; min-height: calc(100dvh - var(--tabs, 0px) - 120px); padding: 0; } #study[hidden] { display: none; }
+  #left { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 4px 0 12px; }
+  #card { align-self: center; padding: 28px 20px; border-radius: 20px; background: #1c1c26; text-align: center; font-size: 24px; line-height: 1.45; overflow-wrap: anywhere; }
+  #answer { margin-top: 22px; padding-top: 22px; border-top: 1px solid #44445a; } #answer.alone { margin: 0; padding: 0; border: 0; }
+  .side img { max-width: 100%; max-height: 50dvh; border-radius: 10px; vertical-align: middle; } .side audio { display: block; margin: 12px auto; max-width: 100%; } .side mark { background: none; color: #93c5fd; font-weight: 700; } .side ul, .side ol { display: inline-block; text-align: left; padding-left: 1.2em; list-style: revert; } .side pre { white-space: pre-wrap; text-align: left; font-size: 18px; } .side table { margin: auto; border-spacing: 12px 4px; } .side p { margin: .4em 0; } .side hr { border: 0; border-top: 1px solid #44445a; }
+  #ask { position: sticky; bottom: 0; padding: 14px 0 max(14px, env(safe-area-inset-bottom)); background: #0f0f14; } #show { width: 100%; min-height: 56px; }
+  #rate { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; } #rate button { flex-direction: column; min-height: 60px; padding: 4px; } #rate span { font-size: 14px; font-weight: 500; color: #d4d4de; } #rate button:nth-child(1) { box-shadow: inset 0 -4px #f87171; } #rate button:nth-child(2) { box-shadow: inset 0 -4px #fdba74; } #rate button:nth-child(3) { box-shadow: inset 0 -4px #4ade80; } #rate button:nth-child(4) { box-shadow: inset 0 -4px #60a5fa; }
+  dialog { border: 0; color: #fff; margin: auto; width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 20px; border-radius: 20px; background: #1c1c26; } dialog::backdrop { background: #000b; } dialog h2 { margin: 0 0 12px; font-size: 20px; }
+  label, .label { display: block; margin: 0 0 6px; color: #b4b4c0; font-size: 14px; } .field { margin-bottom: 14px; } .field > input { width: 100%; }
+  .write { min-height: 84px; max-height: 34dvh; overflow: auto; padding: 12px 14px; border: 1px solid #6b6b7b; border-radius: 12px; background: #16161d; font-size: 18px; overflow-wrap: anywhere; } .write img { max-height: 180px; }
+  .tick { display: flex; align-items: center; gap: 10px; min-height: 44px; color: #fff; font-size: 16px; } .tick input { width: 22px; height: 22px; min-height: 0; accent-color: #3b82f6; }
+  .end { display: flex; flex-wrap: wrap; gap: 8px; } .end .main { margin-left: auto; }
+  #wrong { color: #fca5a5; margin: 0 0 12px; } #parts li { display: grid; grid-template-columns: 20px 1fr; gap: 0 12px; margin-bottom: 12px; } #parts span:last-child { grid-column: 2; overflow-wrap: anywhere; }
+  #note { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 6; width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 14px; background: #2a2a36; box-shadow: 0 8px 30px #0009; }
+  @media (max-width: 620px) { .tabs #home-title { display: none; } header .button, header button { padding: 0 14px; } .end .main { margin-left: 0; flex: 1 0 100%; order: -1; } }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<!-- tabs -->
+<header><button id="back" hidden>Back</button><h1 id="title">Flash Cards</h1><button id="undo" hidden>Undo</button><button id="fix" hidden>Edit</button><button id="import">Import</button><button class="main" id="add">Add cards</button><button id="state" aria-haspopup="dialog"><span class="mark">…</span><span role="status">Checking status</span></button></header>
+<input type="file" id="pick" multiple accept=".apkg,.colpkg,.txt,.csv,.tsv" hidden><input type="file" id="media" accept="image/*,audio/*" hidden>
+<main>
+  <section id="home" hidden>
+    <ul id="way" aria-label="Imports"></ul>
+    <div class="empty" id="none" hidden><div><b>No cards yet</b><p>Write a question and its answer. Each card then comes back just before you'd forget it.</p><button class="main" id="first">Make your first card</button></div></div>
+    <ul id="decks" aria-label="Decks"></ul>
+    <details id="gone" hidden><summary>Deleted decks</summary><ul id="bin"></ul></details>
+  </section>
+  <section id="deck" hidden>
+    <div class="bar"><button class="main" id="go">Study</button><button id="settings">Deck settings</button><input type="search" id="seek" placeholder="Search this deck" aria-label="Search this deck"></div>
+    <p class="soft" id="many"></p><ul id="cards"></ul><button id="more" hidden>Show more</button>
+    <details id="lost" hidden><summary>Deleted cards</summary><ul id="lostlist"></ul></details>
+  </section>
+  <section id="study" hidden><div id="left" class="soft"></div><div id="card" aria-live="polite"><div id="front" class="side"></div><div id="answer" class="side" hidden></div></div>
+    <div id="ask"><button class="main" id="show">Show answer</button><div id="rate" role="group" aria-label="How well did you know it?" hidden><button>Again<span></span></button><button>Hard<span></span></button><button>Good<span></span></button><button>Easy<span></span></button></div></div></section>
+  <section class="empty" id="done" hidden><div><b id="donehead"></b><p id="donetext"></p><button class="main" id="doneback">Back to decks</button></div></section>
+</main>
+<div id="note" role="alert" hidden></div>
+<dialog id="edit" aria-labelledby="edithead"><h2 id="edithead">Add cards</h2>
+  <div class="field"><label for="where">Deck. Choose one, or type a new name</label><input id="where" list="names" maxlength="200" autocomplete="off"><datalist id="names"></datalist></div>
+  <div class="field"><div class="label" id="lf">Front</div><div class="write side" id="ef" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="lf"></div></div>
+  <div class="field"><div class="label" id="lb">Back</div><div class="write side" id="eb" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="lb"></div></div>
+  <label class="tick" id="bothrow"><input type="checkbox" id="both">Also make a card that asks it backwards</label>
+  <p id="wrong" role="alert" hidden></p>
+  <div class="end"><button id="cancel">Close</button><button id="attach">Picture or sound</button><button id="pause" hidden></button><button id="remove" hidden>Delete</button><button class="main" id="save">Add</button></div></dialog>
+<dialog id="deckbox" aria-labelledby="deckhead"><h2 id="deckhead">Deck settings</h2>
+  <div class="field"><label for="dname">Name</label><input id="dname" maxlength="200"></div><div class="field"><label for="dmost">New cards a day</label><input id="dmost" type="number" min="0" max="9999" inputmode="numeric"></div>
+  <div class="end"><button id="dcancel">Close</button><button id="dremove">Delete deck</button><button class="main" id="dsave">Save</button></div></dialog>
+<dialog id="states" aria-labelledby="stateshead"><h2 id="stateshead">Status</h2><ul id="parts"></ul><button id="statesclose">Close</button></dialog>
+<script>
+const $ = id => document.getElementById(id), el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
+const PIECE = 16 * 2 ** 20, HOUR = 3600000   // Cloudflare refuses anything over 100 MB in one go
+let decks = [], gone = [], imports = [], parts = [], days = 30, late = false, view = "", at = 0, now = null, timer, noteTimer, wakeTimer, listed = [], fresh = 0
+const pause = ms => new Promise(r => setTimeout(r, ms)), many = (n, w) => `${n.toLocaleString("en")} ${w}${n === 1 ? "" : "s"}`
+function note(text) { ([...document.querySelectorAll("dialog[open]")].at(-1) || document.body).append($("note")); $("note").textContent = text; $("note").hidden = false; clearTimeout(noteTimer); noteTimer = setTimeout(() => $("note").hidden = true, 6000) }
+function day() {   // from 4 in the morning to the next, as in Anki, so that a late evening still counts as today
+  const d = new Date(Date.now() - 4 * HOUR), from = add => new Date(d.getFullYear(), d.getMonth(), d.getDate() + add, 4).getTime() / 1000
+  return {start: from(0), end: from(1)}
+}
+const asked = more => "?" + new URLSearchParams({...day(), ...more})
+
+class Refused extends Error { constructor(code, body) { super(body.error || "Something went wrong"); this.code = code; this.body = body } }
+async function api(path, body) {
+  let r
+  try { r = await fetch("api/" + path, {redirect: "manual", ...body && {method: "POST", headers: {"X-HomeOS": "1"}, body: body instanceof Blob ? body : JSON.stringify(body)}}) } catch { throw Error("Connection lost") }
+  if (r.type === "opaqueredirect") throw Object.assign(Error("You've been signed out. Sign in to HomeOS in a new window"), {out: true})
+  const got = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Refused(r.status, got)
+  return got
+}
+const act = async (path, body = {}) => { try { await api(path, body); return true } catch (e) { note(e.message); return false } }
+
+// ---- Where you are: the decks, one deck, or studying
+const VIEWS = ["home", "deck", "study", "done"]
+function look(name) {
+  view = name; for (const v of VIEWS) $(v).hidden = v !== name
+  const home = name === "home", studying = name === "study"
+  $("back").hidden = home; $("import").hidden = !home; $("add").hidden = studying; $("fix").hidden = !studying
+  if (!studying && name !== "done") $("undo").hidden = true
+  $("title").textContent = home ? "Flash Cards" : at ? decks.find(d => d.id === at)?.name || "Deck" : "All decks"
+}
+async function reach() {
+  const [, what, id] = location.hash.match(/^#(study|deck|card)\/(\d+)$/) || []
+  clearTimeout(wakeTimer); hush()
+  if (what === "card") {
+    history.replaceState(null, "", location.pathname + location.search)
+    try { const c = await api("card/" + id); if (c.gone) throw Error("That card was deleted"); location.hash = "deck/" + c.deck; editor(c) } catch (e) { note(e.message); reach() }
+    return
+  }
+  at = +id || 0
+  if (what === "study") return next()
+  if (what === "deck") { if (late && !decks.some(d => d.id === at)) { note("That deck isn't here any more"); location.hash = ""; return } $("seek").value = ""; look("deck"); await list(); return }
+  look("home"); load()
+}
+addEventListener("hashchange", reach)
+const go = hash => { if (location.hash === hash || !hash && !location.hash) reach(); else location.hash = hash }
+$("back").onclick = $("doneback").onclick = () => go("")
+
+// ---- The decks
+const tally = d => [[d.due, "due", "to review"], [d.learning, "learning", "still learning"], [d.new, "new", "new"]].filter(t => t[0]).map(([n, c, w]) => el("span", {className: c, textContent: `${n.toLocaleString("en")} ${w}`}))
+const spread = list => list.flatMap((e, i) => i ? [" · ", e] : [e])
+function draw() {
+  const on = document.activeElement, had = on?.closest?.("[data-key]")?.dataset.key, which = on?.textContent
+  const todo = d => d.due + d.learning + d.new
+  const all = {id: 0, name: "All decks", ...Object.fromEntries(["due", "learning", "new", "total"].map(k => [k, decks.reduce((n, d) => n + d[k], 0)]))}
+  $("decks").replaceChildren(...(decks.length > 1 ? [all, ...decks] : decks).map(d => {
+    const says = el("span", {className: "soft"}, ...(todo(d) ? spread(tally(d)) : [d.total ? "Done for today" : "No cards yet"]), ` · ${many(d.total, "card")}`); for (const s of says.children) s.style.display = "inline"
+    const li = el("li", {className: "row"}, d.id ? el("button", {className: "open", onclick: () => go("#deck/" + d.id)}, el("b", {textContent: d.name}), says) : el("div", {}, el("b", {textContent: d.name}), says), ...todo(d) ? [el("button", {className: "main", textContent: "Study", ariaLabel: "Study " + d.name, onclick: () => go("#study/" + d.id)})] : [])
+    li.dataset.key = "d" + d.id; return li
+  }))
+  const list = [...(sending ? [sending] : []), ...queue].map(u => row("u" + u.file.name, u.file.name, u === sending || u.bad ? told(u) : "Waiting its turn", {bad: u.bad || u.why, done: u.bad ? undefined : u.got / u.file.size,
+    buttons: [...(u.bad ? [["Try again", () => { u.bad = false; u.why = ""; run() }]] : []), ["Cancel", () => { u.stop = true; u.now?.(); queue = queue.filter(q => q !== u); draw(); if (u.id) drop(u.id) }]]}))
+  for (const i of imports) if (![sending, ...queue].some(u => u && u.id === i.id)) {
+    const stopped = i.state === "coming" && !i.going, share = Math.floor(100 * i.done) + "%", remove = [i.state === "coming" ? "Cancel" : "Dismiss", () => drop(i.id)]
+    list.push(i.state === "done" || i.state === "failed" ? row("i" + i.id, i.name, i.said, {bad: i.state === "failed", buttons: [remove]})
+      : row("i" + i.id, i.name, stopped ? `Stopped at ${share}. Choose the same file again to carry on` : i.state === "coming" ? `${share} uploaded, from another page` : i.state === "waiting" ? "Uploaded. Waiting to be read" : `Making the cards, ${share}`, {bad: stopped, done: i.state === "waiting" ? null : i.done, buttons: stopped ? [remove] : []}))
+  }
+  $("way").replaceChildren(...list)
+  $("none").hidden = !late || decks.length > 0 || list.length > 0
+  $("gone").hidden = !gone.length
+  $("bin").replaceChildren(...gone.map(d => { const li = el("li", {className: "row"}, el("div", {}, el("b", {textContent: d.name}), el("span", {className: "soft", textContent: `${many(d.total, "card")}. Goes for good in ${many(Math.max(1, Math.ceil(days - (Date.now() / 1000 - d.gone) / 86400)), "day")}`})),
+    el("button", {textContent: "Put back", onclick: async () => { await act(`deck/${d.id}/restore`); load() }}), el("button", {textContent: "Delete now", onclick: async () => { if (confirm(`Delete ${d.name} and its cards for good? This can't be undone.`)) { await act(`deck/${d.id}/wipe`); load() } }})); li.dataset.key = "g" + d.id; return li }))
+  $("names").replaceChildren(...decks.map(d => el("option", {value: d.name})))
+  if (had) [...[...document.querySelectorAll("[data-key]")].find(e => e.dataset.key === had)?.querySelectorAll("button") || []].find(b => b.textContent === which)?.focus({preventScroll: true})
+  if (view === "deck") { $("title").textContent = decks.find(d => d.id === at)?.name || "Deck"; ready() }
+  headline()
+}
+function row(key, title, text, {bad, done, buttons = []}) {
+  const li = el("li", {className: "row" + (bad ? " bad" : "")}, el("div", {}, el("b", {textContent: title}), el("span", {className: "soft why", textContent: text})), ...buttons.map(([name, run]) => el("button", {textContent: name, onclick: run}))); li.dataset.key = key
+  if (done !== undefined) { const bar = el("progress", {max: 1, ariaLabel: "Progress of " + title}); if (done !== null) bar.value = done; li.append(bar) }
+  return li
+}
+
+// ---- The status line, always in view
+const MARK = {ok: "✓", busy: "…", bad: "!"}, SAYS = {ok: "Working", busy: "In progress", bad: "Needs attention"}
+function headline() {
+  let all = parts
+  const failed = queue.find(u => u.bad), u = failed || sending
+  if (u) all = parts.map(p => p.name === "Imports" ? {...p, state: u.why ? "bad" : "busy", text: `${u.file.name}: ${told(u)}`} : p)
+  if (!all.length) return
+  const worst = all.find(p => p.state === "bad") || all.find(p => p.state === "busy"), state = worst?.state || "ok", said = $("state").querySelector("[role=status]"), line = worst ? `${worst.name}: ${worst.text}` : all[0].text
+  $("state").className = state; $("state").querySelector(".mark").textContent = MARK[state]; if (said.textContent !== line) said.textContent = line
+  $("parts").replaceChildren(...all.map(p => { const mark = el("span", {className: "mark", textContent: MARK[p.state]}); mark.setAttribute("role", "img"); mark.ariaLabel = SAYS[p.state]; return el("li", {className: p.state}, mark, el("b", {textContent: p.name}), el("span", {className: "soft why", textContent: p.text})) }))
+}
+async function load() {
+  clearTimeout(timer)
+  try { ({decks, gone, imports, parts, days} = await api("decks" + asked())); late = true }
+  catch (e) { parts = [{name: "Flash Cards", state: "bad", text: e.out ? e.message : "Can't be reached. Trying again"}] }
+  draw()
+  if (!document.hidden) timer = setTimeout(load, parts.some(p => p.state !== "ok") || $("states").open ? 3000 : 60000)
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { load(); if (view === "done") next() } })
+$("state").onclick = () => { $("states").showModal(); load() }; $("statesclose").onclick = () => $("states").close()
+
+// ---- Studying
+const hush = () => document.querySelectorAll("#card audio").forEach(a => a.pause())
+async function play(where) { hush(); for (const a of where.querySelectorAll("audio")) { try { a.currentTime = 0; await a.play(); await new Promise(r => a.onended = a.onpause = r); if (!a.ended) return } catch { return } } }
+async function next(show) { const deck = at; try { const got = show || await api("next" + asked({deck})); if (deck === at) turn(got) } catch (e) { note(e.message); if (e.code === 404) go(""); else if (view !== "study") { look("done"); $("donehead").textContent = "Can't be reached"; $("donetext").textContent = e.message; wakeTimer = setTimeout(next, 5000) } } }
+function turn(got) {
+  clearTimeout(wakeTimer); $("note").hidden = true; now = got.card; $("undo").hidden = !got.undo
+  if (!now) {
+    look("done"); $("undo").hidden = !got.undo
+    const wait = got.again && got.again - Date.now() / 1000
+    $("donehead").textContent = got.total ? "Done for today" : "No cards here yet"
+    $("donetext").textContent = !got.total ? "Add some cards first." : [wait > 0 && new Date(got.again * 1000) < new Date(day().end * 1000) ? `A card you're still learning comes back at ${new Date(got.again * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}.` : "", got.more ? `${many(got.more, "new card")} waiting for the next days. For more a day, change the deck's settings.` : ""].filter(Boolean).join(" ")
+    if (wait > 0) wakeTimer = setTimeout(next, Math.min(Math.max(wait - 19 * 60, 5), 3600) * 1000)
+    $("doneback").focus({preventScroll: true}); return load()
+  }
+  look("study"); $("undo").hidden = !got.undo
+  $("left").replaceChildren(...(at ? [] : [el("span", {textContent: now.in})]), ...tally(got.left))
+  $("front").innerHTML = now.front; $("front").hidden = false; $("answer").innerHTML = now.back; $("answer").hidden = true; $("answer").className = "side" + (now.alone ? " alone" : "")   // the server lets only simple HTML through
+  $("show").hidden = false; $("rate").hidden = true; [...$("rate").children].forEach((b, i) => b.lastChild.textContent = now.says[i])
+  scrollTo(0, 0); $("show").focus({preventScroll: true}); play($("front"))
+}
+function reveal() {
+  if (!now || !$("answer").hidden) return
+  $("answer").hidden = false; $("front").hidden = !!now.alone; $("show").hidden = true; $("rate").hidden = false; fresh = Date.now()
+  $("rate").children[2].focus({preventScroll: true}); $("answer").scrollIntoView({block: "nearest"}); play($("answer"))
+}
+let answering = false
+async function rate(n) {
+  if (!now || answering || $("answer").hidden || Date.now() - fresh < 200) return   // a double tap on Show answer is no answer
+  answering = true; const deck = at
+  try { const got = await api("answer/" + now.id, {rating: n, reps: now.reps, deck, ...day()}); if (deck === at && view === "study") turn(got) }
+  catch (e) { if (e.code === 409) await next(); else note(e.message + ". Your answer isn't saved yet, so choose it again") }
+  answering = false; headlineSoon()
+}
+let soon; const headlineSoon = () => { clearTimeout(soon); soon = setTimeout(load, 800) }
+$("show").onclick = reveal; [...$("rate").children].forEach((b, i) => b.onclick = () => rate(i + 1))
+$("undo").onclick = async () => { try { turn(await api("undo", {deck: at, ...day()})); headlineSoon() } catch (e) { note(e.message) } }
+$("fix").onclick = () => now && editor(now)
+addEventListener("keydown", e => { if (e.repeat && view === "study" && (e.key === "Enter" || e.key === " ") && e.target.closest("#ask")) e.preventDefault() }, true)   // a held key would answer card after card
+
+// ---- One deck
+async function list(more) {
+  const deck = at, q = $("seek").value
+  try {
+    const got = await api("cards?" + new URLSearchParams({deck, q, skip: more ? listed.length : 0})); if (deck !== at || q !== $("seek").value) return
+    listed = more ? [...listed, ...got.cards] : got.cards
+    $("many").textContent = got.count ? many(got.count, "card") + (q ? " found" : "") : q ? "No cards found" : "No cards yet. Add some to begin."
+    $("more").hidden = listed.length >= got.count
+    const when = c => c.off ? "Paused" : !c.state ? "New" : c.due * 1000 < Date.now() ? "Due now" : "Due " + new Date(c.due * 1000).toLocaleDateString([], {day: "numeric", month: "short", ...c.due - Date.now() / 1000 > 300 * 86400 && {year: "numeric"}})
+    const words = html => new DOMParser().parseFromString(html.replace(/<(br|\/div|\/p|\/li)>/g, " "), "text/html").body.textContent.trim() || (html.includes("<img") ? "Picture" : "Sound")
+    $("cards").replaceChildren(...listed.map(c => el("li", {className: "row" + (c.off ? " off" : "")}, el("button", {className: "open", onclick: () => editor(c)}, el("b", {textContent: c.title}), el("span", {className: "soft", textContent: words(c.back).slice(0, 200)})), el("span", {className: "soft", textContent: when(c)}))))
+    $("lost").hidden = !got.gone.length
+    $("lostlist").replaceChildren(...got.gone.map(c => el("li", {className: "row"}, el("div", {}, el("b", {textContent: c.title})), el("button", {textContent: "Put back", onclick: async () => { await act(`card/${c.id}/restore`); list(); load() }}))))
+    ready()
+  } catch (e) { note(e.message) }
+}
+function ready() { const d = decks.find(d => d.id === at); $("go").hidden = !d || !(d.due + d.learning + d.new) }
+let typing; $("seek").oninput = () => { clearTimeout(typing); typing = setTimeout(list, 200) }
+$("more").onclick = () => list(true); $("go").onclick = () => go("#study/" + at)
+$("settings").onclick = () => { const d = decks.find(d => d.id === at); if (d) { $("dname").value = d.name; $("dmost").value = d.most; $("deckbox").showModal() } }
+$("dcancel").onclick = () => $("deckbox").close()
+$("dsave").onclick = async () => { if (await act("deck/" + at, {name: $("dname").value, most: Math.round(+$("dmost").value)})) { $("deckbox").close(); await load(); list() } }
+$("dremove").onclick = async () => { if (confirm(`Delete this deck and its cards? You can put it back for ${days} days.`) && await act(`deck/${at}/delete`)) { $("deckbox").close(); go("") } }
+
+// ---- Writing cards
+let editing = null, was = "", box = null, added = 0
+const wrote = () => $("ef").innerHTML + "|" + $("eb").innerHTML
+function wrong(text) { $("wrong").textContent = text || ""; $("wrong").hidden = !text }
+function editor(c) {
+  hush(); editing = c || null; added = 0; wrong()
+  $("edithead").textContent = c ? "Edit card" : "Add cards"; $("save").textContent = c ? "Save" : "Add"; $("bothrow").hidden = $("remove").hidden = $("pause").hidden = false
+  $("bothrow").hidden = !!c; $("remove").hidden = $("pause").hidden = !c; if (c) $("pause").textContent = c.off ? "Carry on" : "Pause"
+  let last; try { last = localStorage.getItem("cards-deck") } catch {}
+  $("where").value = decks.find(d => d.id === (c ? c.deck : at))?.name || decks.find(d => d.name === last)?.name || decks[0]?.name || ""
+  $("ef").innerHTML = c?.front || ""; $("eb").innerHTML = c?.back || ""; was = wrote(); box = $("ef")
+  if (!$("edit").open) $("edit").showModal()
+  const start = $("where").value ? $("ef") : $("where"); start.focus()
+}
+async function save() {
+  const name = $("where").value.trim(); if (!name) { wrong("Type a name for the deck first"); return $("where").focus() }
+  $("save").disabled = true
+  try {
+    const deck = (await api("deck", {name})).id, body = {deck, front: $("ef").innerHTML, back: $("eb").innerHTML, both: $("both").checked}
+    const got = await api(editing ? "card/" + editing.id : "card", body); wrong()
+    if (editing) { was = wrote(); $("edit").close() }
+    else { added += got.made; try { localStorage.setItem("cards-deck", name) } catch {} $("ef").innerHTML = $("eb").innerHTML = ""; was = wrote(); $("edithead").textContent = `Add cards: ${many(added, "card")} added`; $("ef").focus(); load() }
+  } catch (e) { wrong(e.message) }
+  $("save").disabled = false
+}
+const leave = () => wrote() === was || confirm("Close without saving this card?")
+$("edit").oncancel = e => { if (!leave()) e.preventDefault() }
+$("cancel").onclick = () => { if (leave()) $("edit").close() }
+$("edit").onclose = async () => { $("ef").innerHTML = $("eb").innerHTML = ""; await load(); if (view === "deck") list(); else if (view === "study" || view === "done") next() }
+$("save").onclick = save; $("add").onclick = $("first").onclick = () => editor()
+$("edit").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!$("save").disabled) save() } }
+$("remove").onclick = async () => { if (await act(`card/${editing.id}/delete`)) { was = wrote(); $("edit").close(); note("Deleted. You can put it back at the end of its deck") } }
+$("pause").onclick = async () => { if (await act(`card/${editing.id}/${editing.off ? "go" : "pause"}`)) { was = wrote(); $("edit").close() } }
+function put(node) {   // where the cursor is, or at the end
+  const s = getSelection(); box.focus(); let r = s.rangeCount && box.contains(s.anchorNode) ? s.getRangeAt(0) : null
+  if (!r) { r = document.createRange(); r.selectNodeContents(box); r.collapse(false) }
+  r.deleteContents(); r.insertNode(node); r.setStartAfter(node); r.collapse(true); s.removeAllRanges(); s.addRange(r)
+}
+async function attach(file) {
+  const into = box, end = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp"}[file.type]; wrong("")
+  try { const got = await api("media?name=" + encodeURIComponent(end ? "x." + end : "x." + file.name.split(".").at(-1)), file); box = into; put(got.kind === "image" ? el("img", {src: got.at, alt: ""}) : el("audio", {src: got.at, controls: true})) } catch (e) { wrong(e.message) }
+}
+for (const b of [$("ef"), $("eb")]) {
+  b.onfocus = () => box = b
+  b.onpaste = e => { const file = [...e.clipboardData.files][0]; e.preventDefault(); box = b; file ? attach(file) : document.execCommand("insertText", false, e.clipboardData.getData("text/plain")) }
+  b.ondrop = e => { const file = [...e.dataTransfer.files][0]; if (file) { e.preventDefault(); e.stopPropagation(); box = b; attach(file) } }
+}
+$("attach").onclick = () => $("media").click(); $("media").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) attach(f) }
+
+// ---- Imports. In pieces, one file after the other. The server knows how far each one is, so it can go on later
+let queue = [], sending = null
+const told = u => u.why || `${Math.floor(100 * u.got / u.file.size)}% uploaded`
+async function drop(id) { for (let i = 0; i < 5; i++) { try { await api("forget/" + id, {}); break } catch (e) { if (e.code !== 409) break; await pause(1000) } } load() }
+async function whole(u) {
+  for (let tries = 0; !u.stop;) {
+    try {
+      const b = u.id && !tries ? await api(`piece/${u.id}?from=${u.got}`, u.file.slice(u.got, u.got + PIECE)) : await api("begin", {name: u.file.name, size: u.file.size, modified: u.file.lastModified})
+      u.got = b.got; u.why = ""; tries = 0; if (b.id) u.id = b.id; draw(); if (u.got >= u.file.size) return
+    } catch (e) {
+      if (u.stop) return
+      if (e instanceof Refused && ![409, 502, 503, 504, 520, 521, 522, 523, 524, 530].includes(e.code)) throw e
+      if (!(e instanceof Refused) && !e.out) { try { await u.file.slice(u.got, u.got + 1).arrayBuffer() } catch { throw Error("This file can't be read any more. Choose it again to carry on") } }
+      u.why = e.message + ". Trying again by itself"; draw(); await Promise.race([pause(Math.min(2000 * 2 ** tries++, 30000)), new Promise(r => u.now = r)])
+    }
+  }
+}
+async function run() {
+  if (sending) return
+  while (sending = queue.find(u => !u.bad)) { queue.splice(queue.indexOf(sending), 1); const u = sending; draw(); try { await whole(u) } catch (e) { u.bad = true; u.why = e.message; queue.push(u) } await load() }
+  sending = null; draw()
+}
+function bring(files) { for (const file of files) if (![sending, ...queue].some(u => u && u.file.name === file.name && u.file.size === file.size)) queue.push({file, got: 0, why: "", id: null, bad: false, stop: false}); run() }
+addEventListener("beforeunload", e => { if (sending || $("edit").open && wrote() !== was) e.preventDefault() })
+$("import").onclick = () => $("pick").click(); $("pick").onchange = e => { bring([...e.target.files]); e.target.value = "" }
+addEventListener("dragover", e => e.preventDefault()); addEventListener("drop", e => { e.preventDefault(); if (e.dataTransfer.files.length && !$("edit").open) { bring([...e.dataTransfer.files]); go("") } })
+
+const studying = () => view === "study" && !document.querySelector("dialog[open]"), shown = () => studying() && !$("answer").hidden
+window.keys?.([
+  {key: " ", does: "Show the answer, then Good", run: e => { if (e.target.closest("#ask")) return false; $("answer").hidden ? reveal() : rate(3) }, when: studying},
+  ...["Again", "Hard", "Good", "Easy"].map((does, i) => ({key: String(i + 1), does, run: () => rate(i + 1), when: shown})),
+  {key: "r", does: "Hear the sound again", run: () => play($("answer").hidden ? $("front") : $("answer")), when: () => studying() && $("card").querySelector("audio")},
+  {key: "z", does: "Undo the last answer", run: () => $("undo").click(), when: () => !$("undo").hidden && !document.querySelector("dialog[open]")},
+  {key: "e", does: "Edit this card", run: () => $("fix").click(), when: studying},
+  {key: "a", does: "Add cards", run: () => editor(), when: () => !studying() && !document.querySelector("dialog[open]")}])
+load().then(reach)
+</script>
+</body>
+</html>

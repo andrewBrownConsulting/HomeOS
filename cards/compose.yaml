@@ -1,0 +1,16 @@
+# HomeOS Flash Cards: decks to learn from, each card back just before you'd forget it. Start: docker compose up -d   Open: http://localhost:3700
+name: homeos-cards
+services:
+  cards:
+    build: .
+    image: homeos-cards
+    restart: unless-stopped
+    ports: ["127.0.0.1:${PORT:-3700}:3700"]
+    environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}", BASE_PATH: "${BASE_PATH:-}" }   # set only on the server, behind the Cloudflare login
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    volumes: ["data:/data"]   # the cards, your progress, and their pictures and sounds
+    cpus: 1   # an import must not slow the other apps down
+    mem_limit: 200m
+
+volumes: { data: }

@@ -19,6 +19,8 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 - [x] **Videos** (`watch/`): your YouTube channels, a bio and a taste test become a list of videos picked for you. Live, branch `homeos-live`
 - [x] **Movies** (`movies/`): upload your own movies on the page, in pieces that go on after a lost connection, and watch them there. Live
   - [ ] Subtitles, and converting older formats such as DivX, which is too heavy for this server
+- [x] **Flash Cards** (`cards/`): make decks and learn them as in Anki, with FSRS deciding when each card comes back. Live
+  - [ ] Studying without a connection, which the phone will want
 - [x] **Podcasts page**: listening now, then new episodes, with your shows on their own page, and chapters. Live
 - [x] **Videos, more**: full screen, sponsored parts skipped, your own pace with the transcript, up to 4× with a small Chrome extension, search with channels to follow, comments, and a pile of videos to carry on with. Live
 - [x] **Front page**: how full the Storage Box is, and What's new on its own page, across news, videos and podcasts. Live

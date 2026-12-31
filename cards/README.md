@@ -1,0 +1,27 @@
+# HomeOS Flash Cards
+
+Learn anything, as in Anki: write cards, and each one comes back just before you'd forget it.
+
+- Start here: `docker compose up -d`, then http://localhost:3700
+- Test: `python3 test.py`, and with `BASE_PATH=/cards`. It needs Python 3.14 or later with `fsrs`, and node with Playwright for the page
+- `homeos.json` describes the app to the shared server; it needs `PUBLIC_HOST` there, and the login in front
+
+## How it works
+
+- **When a card comes back** is decided by FSRS, the method in Anki itself, from its makers' own package (`fsrs`). It aims at remembering 9 of 10.
+  New cards go through 1 and 10 minutes first. Each button says what it will do, and keeps its word.
+- **A day** begins at 4 in the morning where you are, so a late evening still counts as today. 20 new cards a day for each deck, unless you change it.
+- **Studying** shows cards you're still learning first, then those to review, then new ones. The last answers of today can be undone.
+- **Cards** hold text, pictures and sounds. "Backwards" makes a second card of its own: changing one doesn't change the other.
+- **The status line** always shows what is left today, what is being imported and what is wrong. Click it for imports, space and backup.
+- **Deleted** decks and cards can be put back for 30 days.
+- **Everything is in one volume**, the pictures and sounds too, and in the nightly backup. 3 GB of the server's disk is always left free.
+- **Search on every page** asks `GET api/find?q=`, and `#card/ID` opens a card.
+
+## Importing
+
+- Anki's `.apkg` and `.colpkg`, old and new, with pictures, sounds and what you had learned, and lists (`.txt`, `.csv`, `.tsv`) with a front and a back on each line.
+- The same file again brings its cards up to date and keeps your progress.
+- A deck by a stranger can't do harm: only simple HTML is kept, without scripts, styles or links (`anki.py`). So special layouts, formulas
+  (they show as written) and image occlusion (left out, and counted) don't come along.
+- `test-files/` were made by Anki's own library with `make.py`.
