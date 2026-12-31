@@ -71,9 +71,9 @@ Staying at home: Videos and Alfred's AI, which are too heavy for the small serve
 Most systems keep every app shut in on itself. Here they are all Andy's, so they can share. Each app answers the same small questions about
 what it holds, and the page asks them all and mixes the answers, as What's new does already. The apps still can't reach each other.
 
-- [ ] **One search box** on top of every page: photos, notes, files, books, podcasts, songs, videos, news, events and contacts at once. First, as the other two build on it
-- [ ] **Tomorrow on Home**: a short agenda that Claude writes from the calendar, with the exact events below it
-- [ ] **Assistant**: ask in the same box as the search. Every app lists what it can do in one standard form (MCP). Looking things up happens at once, and a change waits for Andy's yes. Nothing that deletes or sends yet
+- [x] **One search box** on top of every page: photos, notes, files, books, podcasts, songs, videos, news, events and contacts at once. First, as the other two build on it
+- [x] **Tomorrow on Home**: a short agenda that Claude writes from the calendar, with the exact events below it
+- [x] **Assistant**: ask in the same box as the search. Every app lists what it can do in one standard form (MCP). Looking things up happens at once, and a change waits for Andy's yes. Nothing that deletes or sends yet
 - [ ] **Timeline**: a day on one page, with its photos, events, notes, and what was played, watched and read. Apps that don't note when something was played need to start doing so
 - [ ] **People**: a contact also shows their events, the notes that name them, and their photos. Photos needs a way to know who is in them: tagged by hand, or by faces, if that fits on the small server
 
