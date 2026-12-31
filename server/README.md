@@ -28,12 +28,28 @@ What an app gets, and has to live with:
 - `BASE_PATH` in its web service, such as `/notes`, when it shares a site with other apps, or else empty. Requests arrive with it in
   front of their path, so the app takes it off, its page uses addresses that don't start with `/`, and its cookies are for that path only.
   Its page then starts with `<script src="/tabs.js"></script>`, which puts the site's tabs on top.
+- `window.keys` in that same script, for its shortcuts. Call it as `window.keys?.([...])`, so the page still works alone:
+
+  ```js
+  window.keys?.([{key: ["k", " "], does: "Play or pause", run: () => toggle(), when: () => playing}])
+  ```
+
+  `does` is what `?` shows, and without `when` it always applies. The first that applies wins, and the app's go before the shared ones:
+  arrows move around (past text boxes, lists and sliders, which need the arrows themselves: Tab goes there), Enter selects, `/` goes to the page's `<input type="search">`, 1 to 9 open the tabs, and Escape closes a `<dialog>`.
+  The app closes its own menus and layers itself; give them `role="menu"` or `role="dialog"`, so the arrows stay inside. Nothing runs while
+  he types. Space and Enter are left to a button or link that has the focus, and only arrows, J and L repeat while held. `run` may return
+  `false` to leave the key to the browser. The same everywhere: Space or K play and pause, J back, L forward, F full screen, M mute, N next,
+  P previous. Left and right seek only while a video is what he looks at. Nothing that deletes, sends or buys gets a key of its own.
 - `FILES_DIR` for its compose file, for example `volumes: ["${FILES_DIR:-./files}:/files"]`.
 - Its published ports are removed, and apps can't reach each other. A compose file that asks for more than an ordinary app needs is
   refused: `privileged`, `cap_add`, `devices`, the server's own network, folders, secrets or configs outside its own, or volumes and
   networks from elsewhere.
 - `/status/last-backup` in its web service: a file whose date is the app's last good backup. It isn't there before the first one.
-- An app called `hub` is the front page, and serves `/tabs.js`. Its `/status` holds `apps.json` (each app's address) and every app's `NAME/last-backup`.
+- An app called `hub` is the front page, and serves `/tabs.js`. Its `/status` holds `apps.json` (each app's address) every app's `NAME/last-backup`, and `box.json` (how full the Storage Box is, noted every five minutes).
+- An app with new things to show answers `GET api/new` with a list of `title`, `from` (who made it), `at` (seconds), `picture` and `open` (both
+  addresses inside the app, `picture` may be null), newest first. The front page asks the apps it knows and mixes them into one feed, on its What's new page.
+- An app that uses Claude answers `GET api/key` with whether it has a key (`set`, and `own` if it was saved on the page), `spent` and `monthly` in dollars, and `trouble`, but never the key.
+  `POST api/key` with `key` checks and keeps one, and an empty one removes it. The front page's Settings asks the apps it knows. The key lies in the app's volume, so it is in the encrypted backup too.
 - Files on the Storage Box always belong to root and can't change owner, so whatever writes them must run as root (reading them works for anyone). Databases,
   SQLite included, belong in a volume and never in `files`.
 - SQLite files in volumes are found and copied safely while in use. Any other kind of database must be made safe by the app.

@@ -30,6 +30,8 @@
   dialog nav span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b4b4c0; font-size: 14px; }
   #stage { min-height: 0; display: grid; place-items: center; }
   #stage img, #stage video { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; }
+  #stage:focus { outline: none; }
+  #box:has(#stage:fullscreen) nav { visibility: hidden; }   /* so the keys can't reach what is behind it */
   #drop { position: fixed; inset: 12px; z-index: 5; border: 3px dashed #3b82f6; border-radius: 20px; background: #0f0f14e6; display: grid; place-items: center; font-size: 24px; font-weight: 600; pointer-events: none; }
   @media (max-width: 520px) { dialog nav { gap: 6px; padding: 8px; } dialog nav button, dialog nav .button { padding: 0 12px; font-size: 15px; } dialog nav span { font-size: 0; } }
   #apple { inset: 0; margin: auto; width: min(460px, calc(100vw - 32px)); height: max-content; max-height: calc(100dvh - 32px); overflow: auto; padding: 20px; border-radius: 20px; background: #1c1c26; }
@@ -58,7 +60,7 @@
 <div id="note" role="status" hidden></div>
 <dialog id="box" aria-label="Photo">
   <nav><button id="close">Close</button><span id="name"></span><button id="prev" aria-label="Previous photo">‹</button><button id="next" aria-label="Next photo">›</button><a class="button" id="save" download>Download</a><button id="bin">Delete</button></nav>
-  <div id="stage"></div>
+  <div id="stage" tabindex="-1" autofocus></div>
 </dialog>
 <input type="file" id="zips" multiple accept=".zip" hidden>
 <input type="file" id="folder" webkitdirectory hidden>
@@ -74,7 +76,7 @@
 <script src="icloud.js"></script>
 <script>
 const $ = id => document.getElementById(id), el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
-let items = [], nextPage = 1, loading = false, at = -1, noteTimer;
+let items = [], nextPage = 1, loading = false, late = false, at = -1, noteTimer;
 
 async function api(path, options = {}) {
   const r = await fetch(path, { ...options, headers: { "X-HomeOS": "1" } });
@@ -94,24 +96,30 @@ function picture(item, size, tries = 40) {   // a new photo's thumbnail takes a 
   img.onerror = () => { if (tries-- > 0) setTimeout(() => img.src = `${size}/${item.id}?${tries}`, 1500); };
   return img;
 }
+const tileOf = item => [...document.querySelectorAll(".tile")].find(t => t.dataset.id === String(item?.id));
 function draw() {
+  const on = document.activeElement?.dataset.id;   // keep his place
   $("empty").hidden = items.length > 0 || nextPage !== null;
   const months = new Map();
   items.forEach((item, i) => {
     const d = new Date(item.at.slice(0, 19) + "Z"), name = d.toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
     if (!months.has(name)) months.set(name, el("div", { className: "grid" }));
     const tile = el("button", { className: "tile", onclick: () => show(i) });
+    tile.dataset.id = item.id;
     tile.append(picture(item, "thumb"));
     if (item.video) tile.append(el("i", { textContent: "▶ Video" }));
     months.get(name).append(tile);
   });
   $("months").replaceChildren(...[...months].flatMap(([name, grid]) => [el("h2", { textContent: name }), grid]));
+  if (on) tileOf({ id: on })?.focus({ preventScroll: true });
 }
 async function load(fresh) {
-  if (loading || (!fresh && nextPage === null)) return;
+  if (loading) { late ||= fresh; return; }
+  if (!fresh && nextPage === null) return;
   loading = true;
   try {
     const got = await api("api/photos?page=" + (fresh ? 1 : nextPage));
+    if (fresh && $("box").open) { loading = false; late = true; return; }   // not under an open photo: it goes by its place in the list
     const seen = new Set(fresh ? [] : items.map(i => i.id));
     items = (fresh ? [] : items).concat(got.items.filter(i => !seen.has(i.id)));
     nextPage = got.next;
@@ -120,8 +128,9 @@ async function load(fresh) {
     $("stale").textContent = old < 0 ? "Not backed up yet. Keep your originals." : `The last backup was ${Math.floor(old / 24)} days ago. Keep your originals.`;
     draw();
   } catch (e) { note(e.message, { action: "Try again", run: () => { $("note").hidden = true; load(fresh); }, stay: true }); }
-  loading = false;
+  loading = false; again();
 }
+function again() { if (late && !$("box").open) { late = false; load(true); } }
 const PIECE = 48e6;   // Cloudflare refuses anything over 100 MB in one go
 async function send(file, progress) {
   const at = file.lastModified, name = encodeURIComponent(file.name);
@@ -143,6 +152,7 @@ function post(path, body, progress) {
   });
 }
 let busy = false;
+addEventListener("beforeunload", e => { if (busy) e.preventDefault(); });
 async function upload(files) {
   files = [...files];
   if (!files.length) return;
@@ -182,15 +192,40 @@ const step = by => { if (items[at + by]) show(at + by); };
 $("bin").onclick = async () => {
   const item = items[at];
   try { await api("api/delete/" + item.id, { method: "POST" }); } catch (e) { $("box").close(); return note(e.message); }
-  items.splice(at, 1); draw(); $("box").close();
+  items = items.filter(i => i.id !== item.id); draw(); $("box").close();
   note("Photo moved to the bin", { action: "Undo", run: async () => {
     try { await api("api/restore/" + item.id, { method: "POST" }); await load(true); note("Photo restored"); } catch (e) { note(e.message); }
   } });
 };
 $("close").onclick = () => $("box").close();
-$("box").onclose = () => $("stage").replaceChildren();
+$("box").onclose = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  $("stage").replaceChildren(); tileOf(items[at])?.focus(); again();   // back to the photo he got to
+};
 $("prev").onclick = () => step(-1); $("next").onclick = () => step(1);
-$("box").addEventListener("keydown", e => { if (e.key === "ArrowLeft") step(-1); if (e.key === "ArrowRight") step(1); });
+const viewing = () => $("box").open, film = () => viewing() && $("stage").querySelector("video");
+const seek = by => { const v = film(); v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + by)); };
+const full = () => (document.fullscreenElement ? document.exitFullscreen() : $("stage").requestFullscreen?.())?.catch(() => {});
+if (window.keys) {
+  keys([   // a video that has the focus itself deals with Space
+    { key: "ArrowLeft", does: "Back 5 seconds", run: () => seek(-5), when: film },
+    { key: "ArrowRight", does: "Forward 5 seconds", run: () => seek(5), when: film },
+    { key: ["ArrowLeft", "p"], does: "Previous photo", run: () => step(-1), when: viewing },
+    { key: ["ArrowRight", "n"], does: "Next photo", run: () => step(1), when: viewing },
+    { key: [" ", "k"], does: "Play or pause", run: e => { const v = film(); if (e.key === " " && e.target === v) return false; v.paused ? v.play().catch(() => {}) : v.pause(); }, when: film },
+    { key: "j", does: "Back 10 seconds", run: () => seek(-10), when: film },
+    { key: "l", does: "Forward 10 seconds", run: () => seek(10), when: film },
+    { key: "m", does: "Sound on or off", run: () => { film().muted = !film().muted; }, when: film },
+    { key: "f", does: "Full screen", run: full, when: viewing },
+    { key: "d", does: "Download", run: () => $("save").click(), when: viewing },
+    { key: "u", does: "Upload photos", run: () => $("pick").click(), when: () => !document.querySelector("dialog[open]") }]);
+  for (const [id, title] of Object.entries({ add: "Upload (U)", first: "Choose photos (U)", close: "Close (Esc)", prev: "Previous photo (P)", next: "Next photo (N)", save: "Download (D)" })) $(id).title = title;
+}
+$("box").addEventListener("keydown", e => {   // without the tabs, or in a clicked video, whose own arrows hardly move it
+  const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key], v = film();
+  if (!by || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || window.keys && e.target !== v) return;
+  e.preventDefault(); v ? seek(by * 5) : step(by);
+});
 $("add").onclick = $("first").onclick = () => $("pick").click();
 $("pick").onchange = e => { upload(e.target.files); e.target.value = ""; };
 $("cloud").onclick = () => $("apple").showModal();

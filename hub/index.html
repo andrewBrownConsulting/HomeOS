@@ -20,6 +20,11 @@
   .saved { margin-top: auto; padding-top: 14px; }
   .late { color: #fca5a5; }
   h2 { margin: 36px 0 12px; font-size: 16px; }
+  #new .line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 14px; } #new h1 { margin: 0; }
+  button { font: inherit; font-weight: 600; min-height: 40px; padding: 0 16px; border: 0; border-radius: 20px; background: #2a2a36; color: #fff; cursor: pointer; } #kinds { display: flex; gap: 8px; } [aria-pressed="true"] { background: #fff; color: #0b0b10; }
+  #feed { margin: 0; padding: 0; list-style: none; } #feed a { display: flex; align-items: center; gap: 14px; padding: 8px; margin: 0 -8px; border-radius: 14px; color: #fff; text-decoration: none; } #feed a:hover { background: #1c1c26; }
+  .pic { flex: none; width: 112px; height: 64px; display: grid; place-items: center; border-radius: 10px; background: #2a2a36; overflow: hidden; color: #b4b4c0; font-size: 13px; } .pic img { width: 100%; height: 100%; object-fit: contain; } .Videos img, .News img { object-fit: cover; }
+  .pic > * { grid-area: 1 / 1; } .what { min-width: 0; } .what b { display: -webkit-box; font-size: 16px; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; } #more { margin-top: 10px; }
   .meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 14px 28px; }
   .meters p { display: flex; justify-content: space-between; margin: 0 0 6px; }
   meter { display: block; width: 100%; height: 8px; border: 0; border-radius: 4px; background: #2a2a36; appearance: none; -webkit-appearance: none; }
@@ -27,21 +32,31 @@
   meter::-webkit-meter-optimum-value { border-radius: 4px; background: #3b82f6; } meter::-webkit-meter-suboptimum-value, meter::-webkit-meter-even-less-good-value { border-radius: 4px; background: #f87171; }
   meter::-moz-meter-bar { border-radius: 4px; background: #3b82f6; }
   #note { margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; background: #7f1d1d; }
-  footer { margin-top: 28px; } footer a { display: inline-flex; align-items: center; min-height: 44px; color: #93c5fd; }
+  #settings { max-width: 620px; } #settings h2 { margin-top: 8px; font-size: 20px; } #uses { margin: 18px 0; padding: 0; list-style: none; } #uses li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; padding: 12px 0; border-top: 1px solid #2a2a36; } #uses .bad { flex-basis: 100%; color: #fca5a5; }
+  #settings label { display: block; margin-bottom: 6px; font-weight: 600; } #settings input { width: 100%; min-height: 48px; padding: 0 14px; border: 1px solid #6b6b7b; border-radius: 12px; background: #16161d; color: #fff; font: inherit; } #settings a { color: #93c5fd; } .do { display: flex; flex-wrap: wrap; gap: 10px; } .main { background: #2563eb; } button:disabled { opacity: .5; cursor: default; }
+  footer { display: flex; flex-wrap: wrap; gap: 0 24px; margin-top: 28px; } footer a { display: inline-flex; align-items: center; min-height: 44px; color: #93c5fd; }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <script src="/tabs.js"></script>
 <main>
-  <h1>HomeOS</h1>
+  <h1 id="head">HomeOS</h1>
   <p id="note" role="alert" hidden></p>
-  <ul id="apps"></ul>
+  <section id="new" aria-labelledby="newhead" hidden><div class="line"><h1 id="newhead">What's new</h1><div id="kinds" role="group" aria-label="Show"></div></div><ul id="feed"></ul><p class="soft" id="quiet" role="status" hidden></p><button id="more" hidden>Show more</button></section>
+  <section id="settings" aria-labelledby="sethead" hidden><h1 id="sethead">Settings</h1><h2>Claude</h2>
+    <p id="does">With your own key, Claude picks your videos, says what each one is, and writes your newspaper.</p><ul id="uses"></ul>
+    <form id="give"><label for="key">Claude API key</label><input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…" aria-describedby="about">
+      <p class="soft" id="about">Make one on <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Claude's site</a>, in an account with some credit. It's checked, then kept on your server, and never shown again. <span id="limits"></span></p>
+      <div class="do"><button class="main" id="keep">Save and use Claude</button><button type="button" id="drop" hidden>Remove the key</button></div></form>
+    <p id="told" role="status"></p></section>
+  <div id="home"><ul id="apps"></ul>
   <section id="server" hidden><h2>Server</h2><div class="meters">
     <div><p><span>Memory</span><span class="soft" id="memory"></span></p><meter id="m" aria-label="Memory used" max="1" high="0.85" optimum="0"></meter></div>
     <div><p><span>Disk</span><span class="soft" id="disk"></span></p><meter id="d" aria-label="Disk used" max="1" high="0.85" optimum="0"></meter></div>
+    <div id="boxed" hidden><p><span>Storage Box</span><span class="soft" id="box"></span></p><meter id="b" aria-label="Storage Box used" max="1" high="0.85" optimum="0"></meter></div>
   </div></section>
-  <footer><a href="https://andrewbrownconsulting.github.io/HomeOS/running/">What it costs</a></footer>
+  <footer><a href="https://andrewbrownconsulting.github.io/HomeOS/running/">What it costs</a><a href="#settings" id="toset" hidden>Settings</a></footer></div>
 </main>
 <script>
 const $ = id => document.getElementById(id)
@@ -51,10 +66,66 @@ const APPS = {   // an app that isn't here still gets a tile, with its own name
   agenda: ["Calendar and contacts", "In step with the phone", '<rect x="5" y="7" width="30" height="28" rx="6"/><path d="M5 16h30M13 3v7M27 3v7M13 23h4M23 23h4M13 29h4"/>'],
   shelf: ["Books and podcasts", "Read, listen, and carry on where you stopped", '<path d="M20 11c-4-3-9-4-15-4v23c6 0 11 1 15 4 4-3 9-4 15-4V7c-6 0-11 1-15 4zM20 11v23"/>'],
   watch: ["Videos", "New videos picked for you", '<rect x="4" y="8" width="32" height="24" rx="6"/><path d="m17 15 8 5-8 5z"/>'],
+  paper: ["News", "A daily paper about what matters to you", '<path d="M5 8h24v22a3 3 0 0 0 3 3H8a3 3 0 0 1-3-3z"/><path d="M29 14h6v16a3 3 0 0 1-6 0M11 14h12M11 20h12M11 26h7"/>'],
   music: ["Music", "Your music library", '<path d="M15 29V8l18-4v21"/><circle cx="10.500" cy="29" r="4.500"/><circle cx="28.500" cy="25" r="4.500"/>'],
 }
 const OTHER = '<rect x="6" y="6" width="28" height="28" rx="7"/>'
-const GB = n => (n / 1e9).toFixed(n < 1e10 ? 1 : 0)
+const size = n => n < 1e12 ? (n / 1e9).toFixed(n < 1e10 ? 1 : 0) + " GB" : (n / 1e12).toFixed(1) + " TB"
+const ago = at => { const s = Date.now() / 1000 - at, f = new Intl.RelativeTimeFormat("en", {numeric: "auto"}); for (const [n, unit] of [[2592000, "month"], [604800, "week"], [86400, "day"], [3600, "hour"]]) if (s >= n) return f.format(-Math.floor(s / n), unit); return "just now" }
+// What's new, on its own page. Each app says what it has, and this mixes them, newest first. Titles come from strangers, so they only go in as text.
+const FEEDS = {paper: "News", watch: "Videos", shelf: "Podcasts"}, el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
+let items = [], silent = [], kind = "All", many = 20
+const onNew = () => location.hash === "#whats-new", onSet = () => location.hash === "#settings"
+function page() { const n = onNew(), s = onSet(); $("new").hidden = !n; $("settings").hidden = !s; $("home").hidden = $("head").hidden = n || s; document.title = n ? "What's new" : s ? "Settings" : "HomeOS"; if (!s) $("key").value = $("told").textContent = "" }
+async function gather(apps) {
+  const mine = apps.filter(a => FEEDS[a.name] && a.at[0] === "/")
+  const got = await Promise.all(mine.map(a => fetch(a.at + "api/new", {signal: AbortSignal.timeout(8000)}).then(r => { if (r.redirected || !r.ok) throw 0; return r.json() }).then(list => list.map(i => ({...i, kind: FEEDS[a.name], base: a.at}))).catch(() => null)))
+  silent = mine.filter((_, i) => !got[i]).map(a => FEEDS[a.name])
+  items = got.flatMap(l => l || []).sort((a, b) => b.at - a.at)
+  drawNew()
+}
+function drawNew() {
+  const kinds = ["All", ...Object.values(FEEDS).filter(k => items.some(i => i.kind === k))]
+  if (!kinds.includes(kind)) kind = "All"
+  const some = items.filter(i => kind === "All" || i.kind === kind), had = document.activeElement?.dataset?.key
+  $("kinds").replaceChildren(...(kinds.length > 2 ? kinds.map(k => { const b = el("button", {textContent: k, onclick: () => { kind = k; many = 20; drawNew() }}); b.dataset.key = "kind " + k; b.setAttribute("aria-pressed", k === kind); return b }) : []))
+  $("feed").replaceChildren(...some.slice(0, many).map(i => {
+    const pic = el("span", {className: "pic " + i.kind}, el("span", {textContent: i.kind})); if (i.picture) pic.append(el("img", {src: i.base + i.picture, alt: "", loading: "lazy", onerror() { this.remove() }}))
+    const a = el("a", {href: i.base + i.open}, pic, el("span", {className: "what"}, el("b", {textContent: i.title}), el("span", {className: "soft", textContent: [i.from, kind === "All" && i.kind.replace(/s$/, i.kind === "News" ? "s" : ""), ago(i.at)].filter(Boolean).join(" · ")}))); a.dataset.key = i.base + i.open
+    return el("li", {}, a) }))
+  $("quiet").textContent = [silent.length && `${new Intl.ListFormat("en").format(silent)} can't be reached right now.`, !items.length && !silent.length && "Nothing new yet. Follow channels in Videos, or add podcasts."].filter(Boolean).join(" ")
+  $("quiet").hidden = !$("quiet").textContent; $("more").hidden = some.length <= many
+  if (had) [...document.querySelectorAll("[data-key]")].find(e => e.dataset.key === had)?.focus({preventScroll: true})
+}
+$("more").onclick = () => { const at = many; many += 20; drawNew(); $("feed").querySelectorAll("a")[at]?.focus({preventScroll: true}) }
+// Settings. Each app that uses Claude keeps the key itself, and never gives it back, so all there is to show is whether it has one
+const KEYED = {watch: "Videos", paper: "News"}, WRONG = {money: "This month's money is used up, so it goes on without Claude until next month.", credit: "The Claude account has no credit left.", key: "Claude refused the key. Save a new one."}
+let users = [], busy = false
+const dollars = n => "$" + n.toFixed(2), names = list => new Intl.ListFormat("en").format(list.map(a => KEYED[a.name]))
+async function ask(app, key) {
+  let r; try { r = await fetch(app.at + "api/key", {signal: AbortSignal.timeout(70000), ...key !== undefined && {method: "POST", headers: {"X-HomeOS": "1", "Content-Type": "application/json"}, body: JSON.stringify({key})}}) } catch { throw Error("It can't be reached right now.") }
+  if (r.redirected) throw Error("You need to log in again. Reload the page.")
+  const got = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(Error(got.error || "It can't be reached right now."), {refused: r.status === 422}); return got
+}
+async function settings(apps) {
+  const got = await Promise.all(apps.filter(a => KEYED[a.name] && a.at[0] === "/").map(async a => ({...a, has: await ask(a).catch(() => null)}))); if (!busy) { users = got; drawKey() }
+}
+function drawKey() {
+  $("uses").replaceChildren(...users.map(({name, has}) => el("li", {}, el("b", {textContent: KEYED[name], style: "font-size: 16px"}), el("span", {className: "soft", textContent: !has ? "Can't be reached right now" : has.set ? `On · ${dollars(has.spent)} of ${dollars(has.monthly)} used this month` : "Off"}), ...has?.trouble ? [el("span", {className: "soft bad", textContent: WRONG[has.trouble] || "Claude didn't answer last time. It tries again by itself."})] : [])))
+  $("limits").textContent = users.some(u => u.has) ? `The most it can spend in a month: ${new Intl.ListFormat("en").format(users.filter(u => u.has).map(u => `${dollars(u.has.monthly)} for ${KEYED[u.name]}`))}.` : ""
+  $("drop").hidden = !users.some(u => u.has?.own); $("keep").disabled = busy
+}
+async function give(key) {
+  if (!users.length) return $("told").textContent = "The apps can't be reached right now. Try again in a minute."
+  const done = [], failed = []; busy = true
+  $("keep").disabled = $("drop").disabled = true; $("told").textContent = key ? "Checking the key with Claude…" : "Removing it…"
+  for (const u of users) try { u.has = await ask(u, key); done.push(u) } catch (e) { failed.push([u, e.message, e.refused]); if (e.refused) break }   // a refused key isn't sent to the next
+  busy = $("drop").disabled = false; drawKey()
+  if (key && done.length && !failed.length) $("key").value = ""
+  $("told").textContent = [done.length && (key ? `Saved. ${names(done)} ${done.length > 1 ? "use" : "uses"} Claude now.` + (done.some(u => u.name === "paper") ? " The next paper is written by Claude. To have today's written again, go to News, then About me." : "") : `Removed from ${names(done)}.` + (done.some(u => u.has.set) ? " They still have the key the server was started with." : "")), failed.length && (failed[0][2] ? "" : `${names(failed.map(f => f[0]))}: `) + failed[0][1]].filter(Boolean).join(" ")
+}
+$("give").onsubmit = e => { e.preventDefault(); const key = $("key").value.trim(); if (key) give(key); else $("key").focus() }
+$("drop").onclick = () => { if (confirm("Remove the saved key from this server?")) give("") }
 function saved(at) {
   if (!at) return ["Not backed up yet", true]
   const then = new Date(at * 1000), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(then).setHours(0, 0, 0, 0)) / 864e5)
@@ -75,13 +146,19 @@ async function show() {
     const r = await fetch("/api/hub")
     if (r.redirected || !r.ok) throw 0
     const s = await r.json()
+    if (onNew()) gather(s.apps)   // the apps are only asked when he looks
+    if (onSet() && !busy) settings(s.apps)
+    $("toset").hidden = !s.apps.some(a => KEYED[a.name] && a.at[0] === "/")
     const at = [...$("apps").querySelectorAll("a")].indexOf(document.activeElement)
     $("apps").replaceChildren(...s.apps.map(tile)); if (at >= 0) $("apps").querySelectorAll("a")[at]?.focus()
-    for (const [id, text, v] of [["m", "memory", s.memory], ["d", "disk", s.disk]]) { $(id).value = v.used / v.total; $(text).textContent = `${GB(v.used)} of ${GB(v.total)} GB used` }
+    for (const [id, text, v] of [["m", "memory", s.memory], ["d", "disk", s.disk]]) { $(id).value = v.used / v.total; $(text).textContent = `${size(v.used)} of ${size(v.total)} used` }
+    $("boxed").hidden = !s.box
+    if (s.box) { $("b").value = s.box.used / s.box.total; $("box").textContent = s.box.old ? "Can't be reached right now" : `${size(s.box.used)} of ${size(s.box.total)} used` }
     $("server").hidden = false; $("note").hidden = true
   } catch { $("note").textContent = "Can't reach the server right now. Reload to try again, or to log in."; $("note").hidden = false }
 }
-show()
+page(); show()
+addEventListener("hashchange", () => { page(); scrollTo(0, 0); show() })
 document.addEventListener("visibilitychange", () => document.hidden || show())
 </script>
 </body>

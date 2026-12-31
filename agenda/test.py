@@ -232,6 +232,30 @@ class Test(unittest.TestCase):
         self.assertEqual(edit(e, time=when("2026-03-11", "2026-03-11"), repeat={"every": "month", "by": "weekday"})[0], 200)
         self.assertEqual((days(), starts("2026-05-01", "2026-06-01")), (["03-11"], ["2026-05-13"]))
 
+    def test_a_length_of_its_own_stays(self):
+        e = add("Class", "2026-03-02T10:00", "2026-03-02T11:00", {"every": "week"})
+        at = [i["at"] for i in events("2026-03-01", "2026-03-24")]
+        edit(e, at[1], time=when("2026-03-09T10:00", "2026-03-09T13:00"))
+        edit(e, at[2], title="Same length")
+        spans = lambda: [(i["start"][5:], i["end"][-5:]) for i in events("2026-03-01", "2026-03-20")]
+        self.assertEqual(edit(e, time=when("2026-03-02T10:30", "2026-03-02T11:30"))[0], 200)
+        self.assertEqual(spans(), [("03-02T10:30", "11:30"), ("03-09T10:30", "13:30"), ("03-16T10:30", "11:30")])
+        self.assertEqual(edit(e, time=when("2026-03-02T10:30", "2026-03-02T11:45"))[0], 200)
+        self.assertEqual(spans(), [("03-02T10:30", "11:45"), ("03-09T10:30", "13:30"), ("03-16T10:30", "11:45")])
+        self.assertEqual(edit(e, time=when("2026-03-02", "2026-03-02"))[0], 200)
+        self.assertEqual([i["start"] for i in events("2026-03-01", "2026-03-20")], ["2026-03-02", "2026-03-09", "2026-03-16"])
+
+    def test_only_some_dates_of_a_series(self):
+        one = lambda d, name: f"BEGIN:VEVENT\r\nUID:s\r\nDTSTAMP:20260101T000000Z\r\nRECURRENCE-ID:202603{d}T100000Z\r\nDTSTART:202603{d}T100000Z\r\nDTEND:202603{d}T110000Z\r\nSUMMARY:{name}\r\nEND:VEVENT\r\n"
+        body = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n" + one("09", "One") + one("16", "Two") + "END:VCALENDAR\r\n"
+        bring = lambda: call("POST", "/api/import?to=calendar", body, {"X-HomeOS": "1"})[1]
+        self.assertEqual([(d["added"], d["there"], d["bad"]) for d in (bring(), bring())], [(2, 0, 0), (0, 2, 0)])
+        one, two = events("2026-03-01", "2026-04-01")
+        self.assertEqual([(i["title"], i["start"][5:10], i["at"]) for i in (one, two)], [("One", "03-09", None), ("Two", "03-16", None)])
+        self.assertEqual(edit(two, title="Zwei")[0], 200)
+        self.assertEqual(post("event/delete", calendar="calendar", name=one["name"], etag=one["etag"])[0], 200)
+        self.assertEqual([i["title"] for i in events("2026-03-01", "2026-04-01")], ["Zwei"])
+
     def test_moving_a_series_keeps_its_last_date(self):
         all_ = lambda: starts("2026-01-01", "2026-12-01")
         e = self.series("DTSTART;TZID=Europe/London:20260302T100000", "DURATION:PT1H", "RRULE:FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1;UNTIL=20260601T090000Z")
@@ -434,6 +458,20 @@ END:VCARD
         self.assertEqual(post("restore", id=done["undo"])[0], 200)
         self.assertEqual([(x["title"], x["colour"], x["count"]) for x in call("GET", "/api/people")[1]["calendars"] if x["id"] == c], [("Work & <play>", "#4ade80", 1)])
         self.assertEqual([i["title"] for i in events("2026-03-24", "2026-03-25")], ["Cake"])
+        # Bringing it back stopped halfway: again adds the rest, and nothing twice
+        post("event", calendar=c, changes={"title": "Pie", "time": when("2026-03-24", "2026-03-24")})
+        done = post("calendar/delete", id=c)[1]
+        entry = next(p for p in Path(self.dir.name, "data/bin").iterdir() if done["undo"] in p.name)
+        full = json.loads(entry.read_text())
+        part = {**full, "files": dict(list(full["files"].items())[:1])}
+        entry.write_text(json.dumps(part))
+        self.assertEqual(post("restore", id=done["undo"])[0], 200)
+        self.assertEqual(len(events("2026-03-24", "2026-03-25")), 1)
+        entry.write_text(json.dumps(full))
+        self.stop()
+        self.start()
+        self.assertEqual(post("restore", id=done["undo"])[0], 200)
+        self.assertEqual(sorted(i["title"] for i in events("2026-03-24", "2026-03-25")), ["Cake", "Pie"])
         self.assertEqual(post("calendar", id=c, title="Play", colour="#fb923c")[0], 200)
         self.assertIn("Play", dav("PROPFIND", "/me/", Depth="1")[2])
 

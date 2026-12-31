@@ -243,6 +243,7 @@ function choose(d, focus) {
   draw(); if (focus) $("month").querySelector(`[data-day="${d}"]`)?.focus()
 }
 $("month").onkeydown = e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return   // the browser's own, such as Back
   const by = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7}[e.key]
   if (by) { e.preventDefault(); choose(plus(day, by), true) }
   if (e.key === "PageUp" || e.key === "PageDown") { e.preventDefault(); choose(nextMonth(first, e.key === "PageUp" ? -1 : 1), true) }
@@ -372,8 +373,11 @@ function drawPeople() {
 }
 const born = ([y, m, d]) => say_(`${y ?? 2000}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`.padStart(10, "0"), {day: "numeric", month: "long", ...y && {year: "numeric"}})
 const street = v => [v.box, v.more, v.street, v.town, v.county, v.postcode, v.country].filter(s => s?.trim()).join("\n")
+const parts = () => location.hash.slice(1).split("/").map(p => { try { return decodeURIComponent(p) } catch { return "" } })
 async function openPerson(book, name) {
-  const p = {book, name, ...await ask("api/person?" + new URLSearchParams({book, name}))}
+  const left = () => { const [, b, n] = parts(); return b !== book || n !== name }   // he went elsewhere while this was on its way
+  let p; try { p = {book, name, ...await ask("api/person?" + new URLSearchParams({book, name}))} } catch (e) { if (left()) return; throw e }
+  if (left()) return
   const same = JSON.stringify(p) === JSON.stringify(person)
   person = p; document.body.classList.add("open"); if (same) return
   const put = (label, value, href) => value ? [make("dt", {textContent: label}), make("dd", {}, href ? make("a", {href, textContent: value}) : value)] : []
@@ -457,10 +461,15 @@ $("calmore").onclick = moreCalendars; $("conmore").onclick = moreContacts
 
 // Which part to show is in the address, so the back button works
 
-const contacts = () => location.hash.startsWith("#contacts")
+const contacts = () => location.hash.startsWith("#contacts"), free = () => !$("box").open
+window.keys?.([
+  {key: "n", does: "New event, or new contact", run: () => $(contacts() ? "add" : "new").click(), when: free},
+  {key: "t", does: "Go to today", run: () => $("today").click(), when: () => free() && !contacts()},
+  {key: "m", does: "Show the month", run: () => $("asmonth").click(), when: () => free() && !contacts()},
+  {key: "l", does: "Show the list", run: () => $("aslist").click(), when: () => free() && !contacts()}])
 const refresh = async () => { if (contacts()) { await loadPeople(); if (person) await openPerson(person.book, person.name).catch(() => location.hash = "contacts") } else await load() }
 async function route() {
-  const [, book, name] = location.hash.slice(1).split("/").map(p => { try { return decodeURIComponent(p) } catch { return "" } })
+  const [, book, name] = parts()
   $("cal").hidden = contacts(); $("con").hidden = !contacts(); if ($("box").open) shut()
   document.querySelectorAll("#own a").forEach(a => (a.hash === "#contacts") === contacts() ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"))
   document.documentElement.style.setProperty("--own", $("own").offsetHeight + "px")

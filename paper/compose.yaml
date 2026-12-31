@@ -1,0 +1,14 @@
+# HomeOS Paper: a daily newspaper for one reader. Start: docker compose up -d   Open: http://localhost:3800
+name: homeos-paper
+services:
+  paper:
+    build: .
+    image: homeos-paper
+    restart: unless-stopped
+    ports: ["127.0.0.1:${PORT:-3800}:3800"]
+    # CLAUDE_KEY is a key from the Claude Console. Without one the paper is made from the feeds alone. CLAUDE_MONTHLY is the most it may spend in a month, in dollars
+    environment: { BASE_PATH: "${BASE_PATH:-}", ANTHROPIC_API_KEY: "${CLAUDE_KEY:-}", CLAUDE_MONTHLY: "${CLAUDE_MONTHLY:-5}" }
+    volumes: ["data:/data"]
+    mem_limit: 256m
+
+volumes: { data: }

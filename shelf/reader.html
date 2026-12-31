@@ -162,9 +162,17 @@ addEventListener("touchend", e => {
   const x = e.changedTouches[0].clientX - from.clientX, y = e.changedTouches[0].clientY - from.clientY;
   if (Math.abs(x) > 40 && Math.abs(x) > Math.abs(y)) { e.preventDefault(); step(x < 0 ? 1 : -1); }
 }, { passive: false });
-addEventListener("keydown", e => {
-  const by = { ArrowLeft: -1, PageUp: -1, ArrowRight: 1, PageDown: 1, " ": e.shiftKey ? -1 : 1 }[e.key];
+addEventListener("keydown", e => {   // our own page is told of these few by name, and of no other key
+  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+  const by = { ArrowLeft: -1, ArrowUp: -1, PageUp: -1, ArrowRight: 1, ArrowDown: 1, PageDown: 1, " ": e.shiftKey ? -1 : 1 }[e.key];
   if (by) { e.preventDefault(); step(by); } else if (e.key === "Escape") say({ close: true });
+  const ask = { "+": "bigger", "=": "bigger", "-": "smaller", "?": "help" }[e.key];
+  if (ask) { e.preventDefault(); if (!e.repeat) say({ [ask]: true }); }
+});
+addEventListener("focusin", e => {   // Tab reached a link: the browser scrolls to it, but here its page is turned to instead
+  document.documentElement.scrollLeft = document.body.scrollLeft = 0;
+  if ([...e.target.getClientRects()].some(r => r.right > 0 && r.left < innerWidth)) return;   // some of it is on this page
+  show(pageAt(e.target.getBoundingClientRect().left));
 });
 let settle;
 addEventListener("resize", () => { clearTimeout(settle); settle = setTimeout(again, 150); });

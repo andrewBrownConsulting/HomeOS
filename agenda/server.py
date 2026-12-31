@@ -443,11 +443,11 @@ def restore(q):
             if there:
                 must(change("DELETE", f"/me/{moved}/{file}", moved=name, If_Match=there), moved, file)
         else:
-            if name in ALL:
-                raise Refused(409, "It is already there.")
-            make(name, old["props"]["tag"], {k: v for k, v in old["props"].items() if isinstance(v, str)})
-            for f, text in old["files"].items():
-                put(name, f, text)
+            if name not in ALL:
+                make(name, old["props"]["tag"], {k: v for k, v in old["props"].items() if isinstance(v, str)})
+            for f, text in old["files"].items():   # if it stopped halfway the last time, this adds the rest
+                if f not in ALL[name]["items"]:
+                    put(name, f, text)
             done = {"ok": True}
         bin_drop(q["id"])
         return done

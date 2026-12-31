@@ -355,6 +355,7 @@ class Event:
         Returns where a day goes."""
         first, end, zone = fresh
         main, long = self.events[self.main], wall(end) - wall(first)
+        lasts = lambda at=None: (lambda a, b, _: wall(b) - wall(a))(*self.span(at))
         tz, floor = first.tzinfo if isinstance(first, datetime) else None, datetime.min.time()
         own = any("BYHOUR" in r.upper() for r in rules)   # then the times are in the rule
         later = timedelta(0) if own else (wall(first) - datetime.combine(wall(first), floor)) - (wall(start) - datetime.combine(wall(start), floor))
@@ -387,7 +388,8 @@ class Event:
                     self.cal.inside.remove(ev)
                     continue
                 if key(t["DTSTART"].dt) == key(was):
-                    self.set_time(ev, at, at + long, zone)
+                    mine = lasts(key(was))   # a length of its own stays, unless days become hours or the other way round
+                    self.set_time(ev, at, at + (mine if mine != lasts() and isinstance(first, datetime) == isinstance(start, datetime) else long), zone)
                 ev.put(self.stamp(at, zone, "RECURRENCE-ID"))
         return to
 
@@ -470,6 +472,16 @@ def split(text):
             if at not in found:
                 order.append(at)
             found.setdefault(at, []).append(part)
+    for at in list(order):   # some dates of another's series, without the series: Radicale takes only one in a file, so each becomes an event of its own
+        if at[0] == "VEVENT" and len(found[at]) > 1 and all(p.line("RECURRENCE-ID") for p in found[at]):
+            alone = []
+            for part in found.pop(at):
+                own = (at[0], f"{at[1]}-{re.sub('[^0-9TZ]', '', part.line('RECURRENCE-ID').value)}")
+                part.put(part.line("UID").with_(own[1]))
+                part.drop("RECURRENCE-ID")
+                alone += [own] if own not in found else []
+                found[own] = [part]
+            order[order.index(at):order.index(at) + 1] = alone
     for at in order:
         used = {z for p in found[at] for i in p.lines() for z in i.param("TZID")}
         yield at[1], HEAD + "".join(str(zones[z]) for z in sorted(used & set(zones))) + "".join(map(str, found[at])) + "END:VCALENDAR\r\n", not any(p.odd for p in found[at])

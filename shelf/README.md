@@ -18,12 +18,17 @@ drive again only after `docker compose restart`, once the drive is back. The sha
 our pages or API, and nothing in it may load from any address. Scripts are taken out of the book first, and the browser is
 told to run only ours. epub.js (BSD 2-Clause) and JSZip (MIT) open the file; the Dockerfile pins both by checksum.
 
+**Shortcuts.** `?` lists them, on a site with the shared tabs, whose script listens for them. While a book has the focus its sealed
+frame gets the keys instead: it turns pages itself and sends only `close`, `bigger`, `smaller` or `help`. Never make it pass on other keys.
+
 **Feeds name addresses that the server then fetches.**
 
 - The engine refuses private addresses as it connects, for feeds, episodes and pictures, and again after every redirect.
 - We also check every address before the engine sees it, and allow only http and https. The engine sits on a network shared
   only with our app, and can't write a file over 2 GB.
 - A feed is refused if the engine's reading of it is over 20 MB, about 10 MB of feed when the notes are long.
+- A file of chapters that a feed points to is fetched by us, not the engine, under the same rules: no private address, checked
+  again after every redirect and as it connects, 1 MB at most, and 20 seconds for each address.
 - Not covered: the engine itself has no such limit. An enormous feed (over 100 MB) makes it run out of memory and restart,
   once an hour at most, until the show is unfollowed.
 
@@ -32,6 +37,9 @@ told to run only ours. epub.js (BSD 2-Clause) and JSZip (MIT) open the file; the
 
 **Why our server clears old episodes, and streams files itself.** The engine's own "keep only" setting would delete a
 part-played episode. It also tells files apart by inode number, and a network drive gives those out afresh each time.
+
+**Chapters** come from the episode's file, else a chapters file its feed points to, else a list of times in its notes. Times
+in notes count only if there are at least two, each on its own line, all rising and within the episode.
 
 ## For a phone app
 
@@ -43,6 +51,7 @@ Everything the page does is plain HTTP, so an app can do the same, behind the sa
 | `GET /api/shelf` | Everything: `books`, `shows` with their `episodes`, and `deleted`. While `adding`, `waiting` or a show's `coming` is set, more is on its way: ask again in a few seconds. |
 | `GET /book/BOOK` | The EPUB file |
 | `GET /audio/SHOW/EPISODE` | The sound. Ask for a `Range` to seek or carry on a download. |
+| `GET /api/chapters/SHOW/EPISODE` | An episode's chapters in order: `[{"at": 62.5, "name": "The guest arrives"}]`, or `[]` if it has none |
 | `GET /cover/ID` | A book's or show's picture, if its `cover` is true |
 | `POST /api/place/BOOK` | Saves a place in a book: `{"place": "3:1520", "done": 0.4, "time": 1790000000000}` |
 | `POST /api/place/SHOW/EPISODE` | Saves a place in an episode: `{"at": 754.2, "long": 3600, "time": 1790000000000}` |
@@ -55,4 +64,6 @@ Everything the page does is plain HTTP, so an app can do the same, behind the sa
 - Send `now` too: the device's own clock as it sends, in the same form. It puts `time` right if that clock is wrong.
 - The reply is `{"ok": true, "saved": true}`, or `"saved": false` with the newer place and its `time`, to move to.
 - Keep a place until the reply says `ok`, or is a 400 or 404. Anything else, such as a login page, means try again later.
+- A chapter runs from its `at`, in seconds, to the next one's. The first may start later than 0. `name` is a stranger's plain
+  text, never HTML. A new episode's chapters can come a moment after it, so ask again if `coming` was set.
 - An episode that had to be downloaded again has a new ID. Its place moves with it.
