@@ -41,11 +41,19 @@ BY_ID = "YouTube wouldn't show this server a channel there. If it is one, paste 
 AWAY = "YouTube can't be reached right now. Try again later."
 SERVICE = os.environ.get("ANTHROPIC_BASE_URL") or ""   # the Claude service, see claude/README.md. It has the key and counts the money, and ANTHROPIC_API_KEY is only our pass there
 KNOWN, KNOWN_AT = {"set": bool(SERVICE), "since": 0, "spent": 0, "monthly": 5, "trouble": ""}, -9
-MODELS = {"pick": "claude-opus-5-6", "tell": "claude-haiku-5-5"}   # judging taste takes the better one, saying what a video is doesn't
+MODELS = {"pick": "claude-opus-5-6", "tell": "claude-haiku-5-5", "sort": "claude-haiku-5-5"}   # judging taste takes the better one, saying what a video is doesn't
 QUIET = float(os.environ.get("CLAUDE_QUIET", 120))   # seconds without a change before it picks again
 NO_WORDS = 0   # when to ask for transcripts again
 SHOWN, PICKS, TOLD, MOST, SECONDS = 300, 40, 25, 8000, 240   # videos it chooses from, picks, videos described at once, tokens in an answer, how long it may take
-DAILY = {"pick": 5, "tell": 12}   # times a day at most
+DAILY = {"pick": 5, "tell": 12, "sort": 40}   # times a day at most
+SORTED, FEW = 100, 20   # videos sorted by topic at once, and how many are few enough to wait for more
+GROUPS = {   # the topics videos are sorted into, in the order they are shown, and what Claude is told belongs there. After a change here, those whose topic is gone are sorted again
+    "Physics & maths": "physics, maths and the ideas behind them", "Space": "astronomy, rockets and spaceflight", "Science & nature": "other sciences, such as biology, medicine, chemistry and the earth, and animals",
+    "AI & software": "AI, programming, how software and the internet work", "Tech & gadgets": "phones, computers, home servers, their reviews, and technology companies' products",
+    "Engineering & making": "how things are designed, built, made or repaired: structures, machines, tools, woodworking, electronics projects", "Business & money": "companies, economics, work and personal finance",
+    "History & society": "history, politics, news, law, languages, how people live", "Mind & people": "psychology, philosophy, relationships, friendship, living well", "Music": "songs, concerts, instruments, how music is made",
+    "Film & games": "films, television, animation, comedy, video games, chess and other games", "Art & photography": "art, design, architecture, cameras and photographs", "Food & drink": "cooking, coffee, restaurants",
+    "Sport & outdoors": "every sport, sailing, skiing, cycling, fitness, yoga, camping", "Travel & transport": "places, journeys, cars, planes, trains and ships", "Home & garden": "gardening, houses, pets, everyday life at home", "Other": "only what fits nowhere else"}
 
 with open(HERE + "/starters.json") as f:
     STARTERS = {c["id"]: c for c in json.load(f)}
@@ -176,6 +184,7 @@ CREATE INDEX IF NOT EXISTS by_channel ON videos (channel, at);
 CREATE TABLE IF NOT EXISTS marks (video TEXT PRIMARY KEY, channel TEXT, title TEXT, liked INT DEFAULT 0, watched INT DEFAULT 0, at REAL);
 CREATE TABLE IF NOT EXISTS places (id TEXT PRIMARY KEY, channel TEXT, title TEXT, name TEXT, at REAL, place REAL, length REAL, seen REAL);
 CREATE TABLE IF NOT EXISTS stories (video TEXT PRIMARY KEY, long TEXT, what TEXT);
+CREATE TABLE IF NOT EXISTS topics (video TEXT PRIMARY KEY, topic TEXT);
 CREATE TABLE IF NOT EXISTS transcripts (video TEXT PRIMARY KEY, lines TEXT, at REAL);
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT);""")   # a mark keeps the title, so it still teaches when the video is gone. A place, where he is in a video, keeps all it takes to show it
 
@@ -237,6 +246,7 @@ def tidy():
     db("DELETE FROM videos WHERE channel NOT IN (SELECT id FROM channels)")
     kept = [c["id"] for c in setting("taste", [])]
     db(f"DELETE FROM stories WHERE video NOT IN (SELECT id FROM videos) AND video NOT IN ({','.join('?' * len(kept))})", *kept)
+    db("DELETE FROM topics WHERE video NOT IN (SELECT id FROM videos)")
     db("DELETE FROM transcripts WHERE at < ? AND (lines = '[]' OR video NOT IN (SELECT id FROM videos))", time.time() - DAY)
     db("DELETE FROM marks WHERE video NOT IN (SELECT video FROM marks ORDER BY at DESC LIMIT ?)", MARKS)
     db("DELETE FROM places WHERE id NOT IN (SELECT id FROM places ORDER BY seen DESC LIMIT ?)", PILE * 4)
@@ -409,7 +419,7 @@ def candidates():
 # ---- Claude's picks, on top of rank()'s, which carry on by themselves whenever Claude can't be asked
 
 SINCE = 0   # when the key was saved that Claude is asked with
-OPENED, CHANGED, SEEN_TASTE, TOLD_AT = 0, 0, None, 0   # when the page was last open, when the taste last changed, what it was, when it last described videos
+OPENED, CHANGED, SEEN_TASTE, TOLD_AT, SORTED_AT = 0, 0, None, 0, 0   # when the page was last open, when the taste last changed, what it was, when it last described videos, and when it last sorted some
 RETRY, TROUBLE = {}, {}   # for each job, when to try again and what went wrong
 
 
@@ -429,7 +439,7 @@ def service(fresh=False):
 def times():
     """How often it did each job today."""
     s, today = setting("spent", {}), f"{datetime.now(timezone.utc):%F}"
-    return s["times"] if s.get("day") == today else dict.fromkeys(DAILY, 0)
+    return {**dict.fromkeys(DAILY, 0), **(s["times"] if s.get("day") == today else {})}
 
 
 def question(me, marks, followed):
@@ -463,14 +473,14 @@ The videos, as number. title | channel | age | start of its description:
 Pick up to {PICKS}."""
 
 
-def ask_claude(job, text):
+def ask_claude(job, text, **more):
     """The list claude.py brings back, or None. Never past the day's times, and the Claude service keeps to the month's money."""
     if not service()["set"] or (had := times())[job] >= DAILY[job]:
         return None
     set_("spent", {"day": f"{datetime.now(timezone.utc):%F}", "times": {**had, job: had[job] + 1}})
     begun = time.time()
     try:
-        p = subprocess.run([sys.executable, HERE + "/claude.py"], input=json.dumps({"job": job, "text": text, "model": MODELS[job], "most": MOST, "seconds": SECONDS}), capture_output=True, text=True, timeout=SECONDS + 60)
+        p = subprocess.run([sys.executable, HERE + "/claude.py"], input=json.dumps({"job": job, "text": text, "model": MODELS[job], "most": MOST, "seconds": SECONDS, **more}), capture_output=True, text=True, timeout=SECONDS + 60)
         got = json.loads(p.stdout)
     except (subprocess.TimeoutExpired, ValueError):
         got = {"error": "broken", "free": False}
@@ -539,9 +549,38 @@ def tell():
             db("UPDATE stories SET what = ? WHERE video = ?", said.get(n, ""), v["id"])
 
 
+def unsorted():
+    """The videos without a topic, those he sees first at the front."""
+    return db(f"""SELECT v.id, v.title, v.about, c.name FROM videos v JOIN channels c ON c.id = v.channel LEFT JOIN topics t ON t.video = v.id
+                  WHERE (c.followed OR c.starter) AND (t.topic IS NULL OR t.topic NOT IN ({','.join('?' * len(GROUPS))})) ORDER BY c.followed DESC, v.at DESC""", *GROUPS)
+
+
+def sort():
+    """Gives each video its topic, once, and keeps it. A few new ones wait a while for others."""
+    global SORTED_AT
+    waiting = unsorted()
+    if not waiting or len(waiting) < FEW and time.time() - SORTED_AT < QUIET * 5:
+        return
+    SORTED_AT, videos = time.time(), waiting[:SORTED]
+    got = ask_claude("sort", "The topics:\n" + "\n".join(f"- {name}: {what}" for name, what in GROUPS.items()) + "\n\nThe videos, as number. title | channel | start of its description:\n"
+                     + "\n".join(f"{n}. {v['title'][:120]} | {v['name'][:40]} | {v['about'][:160]}" for n, v in enumerate(videos)), topics=list(GROUPS))
+    if got is not None:
+        topics = {g["number"]: g["topic"] for g in got if g["topic"] in GROUPS}
+        with LOCK, DB:
+            DB.execute("BEGIN")
+            for n, v in enumerate(videos):   # one it left out isn't asked about again
+                db("INSERT OR REPLACE INTO topics VALUES (?, ?)", v["id"], topics.get(n, "Other"))
+
+
+def sorting():
+    """For the page: how many videos have no topic yet, and why that isn't getting less, if it isn't."""
+    left = len(unsorted())
+    return {"left": left, "trouble": "" if not left else "nokey" if not service()["set"] else TROUBLE.get("sort") or ("away" if time.time() < RETRY.get("sort", 0) else "today" if times()["sort"] >= DAILY["sort"] else "")}
+
+
 def think():
     """Only while the page is in use, and once the first videos are here."""
-    for job in (pick, tell):
+    for job in (sort, pick, tell):   # sorting is quick
         if time.time() - OPENED < HOUR and time.time() > RETRY.get(job.__name__, 0) and not (MISSED < 3 and db("SELECT id FROM channels WHERE starter AND NOT good AND NOT fails")):
             job()
 
@@ -656,22 +695,31 @@ def keep_place(video, place, length):
     return {"watched": int(ended)}
 
 
-def state(count):
+def state(count, topic=None):
+    """What the page shows. With a topic, only the videos about that: first those that suit him, then all others here."""
     channels = db("SELECT id, name, picture IS NOT NULL AS picture, good, fails FROM channels WHERE followed ORDER BY name COLLATE NOCASE")
     followed, marks, me, cards = {c["id"] for c in channels}, db("SELECT * FROM marks"), setting("me", NOBODY), setting("taste", [])
     marked = {m["video"]: m for m in marks}
     what = {s["video"]: s["what"] for s in db("SELECT video, what FROM stories WHERE what != ''")} if service()["set"] else {}
-    show = lambda v: {**{k: v.get(k) for k in ("id", "title", "channel", "name", "at", "short", "reason", "new")}, "what": what.get(v["id"]), "liked": marked.get(v["id"], {}).get("liked", 0), "watched": marked.get(v["id"], {}).get("watched", 0)}
+    topics = {t["video"]: t["topic"] for t in db("SELECT * FROM topics") if t["topic"] in GROUPS}
+    show = lambda v: {**{k: v.get(k) for k in ("id", "title", "channel", "name", "at", "short", "reason", "new")}, "topic": topics.get(v["id"]), "what": what.get(v["id"]), "liked": marked.get(v["id"], {}).get("liked", 0), "watched": marked.get(v["id"], {}).get("watched", 0)}
     going = begun()
     videos, gone = not_begun(candidates()), sorted((m for m in marks if m["watched"] or m["liked"] < 0), key=lambda m: -m["at"])[:30]
+    done, about = {m["video"] for m in marks if m["watched"] or m["liked"] < 0}, lambda found: [v for v in found if not topic or topics.get(v["id"]) == topic]
+    count_ = lambda ids: [[g, n[g]] for n in [Counter(topics.get(i) for i in ids)] for g in GROUPS if n[g]]
+    many = {"best": count_(v["id"] for v in videos if v["id"] not in done), "newest": count_(v["id"] for v in db("SELECT v.id FROM videos v JOIN channels c ON c.id = v.channel WHERE c.followed"))}
+    everything, videos = videos, about(videos)
     first = picked(videos, marks, followed)
     best = (first + [v for v in rank(videos, me, marks, followed, time.time(), count + 1 + len(first)) if v["id"] not in {f["id"] for f in first}])[:count + 1]
+    if topic and len(best) <= count:   # he asked for this topic, so also what says nothing about him
+        had = done | {v["id"] for v in best}
+        best = (best + [{**v, "new": v["channel"] not in followed} for v in sorted(videos, key=lambda v: -v["at"]) if v["id"] not in had])[:count + 1]
     claude = {"at": setting("picks", {"at": 0})["at"], "spent": round(service()["spent"], 2), "monthly": service()["monthly"], "trouble": next(iter(TROUBLE.values()), "")} if service()["set"] else None
-    newest = db("SELECT v.*, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE c.followed ORDER BY v.at DESC LIMIT ?", count + 1)
+    newest = db("SELECT v.*, c.name FROM videos v JOIN channels c ON c.id = v.channel LEFT JOIN topics t ON t.video = v.id WHERE c.followed AND (? IS NULL OR t.topic = ?) ORDER BY v.at DESC LIMIT ?", topic, topic, count + 1)
     loading = db("SELECT count(*) AS n FROM channels WHERE starter AND NOT good AND NOT fails")[0]["n"]
-    unmatched = [] if loading else [i for i, roots in wishes(me)[0] if not any(suits(i, roots, tells(v), v["channel"])[2] for v in videos)]
+    unmatched = [] if loading else [i for i, roots in wishes(me)[0] if not any(suits(i, roots, tells(v), v["channel"])[2] for v in everything)]
     good = db("SELECT max(good) AS at FROM channels")[0]["at"]
-    return {"page": PAGE, "me": me, "pace": pace(), "going": [{**v, "what": what.get(v["id"])} for v in going], "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
+    return {"page": PAGE, "topic": topic, "topics": many, "sorting": sorting(), "me": me, "pace": pace(), "going": [{**v, "what": what.get(v["id"])} for v in going], "channels": channels, "best": [show(v) for v in best[:count]], "newest": [show(v) for v in newest[:count]], "more": {"best": len(best) > count, "newest": len(newest) > count},
             "gone": [{"id": m["video"], "title": m["title"], "liked": m["liked"], "watched": m["watched"]} for m in gone], "unmatched": unmatched, "taste": [{**c, "what": what.get(c["id"])} for c in cards], "lesson": lesson(cards, followed), "loading": loading, "claude": claude, "away": {"since": good} if MISSED > 2 else None}
 
 
@@ -1108,7 +1156,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/state":
             global OPENED
             OPENED = time.time()
-            return self.reply(200, state(max(1, min(int(parse_qs(url.query).get("count", ["48"])[0]), 500))))
+            q = parse_qs(url.query)
+            return self.reply(200, state(max(1, min(int(q.get("count", ["48"])[0]), 500)), q.get("topic", [""])[0][:40] or None))
         if url.path == "/api/new":
             return self.reply(200, new())
         if url.path == "/api/find":

@@ -68,6 +68,8 @@
   dialog.fill { width: 100vw; height: 100dvh; max-height: none; min-width: 0; margin: 0; padding: 0; border-radius: 0; background: #000; overflow: hidden; }
   dialog.fill iframe { height: 100dvh; aspect-ratio: auto; border-radius: 0; } dialog.fill > :not(#screen, .line), dialog.fill .line > :not(#full) { display: none; }
   dialog.fill .line { position: absolute; top: env(safe-area-inset-top); left: env(safe-area-inset-left); margin: 8px; }
+  #topics { margin: 0 0 20px; } #topics div { display: flex; flex-wrap: wrap; gap: 8px; } #topics .button { flex: none; border-radius: 22px; font-size: 15px; } #topics .button span { margin-left: 8px; opacity: .75; font-weight: 400; } #topics [aria-current] { background: #3b82f6; color: #0b0b10; } #topics p { margin: 10px 0 0; }
+  @media (max-width: 700px) { #topics div { flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px; padding: 4px 16px 8px; scroll-padding: 16px; } }
   #seek { display: flex; gap: 8px; flex: 1 1 260px; max-width: 460px; margin: 0 0 0 auto; } #sought { flex: 1; min-width: 0; width: auto; margin: 0; }
   @media (max-width: 700px) { #seek { flex-basis: 100%; max-width: none; } }
   @media (max-width: 420px) { header nav { gap: 0 16px; } header a { font-size: 18px; } }
@@ -79,6 +81,7 @@
 <header><h1>Videos</h1><nav aria-label="Videos"><a href="#">For you</a><a href="#newest">Newest</a><a href="#channels">Channels</a><a href="#me">About me</a></nav><form id="seek" role="search"><input type="search" id="sought" maxlength="200" placeholder="Search YouTube" aria-label="Search YouTube" autocomplete="off" enterkeyhint="search"><button>Search</button></form></header>
 <main>
   <p class="warn" id="away" role="status" hidden></p>
+  <nav id="topics" aria-label="Topics" hidden><div id="bytopic"></div><p class="soft" id="sorting" role="status" hidden></p></nav>
   <section id="foryou" hidden aria-label="For you"></section>
   <section id="search" hidden aria-label="Search"></section>
   <section id="newest" hidden aria-label="Newest"></section>
@@ -144,7 +147,7 @@ async function set(v, change) { await api("mark", {video: v.id, ...change}); put
 const clock = s => { s = Math.floor(s); const two = n => String(n).padStart(2, "0"), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? `${h}:${two(m)}` : m) + ":" + two(s % 60) }
 const begun = v => !v.watched && now.going.find(g => g.id === v.id && !g.watched)   // where he is in it, if he is
 function videoCard(v, leaves) {   // leaves: in "For you", what is watched or refused goes away
-  const about = [v.name, v.at && ago(v.at), v.long].filter(Boolean).join(" · "), art = el("span", {className: "art"}, pic("video", v.id)), bar = el("u"), left = el("small")
+  const about = [v.name, v.at && ago(v.at), v.long, !topic() && v.topic].filter(Boolean).join(" · "), art = el("span", {className: "art"}, pic("video", v.id)), bar = el("u"), left = el("small")
   if (v.new || v.short) art.append(el("i", {className: v.new ? "new" : "", textContent: [v.new && "New to you", v.short && "Short"].filter(Boolean).join(" · ")}))
   const like = el("button", {textContent: "Like"}), no = el("button", {textContent: "Not for me"}), seen = el("button", {textContent: "Watched"})
   const c = el("article", {className: "card"}, el("button", {className: "play", onclick: () => play(v)}, art, el("b", {textContent: v.title}), el("small", {textContent: about}), left),
@@ -175,8 +178,25 @@ const link = (text, href, main) => el("a", {className: main ? "button main" : "b
 const answered = () => now.taste.filter(c => c.answer).length, halfway = () => now.taste.length && answered() < now.taste.length
 
 const TROUBLE = {money: "This month's money is used up, so the plain picking has taken over until next month.", credit: "Its account has no credit left, so the plain picking has taken over.", key: "Its key was refused, so the plain picking has taken over. It needs a new key."}
+const topic = () => ["foryou", "newest"].includes(part) ? decodeURIComponent(location.hash.split("/")[1] || "") : ""   // the one he chose, which is in the address
+const UNSORTED = {nokey: "Claude has no key, which goes in Settings.", money: "This month's money is used up.", credit: "Claude's account has no credit left.", key: "Claude's key was refused.", today: "That's all for today. The rest follow tomorrow."}
+function drawTopics() {   // on its own, so that it can change while the videos below stay
+  const all = now?.topics[part === "newest" ? "newest" : "best"] || [], chosen = topic(), {left, trouble} = now?.sorting || {}, had = $("bytopic").contains(document.activeElement)
+  const to = (name, n) => { const a = el("a", {className: "button", href: part === "newest" ? "#newest" + (name && "/" + encodeURIComponent(name)) : "#" + (name && "foryou/" + encodeURIComponent(name))}, name || "All", ...n ? [el("span", {textContent: n})] : []); if (name === chosen) a.setAttribute("aria-current", "page"); return a }
+  $("topics").hidden = !["foryou", "newest"].includes(part) || !all.length && (!left || trouble === "nokey")
+  const scrolled = $("bytopic").scrollLeft
+  $("bytopic").replaceChildren(...all.length || chosen ? [to(""), ...(chosen && !all.some(([name]) => name === chosen) ? [...all, [chosen, 0]] : all).map(([name, n]) => to(name, n))] : [])
+  $("bytopic").scrollLeft = scrolled
+  const on = $("bytopic").querySelector("[aria-current]"); if (had) on?.focus({preventScroll: true})
+  if (on && drawn !== part + chosen) { drawn = part + chosen; const box = $("bytopic"); box.scrollLeft += on.getBoundingClientRect().left - box.getBoundingClientRect().left - 16 }   // on a phone they are one long row
+  const text = !left ? "" : trouble ? `${left} ${left === 1 ? "video isn't" : "videos aren't"} sorted by topic yet. ${UNSORTED[trouble] || "Claude can't be reached right now. It tries again within the hour."}` : `Sorting by topic: ${left} ${left === 1 ? "video" : "videos"} to go.`
+  $("sorting").hidden = !text; if ($("sorting").textContent !== text) $("sorting").textContent = text
+}
+let drawn = ""   // which topic was last brought into view
+const none = () => el("div", {className: "hello"}, el("h2", {textContent: `Nothing about ${topic()} right now`}), el("div", {className: "line"}, link("See all", part === "newest" ? "#newest" : "#")))
 function drawForYou() {
   const at = $("foryou"); at.replaceChildren()
+  if (topic()) { const some = now.best.filter(v => v.liked >= 0 && !v.watched && !begun(v)); return some.length ? grid(at, some, true, now.more.best) : at.append(none()) }
   if (now.claude?.at) at.append(el("p", {className: "soft", textContent: `Claude picked these ${ago(now.claude.at)}.`}))
   if (halfway()) at.append(el("p", {className: "line"}, link(`Carry on with the taste test (${answered()} of ${now.taste.length})`, "#taste")))
   at.prepend(el("div", {id: "pile"})); drawPile()
@@ -196,6 +216,7 @@ function drawPile() {   // on its own, so that the videos below stay as they are
 function drawNewest() {
   const at = $("newest"); at.replaceChildren()
   if (now.newest.length) grid(at, now.newest, false, now.more.newest)
+  else if (topic()) at.append(none())
   else at.append(el("div", {className: "hello"}, el("h2", {textContent: now.channels.length ? "No videos yet" : "You don't follow any channels yet"}), el("p", {className: "soft", textContent: "Everything new from the channels you follow is listed here."}), el("div", {className: "line"}, link("Add channels", "#channels", true))))
 }
 
@@ -542,10 +563,16 @@ keyed($("said").querySelector("summary"), "C")
 $("sought").onkeydown = e => { if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); $("sought").blur() } }   // back to the page, and the words stay
 
 // ---- The page
-function draw() { ({foryou: drawForYou, search: drawSearch, newest: drawNewest, channel: drawChannel, channels: drawChannels, me: drawMe, taste: drawTaste})[part]() }
+function draw() {
+  drawTopics()
+  if (["foryou", "newest"].includes(part) && (now.topic || "") !== topic()) return $(part).replaceChildren(el("p", {className: "soft", role: "status", textContent: "Loading…"}))   // what is here is about something else
+  ;({foryou: drawForYou, search: drawSearch, newest: drawNewest, channel: drawChannel, channels: drawChannels, me: drawMe, taste: drawTaste})[part]()
+}
 async function load(show = true) {   // without show, the page stays as it is, so nothing moves under his hand
   let at, got
-  do { at = changes; got = await api("state?count=" + count) } while (at !== changes)   // something was sent meanwhile, so this may be from before it
+  const about = topic()
+  do { at = changes; got = await api(`state?count=${count}${about && "&topic=" + encodeURIComponent(about)}`) } while (at !== changes)   // something was sent meanwhile, so this may be from before it
+  if (about !== topic()) return   // he chose another one, which is on its way
   if (now && got.page !== now.page && !$("box").open && !unsaved() && !$("which").value.trim()) { location.reload(); return new Promise(() => {}) }   // the app was updated since this page was opened, and the two may not understand each other
   now = {...got, page: now ? now.page : got.page}
   $("away").hidden = !now.away
@@ -575,6 +602,7 @@ addEventListener("hashchange", arrive)
 document.querySelector("header a").onclick = e => { e.preventDefault(); if (location.hash.length > 1) location.hash = ""; else turn() }
 setInterval(() => { if (!document.hidden && !$("box").open && (!now || part === "foryou" && !now.best.length)) load(!now).then(() => part === "foryou" && now.best.length && draw()).catch(() => {}) }, 5000)
 const renew = () => { if (!document.hidden && !$("box").open) load(false).then(() => { if (part === "me" && !$("gone").contains(document.activeElement)) drawMe(); if (part === "foryou" && !$("pile")?.querySelector(".undo")) drawPile() }).catch(() => {}) }
+setInterval(() => { if (!document.hidden && !$("box").open && now?.sorting.left && !now.sorting.trouble && ["foryou", "newest"].includes(part)) load(false).then(drawTopics).catch(() => {}) }, 10000)
 setInterval(renew, 300000); addEventListener("visibilitychange", renew)   // also on coming back to it, as another device may have changed something
 arrive()
 </script>

@@ -684,12 +684,70 @@ titles = lambda found: [v["title"] for v in found]
 class Picking(Running):
     """Only the tests here, on a server that has a key. The stand-in answers, so it costs nothing."""
     def setUp(self):
-        Claude.asked, Claude.say = [], lambda q: said({"number": 0, "text": "About <b>nought</b>"}, {"number": 1, "text": ""}, {"number": 999, "text": "Not there"}) if "or else its description:" in q["messages"][0]["content"] else said(3, 1, 3, 999, -1)
+        Claude.asked, Claude.say = [], lambda q: self.topics(q) if "The topics:" in q["messages"][0]["content"] else said({"number": 0, "text": "About <b>nought</b>"}, {"number": 1, "text": ""}, {"number": 999, "text": "Not there"}) if "or else its description:" in q["messages"][0]["content"] else said(3, 1, 3, 999, -1)
         self.claude = Service(PORT + 4, f"http://127.0.0.1:{PORT + 2}", "watch")
         super().setUp()
 
     def start(self, **env):
         super().start(**{**self.claude.env, "CLAUDE_QUIET": "0.3", **env})
+
+    @staticmethod
+    def topics(q):
+        """Everything is about space, but the second is left out and the third gets a topic that isn't there."""
+        listed = [l for l in q["messages"][0]["content"].split("start of its description:\n")[1].split("\n")]
+        return said(*[{"number": n, "topic": "Nonsense" if n == 2 else "Space"} for n in range(len(listed)) if n != 1], {"number": 999, "topic": "Music"})
+
+    def test_sorts_by_topic(self):
+        self.ready()
+        a = chan("a")
+        SAY["/www.youtube.com/feeds/videos.xml?channel_id=" + a] = 200, "text/xml", feed(a, "A", [(vid(i), f"T{i}", "", i, False) for i in range(5)])
+        follow(a)
+        asked = lambda: [q for _, _, q in Claude.asked if "The topics:" in q["messages"][0]["content"]]
+        until(lambda: not state()["sorting"]["left"])
+        self.assertEqual({q["model"] for q in asked()}, {"claude-haiku-5-5"})
+        self.assertEqual(asked()[0]["output_config"]["format"]["schema"]["properties"]["list"]["items"]["properties"]["topic"]["enum"], list(server.GROUPS))
+        self.assertTrue(all(len(q["messages"][0]["content"].split("start of its description:\n")[1].split("\n")) <= 100 for q in asked()))
+        s, about = state(500), lambda topic, count=500: call("GET", f"/api/state?count={count}&topic={quote(topic)}")[1]
+        self.assertEqual({v["topic"] for v in s["newest"]} - {"Space", "Other"}, set())
+        many, newest = dict(s["topics"]["best"]), dict(s["topics"]["newest"])
+        self.assertEqual((set(many), sum(newest.values()), many["Other"]), ({"Space", "Other"}, 5, self.db("SELECT count(*) FROM topics WHERE topic = 'Other'")[0]))
+        for topic in ("Space", "Other"):
+            got = about(topic)
+            self.assertEqual((got["topic"], len(got["best"]), len({v["id"] for v in got["best"]}), {v["topic"] for v in got["best"]}, len(got["newest"])), (topic, min(500, many[topic]), min(500, many[topic]), {topic}, newest.get(topic, 0)))   # all there is, also from channels he doesn't follow
+            self.assertEqual(got["topics"], s["topics"])
+        self.assertEqual((len(about("Space", 3)["best"]), about("Space", 3)["more"]["best"], about("' OR 1=1")["best"], about("' OR 1=1")["newest"]), (3, True, [], []))
+        gone = about("Space")["best"][0]["id"]
+        post("/api/mark", video=gone, liked=-1)
+        got = about("Space")
+        self.assertEqual((gone in [v["id"] for v in got["best"]], dict(got["topics"]["best"])["Space"]), (False, many["Space"] - 1))
+        times = len(asked())
+        time.sleep(1), state()
+        self.assertEqual(len(asked()), times)   # each once
+        self.db(f"DELETE FROM topics WHERE video = '{vid(0)}'"), self.db(f"UPDATE topics SET topic = 'An old one' WHERE video = '{vid(1)}'")
+        self.assertEqual(state()["sorting"], {"left": 2, "trouble": ""})
+        self.claude.key(False)
+        until(lambda: state()["sorting"] == {"left": 2, "trouble": "nokey"})
+        self.assertTrue(about("Space")["best"])   # what is sorted stays so
+        self.claude.key()
+        until(lambda: not state()["sorting"]["left"])
+
+    def test_sorting_says_why_it_stopped(self):
+        self.stop(), self.db("DELETE FROM settings WHERE name = 'spent'")
+        Claude.say = lambda q: refusal(529, "overloaded_error")
+        self.start()
+        self.ready()
+        until(lambda: state()["sorting"]["trouble"] == "busy")
+        self.assertTrue(state()["sorting"]["left"] and state()["topics"] == {"best": [], "newest": []})
+        self.stop()
+        today = f"{datetime.now(timezone.utc):%F}"
+        self.db("INSERT OR REPLACE INTO settings VALUES ('spent', '" + json.dumps({"day": today, "times": {"pick": 5, "tell": 12, "sort": 40}}) + "')")
+        Claude.asked = []
+        self.start()
+        self.ready()
+        self.assertEqual((state()["sorting"]["trouble"], Claude.asked), ("today", []))
+        self.db("UPDATE settings SET value = '" + json.dumps({"day": today, "times": {"pick": 5, "tell": 12}}) + "' WHERE name = 'spent'")   # as an older version kept it
+        Claude.say = self.topics
+        until(lambda: not state()["sorting"]["left"])
 
     def ready(self):
         until(lambda: not state()["loading"])

@@ -18,6 +18,8 @@ YouTube videos picked for you: from the channels you follow, what you write abou
   liked, refused and watched, and up to 300 videos to choose from. It picks again once a day while the page is in use, and a few minutes after a
   change, at most 5 times a day. What a video is comes from parts of its transcript, or its description if it has none, is written once for the videos on the first pages, and
   is kept. The Claude service keeps it to its month's money, `watch` in `CLAUDE_LIMITS`. Whenever it can't be asked, `rank()` carries on alone.
+- **Topics** are the buttons above For you and Newest. The list is `GROUPS` in `server.py`, and Claude gives each video one of them, from its title, channel and description: once, 100 at a time, while the
+  page is in use. A topic under For you shows all that is here about it, what suits you first. The page says how many are still to be sorted, and why if it stopped.
 - **About me** saves only what changed, so two open devices don't undo each other. If the bio changed on both, it asks which one to keep.
 - **Pictures** come through this server, only from YouTube's picture hosts, and the newest few hundred stay in memory.
 - **Nothing from Google loads until you play something.** Then YouTube's own player opens. YouTube refuses to play without knowing which site
