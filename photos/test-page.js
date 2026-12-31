@@ -1,5 +1,5 @@
-// Opens photos by their address in a real browser. Run by test.sh: node test-page.js ADDRESS PHOTO PHOTO VIDEO
-const { chromium } = require(process.env.PLAYWRIGHT || "playwright"), [url, a, b, film] = process.argv.slice(2)
+// Opens photos by their address in a real browser. Run by test.sh: node test-page.js ADDRESS PHOTO PHOTO VIDEO LIVEPHOTO
+const { chromium } = require(process.env.PLAYWRIGHT || "playwright"), [url, a, b, film, live] = process.argv.slice(2)
 let bad = 0
 const ok = (name, got, want) => { got = JSON.stringify(got); want = JSON.stringify(want); console.log(got === want ? `PASS page: ${name}` : `FAIL page: ${name}: got ${got}, want ${want}`); if (got !== want) bad = 1 }
 ;(async () => {
@@ -24,6 +24,18 @@ const ok = (name, got, want) => { got = JSON.stringify(got); want = JSON.stringi
   await go(film); await open(film); ok("a video plays", await page.locator("#stage video").count(), 1)
   await page.keyboard.press("Escape"); await shut(); await go(film); await open(film)
   ok("the same link works twice", await name(), "clip.mp4"); await page.click("#close"); await shut()
+
+  await page.evaluate(() => { window.moves = []; addEventListener("playing", e => moves.push(e.target.className + (e.target.muted ? " muted" : " aloud")), true) })
+  const still = () => page.waitForFunction(() => document.querySelector("#stage .clip").hidden && document.querySelector("#stage .live").textContent === "◉ Live", null, { timeout: 15000 })
+  await go(live); await open(live); await page.waitForFunction(() => moves.length === 1, null, { timeout: 15000 })
+  const at = s => page.evaluate(s => { const r = document.querySelector("#stage " + s).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round) }, s)
+  ok("a live photo moves, exactly over the still one", await at(".clip"), await at("img"))
+  await still(); ok("then it is still again", await page.locator("#stage img").isVisible(), true)
+  await page.click("#stage .live"); await page.waitForFunction(() => moves.length === 2); await still()
+  ok("without sound by itself, with sound when asked", await page.evaluate(() => moves), ["clip muted", "clip aloud"])
+  await page.route("**/video/*", r => r.abort()); await page.click("#close"); await shut(); await go(live); await open(live)
+  await page.waitForFunction(() => document.querySelector("#stage .live")?.disabled); ok("a moving half that can't play says so", await page.textContent("#stage .live"), "Can't play the live part")
+  await page.unroute("**/video/*"); await page.click("#close"); await shut()
 
   // One the grid hasn't got to: only the first photos are in the list
   await page.route("**/api/photos?page=1", async r => { const got = await (await r.fetch()).json(); await r.fulfill({ json: { ...got, items: got.items.slice(0, 2), next: null } }) })

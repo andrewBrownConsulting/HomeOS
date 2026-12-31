@@ -89,7 +89,8 @@ def seconds(length):
 
 
 def brief(a):
-    return {"id": a["id"], "name": a["originalFileName"], "at": a["localDateTime"], "video": a["type"] == "VIDEO", "seconds": seconds(a.get("duration"))}
+    return {"id": a["id"], "name": a["originalFileName"], "at": a["localDateTime"], "video": a["type"] == "VIDEO", "seconds": seconds(a.get("duration")),
+            "live": a.get("livePhotoVideoId")}   # the moving half of a live photo, which is a hidden video of its own
 
 
 def photos(page, words="", person=""):
@@ -98,7 +99,7 @@ def photos(page, words="", person=""):
         found = engine("POST", "/search/smart", {"query": words[:200], "size": 100})["assets"]
         return {"items": [brief(a) for a in found["items"]], "next": None, "backup": backup_age()}
     who = {"personIds": [person]} if person else {}
-    found = engine("POST", "/search/metadata", {"page": page, "size": 200, "order": "desc", **who})["assets"]
+    found = engine("POST", "/search/metadata", {"page": page, "size": 200, "order": "desc", "visibility": "timeline", **who})["assets"]
     return {"items": [brief(a) for a in found["items"]], "next": int(found["nextPage"]) if found.get("nextPage") else None, "backup": backup_age()}
 
 

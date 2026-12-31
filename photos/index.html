@@ -30,6 +30,10 @@
   dialog nav span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b4b4c0; font-size: 14px; }
   #stage { min-height: 0; display: grid; place-items: center; }
   #stage img, #stage video { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; }
+  #stage { position: relative; }
+  #stage > * { grid-area: 1 / 1; }
+  #stage .clip { object-fit: cover; }
+  #stage .live { position: absolute; top: 10px; left: 10px; background: #000a; }
   #stage:focus { outline: none; }
   #box:has(#stage:fullscreen) nav { visibility: hidden; }   /* so the keys can't reach what is behind it */
   #drop { position: fixed; inset: 12px; z-index: 5; border: 3px dashed #3b82f6; border-radius: 20px; background: #0f0f14e6; display: grid; place-items: center; font-size: 24px; font-weight: 600; pointer-events: none; }
@@ -134,7 +138,7 @@ function draw() {
     const tile = el("button", { className: "tile", onclick: () => show(i) });
     tile.dataset.id = item.id;
     tile.append(picture(item, "thumb"));
-    if (item.video) tile.append(el("i", { textContent: "▶ Video" }));
+    if (item.video || item.live) tile.append(el("i", { textContent: item.video ? "▶ Video" : "◉ Live" }));
     months.get(name).append(tile);
   });
   $("months").replaceChildren(...[...months].flatMap(([name, grid]) => [el("h2", { textContent: name }), grid]));
@@ -271,10 +275,23 @@ async function upload(files) {
   if (failed.length) note(`${parts.join(", ")}, ${failed.length} failed: ${failed[0][0].name} (${failed[0][1]})`, { action: "Try again", run: () => upload(failed.map(f => f[0])), stay: true });
   else note(parts.join(", "));
 }
+function moving(item, still) {   // a live photo: moves once when opened, without sound, and again with sound when asked
+  const clip = el("video", { className: "clip", src: "video/" + item.live, playsInline: true, preload: "auto", hidden: true });
+  const button = el("button", { className: "live", textContent: "◉ Live", title: "Play the live photo" });
+  const rest = () => { clip.hidden = true; button.textContent = "◉ Live"; };
+  clip.onplaying = () => { clip.style.width = still.clientWidth + "px"; clip.style.height = still.clientHeight + "px"; clip.hidden = false; button.textContent = "◉ Playing"; };
+  clip.onended = clip.onpause = rest;
+  clip.onerror = () => { rest(); button.textContent = "Can't play the live part"; button.disabled = true; };
+  const play = muted => { clip.muted = muted; clip.currentTime = 0; clip.play().catch(() => {}); };
+  button.onclick = () => clip.paused ? play(false) : clip.pause();
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) still.addEventListener("load", () => { if (clip.isConnected && clip.paused) play(true); }, { once: true });
+  return [still, clip, button];
+}
 function show(i, item = items[i]) {   // at -1: one that isn't in the list yet
   at = i; current = item;
   if (location.hash) history.replaceState(null, "", "#" + item.id);
-  $("stage").replaceChildren(item.video ? el("video", { src: "video/" + item.id, controls: true, autoplay: true, playsInline: true }) : picture(item, "view"));
+  $("stage").replaceChildren(...item.video ? [el("video", { src: "video/" + item.id, controls: true, autoplay: true, playsInline: true })]
+    : item.live ? moving(item, picture(item, "view")) : [picture(item, "view")]);
   $("name").textContent = item.name; $("save").href = "original/" + item.id;
   ends();
   if (!$("box").open) $("box").showModal();
@@ -308,7 +325,7 @@ $("box").onclose = () => {
   bare(); $("stage").replaceChildren(); tileOf(items[at])?.focus(); again();   // back to the photo he got to
 };
 $("prev").onclick = () => step(-1); $("next").onclick = () => step(1);
-const viewing = () => $("box").open, film = () => viewing() && $("stage").querySelector("video");
+const viewing = () => $("box").open, film = () => viewing() && $("stage").querySelector("video:not(.clip)"), live = () => viewing() && $("stage").querySelector(".live:enabled");
 const seek = by => { const v = film(); v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + by)); };
 const full = () => (document.fullscreenElement ? document.exitFullscreen() : $("stage").requestFullscreen?.())?.catch(() => {});
 if (window.keys) {
@@ -318,6 +335,7 @@ if (window.keys) {
     { key: ["ArrowLeft", "p"], does: "Previous photo", run: () => step(-1), when: viewing },
     { key: ["ArrowRight", "n"], does: "Next photo", run: () => step(1), when: viewing },
     { key: [" ", "k"], does: "Play or pause", run: e => { const v = film(); if (e.key === " " && e.target === v) return false; v.paused ? v.play().catch(() => {}) : v.pause(); }, when: film },
+    { key: [" ", "k"], does: "Play the live photo", run: () => live().click(), when: live },
     { key: "j", does: "Back 10 seconds", run: () => seek(-10), when: film },
     { key: "l", does: "Forward 10 seconds", run: () => seek(10), when: film },
     { key: "m", does: "Sound on or off", run: () => { film().muted = !film().muted; }, when: film },
