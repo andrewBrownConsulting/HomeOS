@@ -94,6 +94,22 @@ tool() { curl -s -m 20 -X POST ${3:+-H "$3"} -H 'MCP-Protocol-Version: 2026-07-2
 ok "the assistant can look, and gets whole addresses" "$(tool tools/list '' 'X-HomeOS: 1' | grep -c '"readOnlyHint": true') $(tool tools/call holiday 'X-HomeOS: 1' | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]; i=json.loads(r["content"][0]["text"])[0]; print(i["kind"], i["open"].split("#")[0])')" "1 Photo ${BASE_PATH:-}/"
 ok "but only from the site" "$(tool tools/list '' | grep -c 'Not available')" 1
 ok "search: only on this machine" "$(code -H 'Host: evil.example' "$U/api/find?q=canon") $(code -H 'Host: evil.example' $U/api/photo/$F)" "403 403"
+# A live photo: a photo and a short video that belong together. Only the photo is in the grid, and it knows its video.
+docker compose exec -T immich ffmpeg -loglevel error -f lavfi -i testsrc=duration=2:size=640x480:rate=24 -pix_fmt yuv420p -f mp4 -movflags frag_keyframe+empty_moov - > "$T/half.mp4"
+docker compose exec -T immich ffmpeg -loglevel error -f lavfi -i testsrc=duration=1:size=640x480 -frames:v 1 -f image2pipe -c:v mjpeg - > "$T/still.jpg"
+N=$(count); LP=$(put "$T/still.jpg" live.jpg 1690000000000 | field id); LV=$(put "$T/half.mp4" live.mov 1690000000000 | field id)
+for _ in $(seq 40); do [ "$(code $U/view/$LP)" = 200 ] && break; sleep 1; done
+docker compose exec -T app python - "$LP" "$LV" <<'P'
+import json, sys, urllib.request
+def ask(method, path, body, **headers):
+    return json.load(urllib.request.urlopen(urllib.request.Request("http://immich:2283/api" + path, json.dumps(body).encode(), {"Content-Type": "application/json", **headers}, method=method)))
+me = json.load(open("/state/engine.json"))
+token = ask("POST", "/auth/login", {"email": me["email"], "password": me["password"]})["accessToken"]
+ask("PUT", "/assets/" + sys.argv[1], {"livePhotoVideoId": sys.argv[2]}, Authorization="Bearer " + token)
+P
+ok "live photo: one more in the grid, not two" "$(count)" $((N + 1))
+ok "live photo: it knows its moving half" "$(curl -s -m 20 $U/api/photo/$LP | field live) $(curl -s -m 20 $U/api/photo/$A | field live)" "$LV None"
+ok "live photo: which plays" "$(code -H 'Range: bytes=0-99' $U/video/$LV)" 206
 # What is in a photo, and people. The photos are drawings, so there is nobody to find. The first time, the models have to be fetched.
 looks() { curl -s -m 60 -G --data-urlencode "q=$1" $U/api/photos | python3 -c 'import json,sys;print(len(json.load(sys.stdin).get("items",[])))'; }
 for _ in $(seq 60); do [ "$(looks 'colourful stripes')" -gt 0 ] 2>/dev/null && break; sleep 2; done
@@ -115,11 +131,11 @@ ok "status: a stuck database is told, not waited for" "$(curl -s -m 150 $U/api/s
 docker compose unpause db >/dev/null 2>&1; sleep 4
 ok "status: and fine again" "$(state)" "Library:ok Previews:ok Videos:ok Search:ok Faces:ok Space:ok"
 ok "other sites can't name anyone" "$(code -X POST -d '{"name":"x"}' $U/api/person/$P)" 403
-if node -e 'require(process.env.PLAYWRIGHT || "playwright")' 2>/dev/null; then node test-page.js $U/ $F $A $V || bad=1; else echo "The page was NOT checked: node or Playwright is missing"; fi
+if node -e 'require(process.env.PLAYWRIGHT || "playwright")' 2>/dev/null; then node test-page.js $U/ $F $A $V $LP || bad=1; else echo "The page was NOT checked: node or Playwright is missing"; fi
 ok "other sites can't change anything" "$(code -X POST $U/api/delete/$A)" 403
 ok "only opens on this machine" "$(code -H 'Host: evil.example' $U/api/photos)" 403
 docker compose restart app >/dev/null 2>&1; up
-ok "photos survive a restart" "$(count)" 13
+ok "photos survive a restart" "$(count)" 14
 ok "and can be found at once" "$(hits canon open)" "#$F"
 [ $bad = 0 ] || docker compose logs --tail 15 app
 exit $bad
