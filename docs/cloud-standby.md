@@ -1,6 +1,6 @@
 # HomeOS in the cloud (Cloudflare + Anthropic API)
 
-Status: **direction chosen, local prototype only.** Nothing deployed; no Cloudflare resource created; no DNS or plan changes.
+Status: **live in stub mode on the free plan, behind Cloudflare Access** (2026-12-28). See "Deployed state" and "Access gate".
 
 ## Direction (chosen by Andy)
 
@@ -55,13 +55,13 @@ Open check: confirm on first deploy that `x-homeos-origin: home` is returned wit
 
 ## Deployed state (2026-12-28, free plan, stub mode)
 
-- D1 `homeos`, R2 `homeos-images`, Worker `homeos-cloud` (https://homeos-cloud.andrewbrownconsult.workers.dev), `MODEL_MODE="stub"`.
+- D1 `homeos`, R2 `homeos-images`, Worker `homeos-cloud` (no public URL; reached only through the failover's service binding), `MODEL_MODE="stub"`.
 - Failover Worker `homeos-failover` on https://os.andrewb.site. Header `x-homeos-origin` shows `home` or `cloud`; `?force=cloud` simulates home down. Verified both.
 - Real Anthropic calls stay off until Andy says so (set `MODEL_MODE = "anthropic"`, redeploy).
 
-## Access gate (decision)
+## Access gate (live 2026-12-28)
 
-The Worker password login was dropped before deploy. `os.andrewb.site` will be protected by **Cloudflare Access** (limited to Andy's email). `MODEL_MODE` stays "stub" until Access is verified and Andy approves real calls.
+The Worker password login was dropped before deploy. `os.andrewb.site` is behind the **Cloudflare Access** app "HomeOS cloud (os)", using the reusable onboarding email policy (same rule as the per-app "Andy" policies, which cannot be reused). Verified without a login: `/`, `/demo?force=cloud`, `/api/history` and `POST /api/ask` all redirect to the Access login. `homeos.andrewb.site` (the home origin) is not covered by Access; it shows its own HomeOS username/password form, which is not in this repo. The failover passes that page through, so expect it after the Access login while home is up. `MODEL_MODE` stays "stub" until Andy approves real calls.
 
 ## Real model switch (built, tested with a mock, OFF in production)
 
@@ -70,9 +70,13 @@ The Worker password login was dropped before deploy. `os.andrewb.site` will be p
 - Tests (`cloud/`): `bash test/real-mode.test.sh` (mock Anthropic server, no key, no network) and `bash test/failover.test.sh` (fake home origin, kill it, expect `x-homeos-origin: cloud`). Both pass.
 - Go-live checklist, in order: Access verified on `os.andrewb.site` (unauthenticated request redirects to the Access login) -> workers.dev disabled -> Anthropic console spend limit set -> Andy says yes -> set `MODEL_MODE`, redeploy -> one real call.
 
-## Closing the workers.dev bypass (written, not deployed)
+## Closing the workers.dev bypass (deployed 2026-12-28)
 
-Access covers only `os.andrewb.site`. To stop `homeos-cloud.*.workers.dev` being a public, unguarded route to `/api/ask`: add the `CLOUD` service binding in `failover/wrangler.toml` (commented block there), set `workers_dev = false` and `preview_urls = false` in `wrangler.toml`, deploy the failover first, then the cloud Worker. The failover code already prefers the binding when present.
+Access covers only `os.andrewb.site`, so `homeos-cloud.*.workers.dev` would have been a public, unguarded route to `/api/*`. The config now has the `CLOUD` service binding in `failover/wrangler.toml` and `workers_dev = false`, `preview_urls = false` in `wrangler.toml`. `test/failover.test.sh` proves the binding is used (the public cloud URL is a dead port there). Deploy the failover first, then the cloud Worker, from `cloud/`:
+
+1. `npx wrangler deploy -c failover/wrangler.toml`
+2. `npx wrangler deploy`
+3. Check: the workers.dev and version preview URLs return 404 (verified), and `https://os.andrewb.site/api/health` answers `{"ok":true}` once logged in (not yet checked).
 
 ## Data replication and lease plan (design, nothing built)
 

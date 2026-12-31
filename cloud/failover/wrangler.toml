@@ -1,4 +1,4 @@
-# Not deployed. Fill in after the cloud Worker exists (see docs/cloud-standby.md).
+# Live on os.andrewb.site, behind Cloudflare Access (see docs/cloud-standby.md).
 name = "homeos-failover"
 main = "index.ts"
 compatibility_date = "2026-12-01"
@@ -10,7 +10,7 @@ HOME_ORIGIN = "https://homeos.andrewb.site"   # existing tunnel route -> 127.0.0
 CLOUD_ORIGIN = "https://homeos-cloud.andrewbrownconsult.workers.dev"
 TIMEOUT_MS = "2000"
 
-# Private path to the cloud Worker (enable together with workers_dev = false in ../wrangler.toml; see docs).
-# [[services]]
-# binding = "CLOUD"
-# service = "homeos-cloud"
+# Private path to the cloud Worker, whose workers.dev URL is off. Deploy this Worker before ../wrangler.toml.
+[[services]]
+binding = "CLOUD"
+service = "homeos-cloud"
