@@ -65,6 +65,15 @@ Staying at home: Videos and Alfred's AI, which are too heavy for the small serve
 - [x] **Haiku describes the videos**, Opus still picks them. Live
 - [x] Measure memory with everything running: 1.9 of 3.8 GB used on 29 December 2026, with a backup and a music check going on. Calendar and Contacts use about 30 MB. Mail should fit; measure again after it
 
+**Next: apps that work together**
+
+Most systems keep every app shut in on itself. Here they are all Andy's, so they can share. Each app answers the same small questions about
+what it holds, and the page asks them all and mixes the answers, as What's new does already. The apps still can't reach each other.
+
+- [ ] **One search box** on top of every page: photos, notes, files, books, podcasts, songs, videos, news, events and contacts at once. First, as the other two build on it
+- [ ] **Timeline**: a day on one page, with its photos, events, notes, and what was played, watched and read. Apps that don't note when something was played need to start doing so
+- [ ] **People**: a contact also shows their events, the notes that name them, and their photos. Photos needs a way to know who is in them: tagged by hand, or by faces, if that fits on the small server
+
 An app is done when it opens only after login, survives a server restart, is in the nightly backup, and has been restored
 from that backup once.
 
