@@ -17,6 +17,8 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 - [x] **Shared server** (`server/`): one tunnel, login check, backup and setup script for every app, taken from `photos/server/`. Branch `homeos-shared-server-fixes`
 - [x] **Music** (in its own private repo): the Home Music app, starting empty and filled by uploading songs and folders on the page. Its downloaders stay off. Live, branch `homeos-site` there
 - [x] **Videos** (`watch/`): your YouTube channels, a bio and a taste test become a list of videos picked for you. Live, branch `homeos-live`
+- [x] **Movies** (`movies/`): upload your own movies on the page, in pieces that go on after a lost connection, and watch them there. Live
+  - [ ] Subtitles, and converting older formats such as DivX, which is too heavy for this server
 - [x] **Podcasts page**: listening now, then new episodes, with your shows on their own page, and chapters. Live
 - [x] **Videos, more**: full screen, sponsored parts skipped, your own pace with the transcript, up to 4× with a small Chrome extension, search with channels to follow, comments, and a pile of videos to carry on with. Live
 - [x] **Front page**: how full the Storage Box is, and What's new on its own page, across news, videos and podcasts. Live

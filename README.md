@@ -7,7 +7,7 @@ Everything that runs the house. Plan for merging with PhoneOS: [ROADMAP.md](ROAD
 | `home-assistant/` | Home Assistant config + local add-ons (submodule) | HA VM (192.168.1.216) |
 | `home-music/` | Home Music + Navidrome + slskd, one Docker package (submodule) | ubuntu-server (192.168.1.158) |
 | `tv-ready/` | HA add-on that converts media for the Philips TV (submodule) | HA VM |
-| `hub/`, `photos/`, `keep/`, `shelf/`, `music/`, `watch/`, `paper/`, `agenda/` | The HomeOS site: Home, Photos, Notes and Files, Books and Podcasts, Music, Videos, News, Calendar and Contacts. One folder per app | Cloud server |
+| `hub/`, `photos/`, `keep/`, `shelf/`, `music/`, `watch/`, `movies/`, `paper/`, `agenda/` | The HomeOS site: Home, Photos, Notes and Files, Books and Podcasts, Music, Videos, Movies, News, Calendar and Contacts. One folder per app | Cloud server |
 | `server/` | Runs those apps on one server, behind one login, with backups | Cloud server |
 | `homelab-addons/` | explo, get_a_song, slskd add-ons | ubuntu-server |
 | `~/LocalStorage/mediaOS` | mediaOS daily YouTube mix at media.andrewb.site (Next.js, Docker, port 3400; deploy with its `deploy.sh`) | ubuntu-server (192.168.1.158) |

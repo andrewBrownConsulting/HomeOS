@@ -1,0 +1,20 @@
+# HomeOS Movies: your own films, uploaded from the browser and watched there. Start: docker compose up -d   Open: http://localhost:3700
+name: homeos-movies
+services:
+  movies:
+    build: .
+    image: homeos-movies
+    restart: unless-stopped
+    ports: ["127.0.0.1:${PORT:-3700}:3700"]
+    environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}", BASE_PATH: "${BASE_PATH:-}" }   # set only on the server, behind the Cloudflare login
+    # It runs as root, as only root can write to a Storage Box, but without root's usual powers
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    volumes:
+      - data:/data   # titles, places and pictures
+      # The films. On the server this is a network drive
+      - { type: bind, source: "${FILES_DIR:-./files}", target: /files, bind: { propagation: "${FILES_MOUNT:-rslave}", create_host_path: true } }
+    cpus: 1   # getting a film ready must not slow the other apps down
+    mem_limit: 512m   # idles near 25 MB; one picture out of a 4K film needs a few hundred for a moment
+
+volumes: { data: }

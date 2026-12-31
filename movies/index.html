@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0f14">
+<title>Movies</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0f0f14; color: #fff; font: 16px/1.4 system-ui, -apple-system, Roboto, sans-serif; }
+  header { position: sticky; top: var(--tabs, 0px); z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 12px max(16px, env(safe-area-inset-left)); background: #0f0f14ee; }
+  h1 { font-size: 22px; margin: 0; flex: 1; }
+  h2 { font-size: 16px; font-weight: 600; margin: 28px 0 10px; }
+  button, .button { font: inherit; font-weight: 600; min-height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
+  .main { background: #3b82f6; color: #0b0b10; }
+  :focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+  main { padding: 0 16px 80px; }
+  .soft { color: #b4b4c0; font-size: 14px; }
+  #find { flex: 1; min-width: 0; max-width: 420px; font: inherit; min-height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: #1c1c26; color: #fff; }
+  @media (max-width: 620px) { #find { order: 1; flex: 0 0 100%; max-width: none; } }
+  .tabs h1 { visibility: hidden; }
+  #state { order: 2; flex: 0 0 100%; min-height: 36px; padding: 0; background: none; border-radius: 8px; font-size: 14px; font-weight: 500; color: #b4b4c0; gap: 8px; text-align: left; }
+  .mark { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font: 700 12px/1 system-ui; color: #0b0b10; background: #4ade80; }
+  .busy .mark { background: #93c5fd; } .bad .mark { background: #fca5a5; } #state.bad, .bad .why { color: #fca5a5; }
+  #way, #parts, #bin { list-style: none; margin: 0; padding: 0; }
+  #way li { padding: 14px 16px; margin-bottom: 8px; border-radius: 14px; background: #1c1c26; }
+  .line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; } .line > div { flex: 1 1 220px; min-width: 0; } .line b { display: block; overflow-wrap: anywhere; }
+  progress { display: block; width: 100%; height: 8px; margin-top: 10px; border: 0; border-radius: 4px; overflow: hidden; background: #2a2a36; appearance: none; -webkit-appearance: none; accent-color: #3b82f6; }
+  progress::-webkit-progress-bar { background: #2a2a36; } progress::-webkit-progress-value { background: #3b82f6; } progress::-moz-progress-bar { background: #3b82f6; }
+  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 44vw), 1fr)); gap: 20px 14px; }
+  .film { display: block; width: 100%; min-height: 0; padding: 0; background: none; border-radius: 12px; text-align: left; }
+  .film > span { display: block; } .pic { position: relative; aspect-ratio: 16/9; border-radius: 12px; overflow: hidden; background: #1c1c26; }
+  .pic img { width: 100%; height: 100%; object-fit: cover; display: block; } .pic i { position: absolute; left: 0; bottom: 0; height: 4px; background: #3b82f6; }
+  .film b { display: block; margin-top: 8px; overflow-wrap: anywhere; } .film .soft { font-weight: 400; }
+  #empty { display: grid; place-items: center; min-height: 55vh; text-align: center; color: #b4b4c0; } #empty b { font-size: 22px; color: #fff; }
+  #bin li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; } #bin span { flex: 1 1 200px; overflow-wrap: anywhere; }
+  summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: #b4b4c0; } details { margin-top: 32px; }
+  #note { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 6; width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 14px; background: #2a2a36; box-shadow: 0 8px 30px #0009; }
+  dialog { border: 0; color: #fff; }
+  #box { padding: 0; margin: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; background: #000; } #box[open] { display: grid; grid-template-rows: auto 1fr; }
+  #box nav { display: flex; gap: 8px; padding: 10px; align-items: center; } #box nav b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  #stage { min-height: 0; display: grid; place-items: center; } #stage video { width: 100%; height: 100%; min-height: 0; object-fit: contain; } #stage p { max-width: 50ch; padding: 20px; text-align: center; }
+  @media (max-width: 620px) { #box nav { flex-wrap: wrap; } #box nav b { flex: 1 0 60%; } #box nav button, #box nav .button { padding: 0 12px; font-size: 15px; } }
+  #states { margin: auto; width: min(460px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 20px; border-radius: 20px; background: #1c1c26; } #states::backdrop { background: #000b; } #states h2 { margin: 0 0 12px; font-size: 20px; }
+  #parts li { display: grid; grid-template-columns: 20px 1fr; gap: 0 12px; margin-bottom: 12px; } #parts span:last-child { grid-column: 2; overflow-wrap: anywhere; }
+  #drop { position: fixed; inset: 12px; z-index: 5; border: 3px dashed #3b82f6; border-radius: 20px; background: #0f0f14e6; display: grid; place-items: center; font-size: 24px; font-weight: 600; pointer-events: none; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<!-- tabs -->
+<header><h1>Movies</h1><input type="search" id="find" placeholder="Search your movies" aria-label="Search your movies" hidden><button class="main" id="add">Upload</button><button id="state" aria-haspopup="dialog"><span class="mark">…</span><span role="status">Checking status</span></button></header>
+<input type="file" id="pick" multiple accept="video/*,.mkv,.avi,.m4v,.mov,.ts,.m2ts,.mpg,.wmv,.flv,.webm" hidden>
+<main>
+  <section id="coming" aria-label="On their way" hidden><ul id="way"></ul><p class="soft" id="stay" hidden>Keep this page open until the upload is done. To use another tab of HomeOS meanwhile, open it in a new window.</p></section>
+  <div id="empty" hidden><div><b>No movies yet</b><p>Drop movie files here, or choose some.</p><button class="main" id="first">Choose movies</button></div></div>
+  <div id="grid"></div><p id="none" hidden>No movies found</p>
+  <details id="gone" hidden><summary>Deleted movies</summary><ul id="bin"></ul></details>
+</main>
+<div id="drop" hidden>Drop to upload</div>
+<div id="note" role="alert" hidden></div>
+<dialog id="box" aria-label="Movie"><nav><button id="close">Close</button><b id="name"></b><button id="rename">Rename</button><a class="button" id="save" download>Download</a><button id="delete">Delete</button></nav><div id="stage" tabindex="-1" autofocus></div></dialog>
+<dialog id="states" aria-labelledby="stateshead"><h2 id="stateshead">Status</h2><ul id="parts"></ul><button id="statesclose">Close</button></dialog>
+<script>
+const $ = id => document.getElementById(id), el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
+const PIECE = 16 * 2 ** 20   // Cloudflare refuses anything over 100 MB in one go, and a lost piece is sent again
+let movies = [], gone = [], parts = [], days = 7, late = false, noteTimer, timer, current = null
+const size = n => n < 1e9 ? Math.max(1, Math.round(n / 1e6)) + " MB" : (n / 1e9).toFixed(1) + " GB"
+const long = s => { const m = Math.round(s / 60); return m < 1 ? "Under a minute" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min` }
+const pause = ms => new Promise(r => setTimeout(r, ms))
+function note(text) { ($("box").open ? $("box") : document.body).append($("note")); $("note").textContent = text; $("note").hidden = false; clearTimeout(noteTimer); noteTimer = setTimeout(() => $("note").hidden = true, 7000) }
+
+class Refused extends Error { constructor(code, body) { super(body.error || "Something went wrong"); this.code = code; this.body = body } }
+async function api(path, body) {
+  let r
+  try { r = await fetch("api/" + path, {redirect: "manual", ...body && {method: "POST", headers: {"X-HomeOS": "1"}, body: JSON.stringify(body)}}) } catch { throw Error("Connection lost") }
+  if (r.type === "opaqueredirect") throw Object.assign(Error("You've been signed out. Sign in to HomeOS in a new window"), {out: true})
+  const got = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Refused(r.status, got)
+  return got
+}
+const act = async (path, body = {}) => { try { await api(path, body); await load(); return true } catch (e) { note(e.message); return false } }
+
+// ---- Uploads. One file after the other, in pieces. The server knows how far each one is, so any of them can go on later
+let queue = [], sending = null, wake = null
+const mine = id => [sending, ...queue].find(u => u && u.id === id)
+function add(files) {
+  for (const file of files) {
+    if ([sending, ...queue].some(u => u && u.file.name === file.name && u.file.size === file.size)) continue
+    queue.push({file, got: 0, sent: 0, why: "", id: null, bad: false, stop: false, from: 0, since: 0})
+  }
+  draw(); run()
+}
+function send(u, blob) {
+  return new Promise((done, fail) => {
+    const x = u.x = new XMLHttpRequest()
+    x.open("POST", `api/piece/${u.id}?from=${u.got}`); x.setRequestHeader("X-HomeOS", "1"); x.timeout = 600000
+    x.upload.onprogress = e => { u.sent = Math.min(e.loaded, blob.size); tick(u) }
+    x.onload = () => { let b = {}; try { b = JSON.parse(x.responseText) } catch {} x.status === 200 && "got" in b ? done(b) : b.error ? fail(new Refused(x.status, b)) : fail(Error("Connection lost")) }
+    x.onerror = x.ontimeout = x.onabort = () => fail(Error("Connection lost"))
+    x.send(blob)
+  })
+}
+async function whole(u) {
+  let tries = 0
+  while (!u.stop) {
+    try {
+      if (!u.id || tries) {
+        const b = await api("begin", {name: u.file.name, size: u.file.size, modified: u.file.lastModified})
+        u.id = b.id; u.got = b.got
+        if (b.done) return tries || u.since ? "" : `${u.file.name} is already here`
+      }
+      if (!u.since) { u.since = Date.now(); u.from = u.got }
+      const b = await send(u, u.file.slice(u.got, u.got + PIECE))
+      u.got = b.got; u.sent = 0; u.why = ""; tries = 0; tick(u)
+      if (b.done) return ""
+    } catch (e) {
+      u.sent = 0
+      if (u.stop) return ""
+      if (e instanceof Refused) {
+        if (e.code === 409 && typeof e.body.got === "number" && !e.body.done && tries < 5) { u.got = e.body.got; tries++; continue }
+        if (![409, 502, 503, 504, 520, 521, 522, 523, 524, 530].includes(e.code)) throw e
+      } else if (!e.out) {   // a file that was changed or moved away can't be read any more, which looks the same as a lost connection
+        try { await u.file.slice(u.got, u.got + 1).arrayBuffer() } catch { throw Error("This file can't be read any more. Choose it again to carry on") }
+      }
+      u.why = e.message + ". Trying again by itself"
+      draw(); await Promise.race([pause(Math.min(2000 * 2 ** tries++, 30000)), new Promise(r => u.now = r)])
+    }
+  }
+}
+async function run() {
+  if (sending) return
+  while (sending = queue.find(u => !u.bad)) {
+    queue.splice(queue.indexOf(sending), 1); awake(); draw()
+    const u = sending
+    try { const said = await whole(u); if (said) note(said) } catch (e) { u.bad = true; u.why = e.message; queue.push(u) }
+    await load()
+  }
+  sending = null; awake(); draw()
+}
+async function awake() {   // a sleeping computer uploads nothing
+  if (sending && !wake && !document.hidden) { try { wake = await navigator.wakeLock?.request("screen"); wake?.addEventListener("release", () => wake = null) } catch {} }
+  if (!sending && wake) wake.release()
+}
+function cancel(u) { u.stop = true; u.x?.abort(); u.now?.(); queue = queue.filter(q => q !== u); draw(); if (u.id) forget(u.id) }
+async function forget(id) { for (let i = 0; i < 5; i++) { try { await api("delete/" + id, {}); break } catch (e) { if (e.code !== 409) { if (e.code !== 404) note(e.message); break } await pause(1500) } } load() }   // the last piece may still be on its way
+addEventListener("beforeunload", e => { if (sending) e.preventDefault() })
+addEventListener("online", () => sending?.now?.())
+const rate = u => { const s = (Date.now() - u.since) / 1000, n = u.got + u.sent - u.from; if (!u.since || s < 5 || n <= 0) return ""; const left = (u.file.size - u.got - u.sent) / (n / s); return `, about ${left < 90 ? "a minute" : long(left)} left` }
+const told = u => u.why || `${Math.floor(100 * (u.got + u.sent) / u.file.size)}% of ${size(u.file.size)}${rate(u)}`
+function tick(u) { if (u.said) { u.said.textContent = told(u); u.bar.value = (u.got + u.sent) / u.file.size } headline() }
+
+// ---- What is on its way, being made ready, or went wrong
+function row(key, title, text, {bad, done, buttons = []}) {
+  const said = el("span", {className: "soft why", textContent: text}), li = el("li", {className: bad ? "bad" : ""}, el("div", {className: "line"}, el("div", {}, el("b", {textContent: title}), said), ...buttons.map(([name, run, link]) => link ? el("a", {className: "button", textContent: name, href: link}) : el("button", {textContent: name, onclick: run}))))
+  li.dataset.key = key
+  const bar = el("progress", {max: 1}); if (done !== undefined) { if (done !== null) bar.value = done; bar.ariaLabel = "Progress of " + title; li.append(bar) }
+  return Object.assign(li, {said, bar})
+}
+function draw() {
+  const on = document.activeElement, had = on?.closest?.("[data-key]")?.dataset.key, which = on?.textContent
+  const ours = [sending, ...queue].filter(Boolean)
+  const list = ours.map(u => {
+    const li = row("u" + u.file.name, movies.find(m => m.id === u.id)?.title || u.file.name, u === sending || u.bad ? told(u) : "Waiting its turn", {bad: u.bad || u.why, done: u.bad ? undefined : (u.got + u.sent) / u.file.size,
+      buttons: [...(u.bad ? [["Try again", () => { u.bad = false; u.why = ""; u.since = 0; draw(); run() }]] : []), ["Cancel", () => cancel(u)]]})
+    u.said = u === sending ? li.said : null; u.bar = li.bar; return li
+  })
+  for (const m of movies.filter(m => m.state !== "ready" && !mine(m.id))) {
+    const share = m.got / m.size, remove = ["Delete", () => { if (confirm(`Delete ${m.title}?`)) act("delete/" + m.id) }]
+    list.push(m.state === "coming" ? m.going ? row(m.id, m.title, `${Math.floor(100 * share)}% of ${size(m.size)}, from another page or device`, {done: share})
+        : row(m.id, m.title, `Stopped at ${Math.floor(100 * share)}% of ${size(m.size)}. Choose ${m.name} again to carry on from there`, {bad: true, done: share, buttons: [["Choose file", () => $("pick").click()], remove]})
+      : m.state === "failed" ? row(m.id, m.title, m.why, {bad: true, buttons: [["Try again", () => act("retry/" + m.id)], ["Download", null, `film/${m.id}?save=1`], remove]})
+      : row(m.id, m.title, m.state === "waiting" ? "Uploaded. Waiting to be made ready" : `Getting it ready to play, ${Math.floor(100 * m.done)}%`, {done: m.state === "working" ? m.done : null}))
+  }
+  $("way").replaceChildren(...list); $("coming").hidden = !list.length; $("stay").hidden = !sending
+  const words = $("find").value.toLowerCase().split(/\s+/).filter(Boolean), ready = movies.filter(m => m.state === "ready"), some = ready.filter(m => words.every(w => m.title.toLowerCase().includes(w)))
+  $("find").hidden = ready.length < 6 && !words.length; $("none").hidden = !words.length || some.length > 0; $("empty").hidden = late === false || ready.length > 0 || list.length > 0
+  $("grid").replaceChildren(...some.map(m => {
+    const pic = el("span", {className: "pic"}); if (m.picture) pic.append(el("img", {src: "picture/" + m.id, alt: "", loading: "lazy"})); if (m.place) { const i = el("i"); i.style.width = 100 * m.place / m.long + "%"; pic.append(i) }
+    const b = el("button", {className: "film", onclick: () => open(m)}, pic, el("b", {textContent: m.title}), el("span", {className: "soft", textContent: [m.place ? `${long(m.long - m.place)} left` : long(m.long), m.height >= 2000 ? "4K" : m.height >= 700 ? "HD" : "", !m.place && m.watched ? "Watched" : "", shows(m) ? "" : "Not in this browser"].filter(Boolean).join(" · ")})); b.dataset.key = m.id; return b
+  }))
+  $("gone").hidden = !gone.length
+  $("bin").replaceChildren(...gone.map(m => { const li = el("li", {}, el("span", {textContent: m.title}, ), el("span", {className: "soft", textContent: `Goes for good in ${Math.max(1, Math.ceil(days - (Date.now() / 1000 - m.gone) / 86400))} days`}), el("button", {textContent: "Put back", onclick: () => act("restore/" + m.id)}), el("button", {textContent: "Delete now", onclick: () => { if (confirm(`Delete ${m.title} for good? This can't be undone.`)) act("wipe/" + m.id) }})); li.dataset.key = "g" + m.id; return li }))
+  if (had) { const box = [...document.querySelectorAll("[data-key]")].find(e => e.dataset.key === had); (box?.matches("button") ? box : [...box?.querySelectorAll("button, a") || []].find(b => b.textContent === which))?.focus({preventScroll: true}) }
+  headline()
+}
+
+// ---- The status line, always in view
+const MARK = {ok: "✓", busy: "…", bad: "!"}, SAYS = {ok: "Working", busy: "In progress", bad: "Needs attention"}
+function headline() {
+  let all = parts
+  const failed = queue.find(u => u.bad), u = sending
+  if (failed || u) {   // this page knows more about its own uploads than the server does
+    const own = failed ? {state: "bad", text: `${failed.file.name}: ${failed.why}`} : {state: u.why ? "bad" : "busy", text: `${u.file.name}, ${told(u)}${queue.length ? `, and ${queue.length} waiting` : ""}`}
+    all = [{name: "Uploads", ...own}, ...parts.filter(p => p.name !== "Uploads")]
+  }
+  if (!all.length) return
+  const worst = all.find(p => p.state === "bad") || all.find(p => p.state === "busy"), state = worst?.state || "ok", said = $("state").querySelector("[role=status]"), line = worst ? `${worst.name}: ${worst.text}` : "Everything is working"
+  $("state").className = state; $("state").querySelector(".mark").textContent = MARK[state]; if (said.textContent !== line) said.textContent = line
+  $("parts").replaceChildren(...all.map(p => { const mark = el("span", {className: "mark", textContent: MARK[p.state]}); mark.setAttribute("role", "img"); mark.ariaLabel = SAYS[p.state]; return el("li", {className: p.state}, mark, el("b", {textContent: p.name}), el("span", {className: "soft why", textContent: p.text})) }))
+}
+async function load() {
+  clearTimeout(timer)
+  try { const got = await api("movies"); ({movies, gone, parts, days} = got); late = true }
+  catch (e) { parts = [{name: "Movies", state: "bad", text: e.out ? e.message : "Can't be reached. Trying again"}] }
+  draw()
+  if (!document.hidden) timer = setTimeout(load, parts.some(p => p.state !== "ok") || $("states").open ? 4000 : 30000)
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { load(); awake() } else keep() })
+$("state").onclick = () => { $("states").showModal(); load() }; $("statesclose").onclick = () => $("states").close()
+
+// ---- Watching
+const probe = el("video"), shows = m => m.video !== "hevc" || !!probe.canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"')
+let kept = 0
+const film = () => $("box").open && $("stage").querySelector("video")
+function open(m) {
+  current = m; $("name").textContent = m.title; $("save").href = `film/${m.id}?save=1`; document.title = m.title
+  const cant = why => $("stage").replaceChildren(el("p", {textContent: why}))
+  if (!shows(m)) cant("This movie's picture is in HEVC, which this browser can't show. Try Safari or another device, or download it.")
+  else {
+    const v = el("video", {src: "film/" + m.id, controls: true, autoplay: true, playsInline: true}); let begun = false
+    v.onloadedmetadata = () => { if (!begun && m.place) v.currentTime = m.place; begun = true }
+    v.onerror = () => { if (v.error?.code === 2) { note("Connection lost. Open the movie again to carry on"); keep() } else cant("This movie can't be played right now. Check the status, or download it.") }
+    v.ontimeupdate = () => { if (Math.abs(v.currentTime - kept) > 10) keep() }; v.onpause = v.onended = () => keep()
+    kept = m.place; $("stage").replaceChildren(v)
+  }
+  if (location.hash !== "#play/" + m.id) history.replaceState(null, "", "#play/" + m.id)
+  if (!$("box").open) $("box").showModal()
+}
+function keep() {
+  const v = $("stage").querySelector("video"); if (!v || !current || !v.duration || v.currentTime < 5) return
+  kept = v.currentTime; current.place = kept > current.long * .97 - 5 ? 0 : kept
+  fetch("api/place/" + current.id, {method: "POST", keepalive: true, headers: {"X-HomeOS": "1"}, body: JSON.stringify({at: Math.min(kept, current.long)})}).catch(() => {})
+}
+addEventListener("pagehide", keep)
+$("close").onclick = () => $("box").close()
+$("box").onclose = async () => { keep(); if (document.fullscreenElement) document.exitFullscreen(); $("stage").replaceChildren(); document.title = "Movies"; const id = current?.id; current = null; history.replaceState(null, "", location.pathname + location.search); await pause(200); await load(); document.querySelector(`[data-key="${id}"]`)?.focus() }
+$("rename").onclick = async () => { const title = prompt("Title", current.title); if (title?.trim() && await act("title/" + current.id, {title})) { current.title = title.trim(); $("name").textContent = current.title } }
+$("delete").onclick = async () => { const m = current; if (confirm(`Delete ${m.title}? You can put it back for ${days} days.`) && await act("delete/" + m.id)) $("box").close() }
+function reach() { const id = location.hash.match(/^#play\/([0-9a-f]{16})$/)?.[1]; if (!id) return $("box").open && $("box").close(); if (current?.id === id) return; const m = movies.find(m => m.id === id && m.state === "ready"); m ? open(m) : late && note("That movie isn't here any more") }
+addEventListener("hashchange", reach)
+const seek = by => { const v = film(); v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + by)) }
+window.keys?.([
+  {key: "ArrowLeft", does: "Back 5 seconds", run: () => seek(-5), when: film}, {key: "ArrowRight", does: "Forward 5 seconds", run: () => seek(5), when: film},
+  {key: [" ", "k"], does: "Play or pause", run: e => { const v = film(); if (e.key === " " && e.target === v) return false; v.paused ? v.play().catch(() => {}) : v.pause() }, when: film},
+  {key: "j", does: "Back 10 seconds", run: () => seek(-10), when: film}, {key: "l", does: "Forward 10 seconds", run: () => seek(10), when: film},
+  {key: "m", does: "Sound on or off", run: () => { film().muted = !film().muted }, when: film},
+  {key: "f", does: "Full screen", run: () => (document.fullscreenElement ? document.exitFullscreen() : film().requestFullscreen?.())?.catch(() => {}), when: film},
+  {key: "u", does: "Upload movies", run: () => $("pick").click(), when: () => !document.querySelector("dialog[open]")}])
+
+$("find").oninput = draw
+$("add").onclick = $("first").onclick = () => $("pick").click()
+$("pick").onchange = e => { add([...e.target.files]); e.target.value = "" }
+let depth = 0
+addEventListener("dragenter", e => { e.preventDefault(); depth++; $("drop").hidden = false })
+addEventListener("dragover", e => e.preventDefault())
+addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("drop").hidden = true } })
+addEventListener("drop", e => { e.preventDefault(); depth = 0; $("drop").hidden = true; add([...e.dataTransfer.files]) })
+load().then(reach)
+</script>
+</body>
+</html>
