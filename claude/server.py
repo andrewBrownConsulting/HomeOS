@@ -8,6 +8,7 @@ import os
 import re
 import socket
 import sqlite3
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -409,10 +410,17 @@ class Apps(Door):
             send(b"0\r\n\r\n")
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 64
+
+    def handle_error(self, request, address):
+        if not isinstance(sys.exception(), ConnectionError):   # someone hanging up is no news
+            super().handle_error(request, address)
+
+
 if __name__ == "__main__":
     os.umask(0o077)
-    ThreadingHTTPServer.request_queue_size = 64
-    site, apps = (ThreadingHTTPServer(("0.0.0.0", int(os.environ.get(name, port))), door) for name, port, door in (("PORT", 4000, Site), ("APPS_PORT", 4100, Apps)))
+    site, apps = (Server(("0.0.0.0", int(os.environ.get(name, port))), door) for name, port, door in (("PORT", 4000, Site), ("APPS_PORT", 4100, Apps)))
     threading.Thread(target=apps.serve_forever, daemon=True).start()
     print("HomeOS Claude: for", ", ".join(f"{n} ${limit(n):g}" for n in PASSES) or "no app yet", flush=True)
     site.serve_forever()
