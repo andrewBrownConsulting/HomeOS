@@ -224,6 +224,26 @@ class Test(Server):
         self.assertEqual(self.ask("next", deck=deck)["left"]["new"], 1)
         self.do(f"deck/{deck}", 400, name="Test", most=-1)
 
+    def test_all_decks_are_shuffled(self):
+        first, a = self.add(*((f"a{i}", "b") for i in range(15)))
+        second, b = self.add(*((f"b{i}", "b") for i in range(15)), deck="Other")
+        day = self.day()
+        self.day = lambda: day
+        self.do(f"deck/{first}", name="Test", most=10), self.do(f"deck/{second}", name="Other", most=10)
+        due = a[10:12] + b[10:12]
+        self.sql(f"UPDATE card SET state = 2, step = NULL, s = 5, d = 5, reps = 1, last = ?, due = ? WHERE id IN ({','.join(map(str, due))})", time.time() - 5 * DAY, time.time() - 60)
+        t, seen = self.ask("next", deck=0), []
+        while t["card"]:
+            self.assertEqual(self.ask("next", deck=0)["card"]["id"], t["card"]["id"])   # the same after a reload
+            seen.append(t["card"]["id"])
+            t = self.rate(t, 4, 0)
+        self.assertEqual(sorted(seen), sorted(a[:10] + b[:10] + due))   # today's cards, and each deck's new ones a day
+        self.assertNotEqual([i for i in seen if i in a], sorted(a[:12]))
+        self.assertNotEqual(set(seen[:4]), set(due))   # those to review don't all come first
+        self.assertGreater(sum((x in a) != (y in a) for x, y in zip(seen, seen[1:])), 1)   # the decks are mixed
+        self.do(f"deck/{first}", name="Test", most=13)
+        self.assertEqual(self.ask("next", deck=first)["card"]["id"], a[12])   # one deck keeps its own order
+
     def test_cards(self):
         deck, (id,) = self.add(("Größe", "size"), both=True)
         got = self.ask("cards", deck=deck)

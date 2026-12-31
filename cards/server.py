@@ -280,7 +280,13 @@ def turn(deck, b, show=None):
     ids = ",".join(str(d["id"]) for d in some) or "0"
     pick = lambda where, *args: next(iter(rows(f"SELECT * FROM card WHERE {HERE} AND deck IN ({ids}) AND {where} LIMIT 1", *args)), None)
     c = pick("id = ?", show) if show else None
-    c = c or pick("state IN (1, 3) AND due <= ? ORDER BY due", now) or pick("state = 2 AND due < ? ORDER BY due, id", end)
+    c = c or pick("state IN (1, 3) AND due <= ? ORDER BY due", now)
+    if not c and not deck:   # all decks: today's cards shuffled, in an order that stays the same until tomorrow
+        today = [r["id"] for r in rows(f"SELECT id FROM card WHERE {HERE} AND state = 2 AND due < ?", end)]
+        for d in some:
+            today += [r["id"] for r in rows(f"SELECT id FROM card WHERE {HERE} AND deck = ? AND state = 0 ORDER BY id LIMIT ?", d["id"], d["new"])]
+        c = today and pick("id = ?", min(today, key=lambda id: hashlib.sha256(f"{start}:{id}".encode()).digest())) or None
+    c = c or pick("state = 2 AND due < ? ORDER BY due, id", end)
     fresh = [str(d["id"]) for d in some if d["new"]]
     if not c and fresh:
         c = pick(f"state = 0 AND deck IN ({','.join(fresh)}) ORDER BY id")
