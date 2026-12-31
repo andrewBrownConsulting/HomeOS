@@ -241,6 +241,15 @@ class Test(Server):
         self.assertNotEqual([i for i in seen if i in a], sorted(a[:12]))
         self.assertNotEqual(set(seen[:4]), set(due))   # those to review don't all come first
         self.assertGreater(sum((x in a) != (y in a) for x, y in zip(seen, seen[1:])), 1)   # the decks are mixed
+        self.sql("UPDATE card SET state = 1, step = 1, last = ?, due = ? + id WHERE state = 0", time.time() - 900, time.time() - 600)
+        t, learning = self.ask("next", deck=0), []
+        while t["card"]:
+            learning.append(t["card"]["id"])
+            t = self.rate(t, 4, 0)
+        self.assertEqual(sorted(learning), a[12:] + b[12:])   # cards still being learned are shuffled too
+        self.assertNotEqual(learning, sorted(learning))
+        self.sql("UPDATE card SET state = 0, step = NULL, last = NULL, due = NULL, s = NULL, d = NULL, reps = 0 WHERE id = ?", a[12])
+        self.sql("DELETE FROM log")
         self.do(f"deck/{first}", name="Test", most=13)
         self.assertEqual(self.ask("next", deck=first)["card"]["id"], a[12])   # one deck keeps its own order
 
