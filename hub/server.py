@@ -10,7 +10,7 @@ STATUS, HOST = os.environ.get("STATUS", "/status"), os.environ.get("PUBLIC_HOST"
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Each app's tabs: name, and the part of its page. In this order; an app that isn't here still gets one, with its own name.
 TABS = {"photos": [("Photos", "")], "shelf": [("Books", "#books"), ("Podcasts", "#podcasts")], "music": [("Music", "")], "watch": [("Videos", "")], "movies": [("Movies", "")], "paper": [("News", "")], "keep": [("Notes", "#"), ("Files", "#Files/")],
-        "agenda": [("Calendar", "#calendar"), ("Contacts", "#contacts")], "mail": [("Mail", "")], "cards": [("Flash Cards", "")],
+        "agenda": [("Calendar", "#calendar"), ("Contacts", "#contacts")], "mail": [("Mail", "")], "chat": [("Messenger", "")], "cards": [("Flash Cards", "")],
         "claude": []}   # it has no page of its own, only Settings
 FINDS = {"photos", "shelf", "music", "watch", "movies", "paper", "keep", "agenda", "cards"}   # the apps that answer the search box on every page
 TOOLS = {"photos", "shelf", "music", "watch", "paper", "keep", "agenda"}   # the apps that let the assistant do things, over MCP

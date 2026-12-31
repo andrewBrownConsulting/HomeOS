@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0f14">
+<title>Messenger</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0f0f14; color: #fff; font: 16px/1.5 system-ui, -apple-system, Roboto, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 32px 16px 80px; }
+  h1 { margin: 0 0 8px; font-size: 24px; } h2 { margin: 0 0 8px; font-size: 18px; } p { margin: 0 0 16px; overflow-wrap: anywhere; }
+  button { font: inherit; font-weight: 600; min-height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; } .main { background: #3b82f6; color: #0b0b10; }
+  .choice { display: block; width: 100%; margin-bottom: 10px; padding: 12px 16px; text-align: left; } .choice small { display: block; font-weight: 400; }
+  input, select { width: 100%; min-height: 44px; margin-bottom: 14px; padding: 10px 14px; border-radius: 12px; border: 1px solid #6b6b7b; background: #1c1c26; color: #fff; font: inherit; }
+  label { display: block; margin-bottom: 6px; font-weight: 600; } small, .soft { color: #b4b4c0; font-size: 14px; }
+  .line { display: flex; gap: 8px; } a { color: #93c5fd; } :focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+  #told:not(:empty) { padding: 12px 16px; border-radius: 12px; background: #2a2a36; } #told.bad { background: #7f1d1d; } [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<script src="/tabs.js"></script>
+<main>
+  <h1>Messenger</h1>
+  <p id="state" role="status">Looking…</p>
+  <p id="told" role="alert"></p>
+  <div id="work"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id), API = "api/bridge/v3/"
+let who, turn = 0
+async function ask(path, body) {
+  const r = await fetch(API + path, body ? {method: "POST", headers: {"X-HomeOS": "1", "Content-Type": "application/json"}, body: JSON.stringify(body)} : {})
+  const found = await r.json().catch(() => ({}))
+  if (!r.ok) throw Error(found.error || "That didn't work")
+  return found
+}
+function make(kind, more = {}, ...inside) { const e = Object.assign(document.createElement(kind), more); e.append(...inside); return e }
+function tell(text, bad) { $("told").textContent = text; $("told").className = bad ? "bad" : "" }
+function show(...parts) { $("work").replaceChildren(...parts) }
+async function look() {
+  try {
+    who = await ask("whoami")
+    const login = (who.logins || [])[0], state = login?.state?.state_event || ""
+    $("state").textContent = !login ? "Sign in, and your Messenger chats show up in Texts on your phone."
+      : ["BAD_CREDENTIALS", "LOGGED_OUT"].includes(state) ? `${login.name || "Your account"} was signed out by Messenger. Sign in again.` : `Signed in as ${login.name || login.id}. Your chats are in Texts on your phone.`
+    if (login && !["BAD_CREDENTIALS", "LOGGED_OUT"].includes(state)) return show(make("button", {textContent: "Sign out", onclick: () => leave(login)}))
+    const {flows} = await ask("login/flows")
+    // Signing in with a password needs nothing else, so those go first. The others need cookies copied out of a browser
+    flows.sort((a, b) => b.id.startsWith("messenger-lite") - a.id.startsWith("messenger-lite"))
+    show(make("p", {className: "soft", textContent: "Switch on two-factor authentication at Facebook first. It makes it less likely that Facebook blocks this as suspicious."}),
+      ...flows.map(f => make("button", {className: "choice", onclick: () => begin(f.id)}, f.name, make("small", {textContent: f.description}))))
+  } catch (e) { $("state").textContent = "Messenger can't be reached right now."; tell(e.message, true); show(make("button", {textContent: "Try again", onclick: () => { tell(""); look() }})) }
+}
+async function leave(login) {
+  if (!confirm("Sign out of Messenger here?")) return
+  try { await ask("logout/" + encodeURIComponent(login.id), {}); tell("Signed out.") } catch (e) { tell(e.message, true) }
+  look()
+}
+async function begin(flow) {
+  const mine = ++turn; tell("One moment…")
+  try { const s = await ask("login/start/" + encodeURIComponent(flow), {}); if (mine === turn) step(s, mine) } catch (e) { tell(e.message, true); look() }
+}
+const next = (s, body) => ask(["login/step", s.login_id, s.step_id, s.type].map((p, i) => i ? encodeURIComponent(p) : p).join("/"), body)
+function stop(s) { turn++; ask("login/cancel/" + encodeURIComponent(s.login_id), {}).catch(() => {}); tell(""); look() }
+async function step(s, mine) {
+  tell("")
+  if (s.type === "complete") { tell(s.instructions || "Signed in."); return look() }
+  const about = make("p", {textContent: s.instructions || ""}), cancel = make("button", {type: "button", textContent: "Cancel", onclick: () => stop(s)})
+  if (s.type === "display_and_wait") {
+    show(about, make("p", {textContent: s.display_and_wait?.data || "Waiting…"}), cancel)
+    try { const n = await next(s, {}); if (mine === turn) step(n, mine) } catch (e) { if (mine === turn) { tell(e.message, true); look() } }
+    return
+  }
+  const cookies = s.type === "cookies", fields = cookies ? s.cookies.fields : s.type === "user_input" ? s.user_input.fields : null
+  if (!fields) { stop(s); return tell("Facebook asked for a step that doesn't work here. Try another way to sign in.", true) }
+  const form = make("form", {autocomplete: "off"}), inputs = fields.map(f => {
+    const secret = cookies || f.type === "password", kind = f.type === "select" ? "select" : "input"
+    const input = make(kind, {id: "f-" + f.id, required: cookies ? f.required : !f.optional}, ...(f.options || []).map(o => make("option", {value: o.value, textContent: o.label})))
+    if (kind === "input") Object.assign(input, {type: secret ? "password" : "text", autocomplete: "off", autocapitalize: "off", spellcheck: false, value: f.default_value || ""}, f.type === "2fa_code" ? {inputMode: "numeric"} : {})
+    form.append(make("label", {htmlFor: input.id, textContent: f.name || f.id}), ...(f.description ? [make("p", {className: "soft", textContent: f.description})] : []), input)
+    return [f.id, input]
+  })
+  const go = make("button", {className: "main", textContent: "Continue"})
+  form.append(make("div", {className: "line"}, go, cancel))
+  form.onsubmit = async e => {
+    e.preventDefault(); go.disabled = true; tell("Asking Facebook. This can take a minute…")
+    const body = Object.fromEntries(inputs.map(([id, i]) => [id, i.value.trim()]).filter(([, v]) => v))
+    try { const n = await next(s, body); if (mine === turn) step(n, mine) } catch (x) { if (mine === turn) { tell(x.message, true); look() } }
+  }
+  show(about, ...(cookies ? [make("p", {}, "Sign in at ", make("a", {href: s.cookies.url, target: "_blank", rel: "noopener noreferrer", textContent: s.cookies.url}), " in a private window. Then open the developer tools, find Cookies under Application or Storage, and copy these values.")] : []), form)
+  inputs[0]?.[1].focus()
+}
+look()
+</script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+# HomeOS Chat: Facebook Messenger for the phone's Texts. Start: docker compose up -d   Open: http://localhost:3700
+name: homeos-chat
+x-locked: &locked { cap_drop: [ALL], security_opt: ["no-new-privileges:true"] }
+services:
+  setup:   # makes the passwords and settings of the other two, once
+    <<: *locked
+    build: .
+    image: homeos-chat
+    command: ["python", "-u", "/server.py", "setup"]
+    volumes: ["keys:/keys", "bridge:/data"]
+    mem_limit: 64m
+  chat:
+    <<: *locked
+    build: .
+    image: homeos-chat
+    restart: unless-stopped
+    depends_on: { setup: { condition: service_completed_successfully } }
+    ports: ["127.0.0.1:${PORT:-3700}:3700"]
+    environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}", BASE_PATH: "${BASE_PATH:-}" }
+    volumes: ["keys:/keys"]
+    mem_limit: 96m
+  matrix:   # keeps the conversations. SQLite, because the nightly backup can copy that while it is in use
+    <<: *locked
+    image: matrixconduit/matrix-conduit:v0.10.18
+    restart: unless-stopped
+    depends_on: { setup: { condition: service_completed_successfully } }
+    environment: { CONDUIT_CONFIG: /keys/conduit.toml }
+    volumes: ["keys:/keys:ro", "matrix:/matrix"]
+    mem_limit: 256m
+  bridge:   # signs in to Messenger
+    <<: *locked
+    image: dock.mau.dev/mautrix/meta:v0.2612.0
+    restart: unless-stopped
+    depends_on: { setup: { condition: service_completed_successfully } }
+    command: ["/usr/bin/mautrix-meta", "-n", "-c", "/data/config.yaml"]
+    working_dir: /data
+    volumes: ["bridge:/data"]
+    mem_limit: 256m
+
+volumes: { keys: , matrix: , bridge: }

@@ -31,6 +31,7 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 - [x] **Claude in Videos**: better picks, and what each video is, from its transcript. Live, with a real key since 29 December 2026
 - [x] **Paper** (`paper/`): a daily newspaper from five papers' feeds. Written by Claude and laid out like a printed one, with a free edition when Claude can't. Live
 - [ ] **Mail** (`mail/`): read, search and answer email here. On the site; waits for Andy to enter his app password in Settings
+- [ ] **Messenger** (`chat/`): Facebook Messenger in the phone's Texts. Built and tested with a made-up friend (PhoneOS branch `messenger`); waits for the phone's key, and for Andy to sign in
 - [ ] **WhatsApp**: read and answer chats here, linked as a device. On hold: Andy doesn't need it for now
 - [x] **Books and podcasts** (`shelf/`): our own page in front, with Audiobookshelf as the hidden engine. Branch `homeos-shelf-fixes`
   - Books: upload an EPUB, read it on the page, and carry on where you stopped on any device
