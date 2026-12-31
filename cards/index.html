@@ -144,7 +144,7 @@ function draw() {
   const all = {id: 0, name: "All decks", ...Object.fromEntries(["due", "learning", "new", "total"].map(k => [k, decks.reduce((n, d) => n + d[k], 0)]))}
   $("decks").replaceChildren(...(decks.length > 1 ? [all, ...decks] : decks).map(d => {
     const says = el("span", {className: "soft"}, ...(todo(d) ? spread(tally(d)) : [d.total ? "Done for today" : "No cards yet"]), ` · ${many(d.total, "card")}`); for (const s of says.children) s.style.display = "inline"
-    const li = el("li", {className: "row"}, d.id ? el("button", {className: "open", onclick: () => go("#deck/" + d.id)}, el("b", {textContent: d.name}), says) : el("div", {}, el("b", {textContent: d.name}), says), ...todo(d) ? [el("button", {className: "main", textContent: "Study", ariaLabel: "Study " + d.name, onclick: () => go("#study/" + d.id)})] : [])
+    const li = el("li", {className: "row"}, el("button", {className: "open", title: d.total || !d.id ? "Study" : "", onclick: () => go((d.total || !d.id ? "#study/" : "#deck/") + d.id)}, el("b", {textContent: d.name}), says), ...d.id ? [el("button", {textContent: "View", ariaLabel: "View " + d.name, onclick: () => go("#deck/" + d.id)})] : [])
     li.dataset.key = "d" + d.id; return li
   }))
   const list = [...(sending ? [sending] : []), ...queue].map(u => row("u" + u.file.name, u.file.name, u === sending || u.bad ? told(u) : "Waiting its turn", {bad: u.bad || u.why, done: u.bad ? undefined : u.got / u.file.size,

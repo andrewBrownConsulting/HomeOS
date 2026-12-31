@@ -11,7 +11,7 @@ Learn anything, as in Anki: write cards, and each one comes back just before you
 - **When a card comes back** is decided by FSRS, the method in Anki itself, from its makers' own package (`fsrs`). It aims at remembering 9 of 10.
   New cards go through 1 and 10 minutes first. Each button says what it will do, and keeps its word.
 - **A day** begins at 4 in the morning where you are, so a late evening still counts as today. 20 new cards a day for each deck, unless you change it.
-- **Studying** shows cards you're still learning first, then those to review, then new ones. The last answers of today can be undone.
+- **Studying** starts with a click on a deck's name; View beside it lists its cards. It shows cards you're still learning first, then those to review, then new ones. The last answers of today can be undone.
 - **Cards** hold text, pictures and sounds. "Backwards" makes a second card of its own: changing one doesn't change the other.
 - **Make a deck** asks Claude (`claude.py`) for one about whatever you type. It looks the subject up first, and the deck keeps links to the pages it found, so you can check.
   It needs a key in the Claude service (`claude/`). It has its own $5 a month (`cards` in `CLAUDE_LIMITS`), apart from News and Videos, and a deck begins only while $1.50 of it is left.
