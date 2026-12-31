@@ -1,4 +1,4 @@
-# HomeOS Keep: notes and small files from the phone. Start: docker compose up -d   Open: http://localhost:3700
+# HomeOS Keep: notes and files from the phone. Start: docker compose up -d   Open: http://localhost:3700
 name: homeos-keep
 services:
   app:
@@ -6,7 +6,16 @@ services:
     image: homeos-keep
     restart: unless-stopped
     ports: ["127.0.0.1:${PORT:-3700}:3700"]
-    volumes: ["data:/data"]
+    environment: { BASE_PATH: "${BASE_PATH:-}" }
+    volumes:
+      - data:/data
+      # Contents over 1 MB. On the server FILES_DIR is a network drive with a marker file on it, and nothing is read or
+      # written there while that marker is missing. "rslave" lets us see the drive if it is mounted later.
+      # If Docker refuses "rslave" on a laptop, set FILES_MOUNT=rprivate.
+      - type: bind
+        source: "${FILES_DIR:-./files}"
+        target: /files
+        bind: { propagation: "${FILES_MOUNT:-rslave}", create_host_path: true }
     mem_limit: 200m
 
 volumes: { data: }

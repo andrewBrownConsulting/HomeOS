@@ -1,0 +1,6 @@
+{
+  "name": "photos", "service": "app", "port": 3600, "health": "/api/photos",
+  "database": {"service": "db", "user": "postgres", "name": "immich"},
+  "volumes": ["state"], "files": "photos",
+  "exclude": ["thumbs/*", "!thumbs/.immich", "encoded-video/*", "!encoded-video/.immich", "backups/*", "!backups/.immich"]
+}

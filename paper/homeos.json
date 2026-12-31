@@ -1,0 +1,1 @@
+{ "name": "paper", "service": "paper", "port": 3800, "health": "/api/health", "database": null, "volumes": ["data"], "files": null }

@@ -1,0 +1,1 @@
+{"name": "beta", "service": "web", "port": 8000, "health": "/", "database": {"service": "db", "user": "postgres", "name": "beta"}, "volumes": ["beta-state"], "files": "beta"}

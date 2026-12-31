@@ -1,0 +1,13 @@
+# HomeOS Agenda: calendar and contacts, for the page and for phones. Start: docker compose up -d   Open: http://localhost:3700
+name: homeos-agenda
+services:
+  agenda:
+    build: .
+    image: homeos-agenda
+    restart: unless-stopped
+    ports: ["127.0.0.1:${PORT:-3700}:3700"]
+    environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}", BASE_PATH: "${BASE_PATH:-}" }   # set only on the server, behind the Cloudflare login
+    volumes: ["data:/data"]
+    mem_limit: 200m
+
+volumes: { data: }

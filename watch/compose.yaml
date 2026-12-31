@@ -1,0 +1,14 @@
+# HomeOS Watch: YouTube videos picked for you. Start: docker compose up -d   Open: http://localhost:3700
+name: homeos-watch
+services:
+  watch:
+    build: .
+    image: homeos-watch
+    restart: unless-stopped
+    ports: ["127.0.0.1:${PORT:-3700}:3700"]
+    # CLAUDE_KEY is a key from the Claude Console. Without one the picking is done here. CLAUDE_MONTHLY is the most it may spend in a month, in dollars
+    environment: { BASE_PATH: "${BASE_PATH:-}", ANTHROPIC_API_KEY: "${CLAUDE_KEY:-}", CLAUDE_MONTHLY: "${CLAUDE_MONTHLY:-5}" }
+    volumes: ["data:/data"]
+    mem_limit: 256m
+
+volumes: { data: }

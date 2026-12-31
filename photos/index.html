@@ -8,7 +8,7 @@
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; background: #0f0f14; color: #fff; font: 16px/1.4 system-ui, -apple-system, Roboto, sans-serif; }
-  header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 16px; padding: 12px max(16px, env(safe-area-inset-left)); background: #0f0f14ee; }
+  header { position: sticky; top: var(--tabs, 0px); z-index: 2; display: flex; align-items: center; gap: 16px; padding: 12px max(16px, env(safe-area-inset-left)); background: #0f0f14ee; }
   h1 { font-size: 22px; margin: 0; flex: 1; }
   h2 { font-size: 16px; font-weight: 600; margin: 24px 0 10px; }
   button, .button { font: inherit; font-weight: 600; min-height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
@@ -30,6 +30,8 @@
   dialog nav span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b4b4c0; font-size: 14px; }
   #stage { min-height: 0; display: grid; place-items: center; }
   #stage img, #stage video { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; }
+  #stage:focus { outline: none; }
+  #box:has(#stage:fullscreen) nav { visibility: hidden; }   /* so the keys can't reach what is behind it */
   #drop { position: fixed; inset: 12px; z-index: 5; border: 3px dashed #3b82f6; border-radius: 20px; background: #0f0f14e6; display: grid; place-items: center; font-size: 24px; font-weight: 600; pointer-events: none; }
   @media (max-width: 520px) { dialog nav { gap: 6px; padding: 8px; } dialog nav button, dialog nav .button { padding: 0 12px; font-size: 15px; } dialog nav span { font-size: 0; } }
   #apple { inset: 0; margin: auto; width: min(460px, calc(100vw - 32px)); height: max-content; max-height: calc(100dvh - 32px); overflow: auto; padding: 20px; border-radius: 20px; background: #1c1c26; }
@@ -41,10 +43,12 @@
   #apple a:not(.button) { color: #93c5fd; }
   #apple footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
   @media (max-width: 420px) { header { gap: 8px; } header button { padding: 0 12px; font-size: 15px; } }
+  .tabs h1 { visibility: hidden; }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
+<!-- tabs -->
 <header><h1>Photos</h1><button id="cloud">Import iCloud</button><button class="main" id="add">Upload</button></header>
 <input type="file" id="pick" multiple accept="image/*,video/*,.heic,.heif,.dng" hidden>
 <main>
@@ -56,7 +60,7 @@
 <div id="note" role="status" hidden></div>
 <dialog id="box" aria-label="Photo">
   <nav><button id="close">Close</button><span id="name"></span><button id="prev" aria-label="Previous photo">‹</button><button id="next" aria-label="Next photo">›</button><a class="button" id="save" download>Download</a><button id="bin">Delete</button></nav>
-  <div id="stage"></div>
+  <div id="stage" tabindex="-1" autofocus></div>
 </dialog>
 <input type="file" id="zips" multiple accept=".zip" hidden>
 <input type="file" id="folder" webkitdirectory hidden>
@@ -69,10 +73,10 @@
   </ol>
   <footer><button id="appleclose">Close</button><button id="pickfolder">Choose folder</button><button class="main" id="pickzips">Choose zip files</button></footer>
 </dialog>
-<script src="/icloud.js"></script>
+<script src="icloud.js"></script>
 <script>
 const $ = id => document.getElementById(id), el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
-let items = [], nextPage = 1, loading = false, at = -1, noteTimer;
+let items = [], nextPage = 1, loading = false, late = false, at = -1, current = null, noteTimer;
 
 async function api(path, options = {}) {
   const r = await fetch(path, { ...options, headers: { "X-HomeOS": "1" } });
@@ -88,28 +92,34 @@ function note(text, { action, run, stay } = {}) {
   if (!stay) noteTimer = setTimeout(() => $("note").hidden = true, 7000);
 }
 function picture(item, size, tries = 40) {   // a new photo's thumbnail takes a moment
-  const img = el("img", { alt: item.name, loading: size === "thumb" ? "lazy" : "eager", src: `/${size}/${item.id}` });
-  img.onerror = () => { if (tries-- > 0) setTimeout(() => img.src = `/${size}/${item.id}?${tries}`, 1500); };
+  const img = el("img", { alt: item.name, loading: size === "thumb" ? "lazy" : "eager", src: `${size}/${item.id}` });
+  img.onerror = () => { if (tries-- > 0) setTimeout(() => img.src = `${size}/${item.id}?${tries}`, 1500); };
   return img;
 }
+const tileOf = item => [...document.querySelectorAll(".tile")].find(t => t.dataset.id === String(item?.id));
 function draw() {
+  const on = document.activeElement?.dataset.id;   // keep his place
   $("empty").hidden = items.length > 0 || nextPage !== null;
   const months = new Map();
   items.forEach((item, i) => {
     const d = new Date(item.at.slice(0, 19) + "Z"), name = d.toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
     if (!months.has(name)) months.set(name, el("div", { className: "grid" }));
     const tile = el("button", { className: "tile", onclick: () => show(i) });
+    tile.dataset.id = item.id;
     tile.append(picture(item, "thumb"));
     if (item.video) tile.append(el("i", { textContent: "▶ Video" }));
     months.get(name).append(tile);
   });
   $("months").replaceChildren(...[...months].flatMap(([name, grid]) => [el("h2", { textContent: name }), grid]));
+  if (on) tileOf({ id: on })?.focus({ preventScroll: true });
 }
 async function load(fresh) {
-  if (loading || (!fresh && nextPage === null)) return;
+  if (loading) { late ||= fresh; return; }
+  if (!fresh && nextPage === null) return;
   loading = true;
   try {
-    const got = await api("/api/photos?page=" + (fresh ? 1 : nextPage));
+    const got = await api("api/photos?page=" + (fresh ? 1 : nextPage));
+    if (fresh && $("box").open) { loading = false; late = true; return; }   // not under an open photo: it goes by its place in the list
     const seen = new Set(fresh ? [] : items.map(i => i.id));
     items = (fresh ? [] : items).concat(got.items.filter(i => !seen.has(i.id)));
     nextPage = got.next;
@@ -117,17 +127,19 @@ async function load(fresh) {
     $("stale").hidden = old === null || (old >= 0 && old < 48);
     $("stale").textContent = old < 0 ? "Not backed up yet. Keep your originals." : `The last backup was ${Math.floor(old / 24)} days ago. Keep your originals.`;
     draw();
+    if ($("box").open && at < 0) { at = items.findIndex(i => i.id === current.id); ends(); }   // opened by its address, and now it has neighbours
   } catch (e) { note(e.message, { action: "Try again", run: () => { $("note").hidden = true; load(fresh); }, stay: true }); }
-  loading = false;
+  loading = false; again();
 }
+function again() { if (late && !$("box").open) { late = false; load(true); } }
 const PIECE = 48e6;   // Cloudflare refuses anything over 100 MB in one go
 async function send(file, progress) {
   const at = file.lastModified, name = encodeURIComponent(file.name);
   if (file.open) file = await file.open();   // a photo still inside a zip
-  if (file.size <= PIECE) return post(`/api/upload?name=${name}&at=${at}`, file, progress);
+  if (file.size <= PIECE) return post(`api/upload?name=${name}&at=${at}`, file, progress);
   const id = "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
-  for (let from = 0; from < file.size; from += PIECE) await post(`/api/part?parts=${id}&from=${from}`, file.slice(from, from + PIECE), n => progress(from + n));
-  return post(`/api/upload?name=${name}&at=${at}&parts=${id}`, null, () => {});
+  for (let from = 0; from < file.size; from += PIECE) await post(`api/part?parts=${id}&from=${from}`, file.slice(from, from + PIECE), n => progress(from + n));
+  return post(`api/upload?name=${name}&at=${at}&parts=${id}`, null, () => {});
 }
 function post(path, body, progress) {
   return new Promise((done, fail) => {
@@ -141,6 +153,7 @@ function post(path, body, progress) {
   });
 }
 let busy = false;
+addEventListener("beforeunload", e => { if (busy) e.preventDefault(); });
 async function upload(files) {
   files = [...files];
   if (!files.length) return;
@@ -168,27 +181,66 @@ async function upload(files) {
   if (failed.length) note(`${parts.join(", ")}, ${failed.length} failed: ${failed[0][0].name} (${failed[0][1]})`, { action: "Try again", run: () => upload(failed.map(f => f[0])), stay: true });
   else note(parts.join(", "));
 }
-function show(i) {
-  at = i; const item = items[i];
-  $("stage").replaceChildren(item.video ? el("video", { src: "/video/" + item.id, controls: true, autoplay: true, playsInline: true }) : picture(item, "view"));
-  $("name").textContent = item.name; $("save").href = "/original/" + item.id;
-  $("prev").disabled = i === 0; $("next").disabled = i === items.length - 1;
+function show(i, item = items[i]) {   // at -1: one that isn't in the list yet
+  at = i; current = item;
+  if (location.hash) history.replaceState(null, "", "#" + item.id);
+  $("stage").replaceChildren(item.video ? el("video", { src: "video/" + item.id, controls: true, autoplay: true, playsInline: true }) : picture(item, "view"));
+  $("name").textContent = item.name; $("save").href = "original/" + item.id;
+  ends();
   if (!$("box").open) $("box").showModal();
   if (i > items.length - 10) load();
 }
-const step = by => { if (items[at + by]) show(at + by); };
+const ends = () => { $("prev").disabled = at < 1; $("next").disabled = at < 0 || at === items.length - 1; };
+const step = by => { if (at >= 0 && items[at + by]) show(at + by); };
+async function reach() {   // the address may name one photo, as the site's search does
+  const id = location.hash.slice(1), i = items.findIndex(i => i.id === id);
+  if ($("box").open && current.id === id) return;
+  if (!/^[0-9a-f-]{36}$/.test(id)) return $("box").open && $("box").close();   // Back, to before it was opened
+  if (i >= 0) return show(i);
+  try {
+    const item = await api("api/photo/" + id);
+    if (location.hash === "#" + id) show(items.findIndex(i => i.id === id), item);
+  } catch (e) { if (location.hash === "#" + id) { bare(); $("box").close(); note(e.message); } }
+}
+const bare = () => { if (location.hash) history.replaceState(null, "", location.pathname + location.search); };   // so that the same link works again
+addEventListener("hashchange", reach);
 $("bin").onclick = async () => {
-  const item = items[at];
-  try { await api("/api/delete/" + item.id, { method: "POST" }); } catch (e) { $("box").close(); return note(e.message); }
-  items.splice(at, 1); draw(); $("box").close();
+  const item = current;
+  try { await api("api/delete/" + item.id, { method: "POST" }); } catch (e) { $("box").close(); return note(e.message); }
+  items = items.filter(i => i.id !== item.id); draw(); $("box").close();
   note("Photo moved to the bin", { action: "Undo", run: async () => {
-    try { await api("/api/restore/" + item.id, { method: "POST" }); await load(true); note("Photo restored"); } catch (e) { note(e.message); }
+    try { await api("api/restore/" + item.id, { method: "POST" }); await load(true); note("Photo restored"); } catch (e) { note(e.message); }
   } });
 };
 $("close").onclick = () => $("box").close();
-$("box").onclose = () => $("stage").replaceChildren();
+$("box").onclose = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  bare(); $("stage").replaceChildren(); tileOf(items[at])?.focus(); again();   // back to the photo he got to
+};
 $("prev").onclick = () => step(-1); $("next").onclick = () => step(1);
-$("box").addEventListener("keydown", e => { if (e.key === "ArrowLeft") step(-1); if (e.key === "ArrowRight") step(1); });
+const viewing = () => $("box").open, film = () => viewing() && $("stage").querySelector("video");
+const seek = by => { const v = film(); v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + by)); };
+const full = () => (document.fullscreenElement ? document.exitFullscreen() : $("stage").requestFullscreen?.())?.catch(() => {});
+if (window.keys) {
+  keys([   // a video that has the focus itself deals with Space
+    { key: "ArrowLeft", does: "Back 5 seconds", run: () => seek(-5), when: film },
+    { key: "ArrowRight", does: "Forward 5 seconds", run: () => seek(5), when: film },
+    { key: ["ArrowLeft", "p"], does: "Previous photo", run: () => step(-1), when: viewing },
+    { key: ["ArrowRight", "n"], does: "Next photo", run: () => step(1), when: viewing },
+    { key: [" ", "k"], does: "Play or pause", run: e => { const v = film(); if (e.key === " " && e.target === v) return false; v.paused ? v.play().catch(() => {}) : v.pause(); }, when: film },
+    { key: "j", does: "Back 10 seconds", run: () => seek(-10), when: film },
+    { key: "l", does: "Forward 10 seconds", run: () => seek(10), when: film },
+    { key: "m", does: "Sound on or off", run: () => { film().muted = !film().muted; }, when: film },
+    { key: "f", does: "Full screen", run: full, when: viewing },
+    { key: "d", does: "Download", run: () => $("save").click(), when: viewing },
+    { key: "u", does: "Upload photos", run: () => $("pick").click(), when: () => !document.querySelector("dialog[open]") }]);
+  for (const [id, title] of Object.entries({ add: "Upload (U)", first: "Choose photos (U)", close: "Close (Esc)", prev: "Previous photo (P)", next: "Next photo (N)", save: "Download (D)" })) $(id).title = title;
+}
+$("box").addEventListener("keydown", e => {   // without the tabs, or in a clicked video, whose own arrows hardly move it
+  const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key], v = film();
+  if (!by || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || window.keys && e.target !== v) return;
+  e.preventDefault(); v ? seek(by * 5) : step(by);
+});
 $("add").onclick = $("first").onclick = () => $("pick").click();
 $("pick").onchange = e => { upload(e.target.files); e.target.value = ""; };
 $("cloud").onclick = () => $("apple").showModal();
@@ -209,6 +261,7 @@ addEventListener("dragover", e => e.preventDefault());
 addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("drop").hidden = true; } });
 addEventListener("drop", e => { e.preventDefault(); depth = 0; $("drop").hidden = true; upload(e.dataTransfer.files); });
 new IntersectionObserver(e => e[0].isIntersecting && load(), { rootMargin: "800px" }).observe($("more"));
+reach();
 </script>
 </body>
 </html>

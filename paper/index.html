@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0f14">
+<title>Paper</title>
+<style>
+  :root { --paper: #e4e2dc; --ink: #141311; --soft: #4d4a44; --line: #8f8b82; --type: "Times New Roman", Times, "Liberation Serif", "Tinos", "Noto Serif", serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.25 var(--type); }
+  body > header, main, body > footer { max-width: 1200px; margin: 0 auto; padding: 0 max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left)); }
+  .mast h1 { margin: -.09em 0 0; padding: 0 0 .06em; font-size: clamp(46px, 10.5vw, 126px); line-height: 1; font-weight: 700; letter-spacing: -.045em; text-align: center; white-space: nowrap; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 20px; border: solid var(--ink); border-width: 1px 0 3px; }
+  .bar p { margin: 0; } .bar nav { display: flex; gap: 18px; } .bar nav a { display: flex; align-items: center; min-height: 30px; text-decoration: none; } .bar nav a:hover { text-decoration: underline; } .bar nav a[aria-current] { font-weight: 700; }
+  a { color: inherit; } h2, h3 { margin: 0; line-height: 1; overflow-wrap: anywhere; font-weight: 700; } :focus-visible { outline: 3px solid #1d4ed8; outline-offset: 1px; } h2:focus { outline: none; }
+  button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border: 1px solid var(--ink); border-radius: 0; background: none; color: inherit; font: 700 17px/1.2 var(--type); cursor: pointer; } button:hover { background: #0000000f; } button:disabled { opacity: .5; cursor: default; } .main, .main:hover { background: var(--ink); color: var(--paper); }
+  .tell { margin: 0; padding: 4px 0 5px; border-bottom: 1px solid var(--line); font-style: italic; } .tell ul { margin: 6px 0; padding-left: 20px; } .bad { font-weight: 700; }
+
+  /* The sheet: blocks of columns with only a hairline between them. fit() makes every column in a block end level */
+  .block { display: grid; grid-template-columns: repeat(var(--c), minmax(0, 1fr)); } .block + .block { border-top: 3px solid var(--ink); }
+  .col { display: flex; flex-direction: column; justify-content: space-between; min-width: 0; padding: 0 8px; border-left: 1px solid var(--line); } .col:first-child { padding-left: 0; border: 0; } .col:last-child { padding-right: 0; }
+  .story { position: relative; display: flex; flex-direction: column; flex: none; padding: 5px 0 6px; } .col > * + * { border-top: 1px solid var(--ink); } .story.shown { flex: 1 0 auto; }
+  .story figure { display: none; margin: 0; } .shown figure { display: flex; flex-direction: column; flex: 1 0 auto; margin-bottom: 4px; } .shown img { display: block; flex: 1 0 auto; width: 100%; height: var(--h); object-fit: cover; background: #cbc8c0; filter: saturate(.8) contrast(1.04); }
+  figcaption { color: var(--soft); font-size: 12px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .story h3 { font-size: calc(22px * var(--big, 1)); letter-spacing: -.015em; } .col > .story:first-child h3 { font-size: calc(27px * var(--big, 1)); } .col > .story.wide h3 { font-size: calc(40px * var(--big, 1)); letter-spacing: -.025em; }
+  .story :is(h2, h3) a { text-decoration: none; } .story :is(h2, h3) a::after { content: ""; position: absolute; inset: 0; } .story:hover :is(h2, h3) a { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .08em; }
+  .by { margin: 2px 0 1px; color: var(--soft); font-size: 14px; line-height: 1.2; font-style: italic; } .story .by { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .by b { color: var(--ink); }
+  .text { margin: 0; overflow-wrap: break-word; text-align: justify; hyphens: auto; -webkit-hyphens: auto; } .story .text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines, none); overflow: hidden; }
+  .story.wide .text { display: block; columns: var(--n); column-gap: 17px; column-rule: 1px solid var(--line); }
+  .lead h2 { letter-spacing: -.035em; line-height: .92; padding-bottom: .1em; } .lead .text { font-size: 1.125em; }
+  .briefs { flex: 1 0 auto; display: flex; flex-direction: column; padding: 5px 0; } .briefs:not(.spread) ul { flex: 1; display: flex; flex-direction: column; justify-content: space-between; } .briefs h2 { font-size: 27px; letter-spacing: -.015em; } .briefs ul { margin: 0; padding: 0; list-style: none; } .briefs li { padding: 4px 0; } .briefs li + li { border-top: 1px solid var(--line); } .briefs.spread ul { columns: var(--n); column-gap: 17px; column-rule: 1px solid var(--line); } .briefs li { break-inside: avoid; } .briefs a { font-style: italic; text-underline-offset: 2px; }
+
+  .end { border-top: 3px solid var(--ink); padding: 8px 0 40px; } .end p { margin: 0 0 8px; } .soft { color: var(--soft); }
+  .line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .narrow { max-width: 680px; margin: 0 auto; padding: 18px 0 60px; font-size: 18px; line-height: 1.4; } .narrow h2 { font-size: 36px; letter-spacing: -.02em; margin: 0 0 10px; } .narrow section { margin-top: 28px; padding-top: 10px; border-top: 3px solid var(--ink); } .narrow .soft { margin: 0 0 8px; } .narrow .tell { padding: 8px 0; border-top: 1px solid var(--line); font-style: normal; }
+  .back { display: block; padding: 8px 0; border-top: 1px solid var(--line); text-decoration: none; } .back small { display: block; color: var(--soft); font-size: 15px; } .back b { font-size: 24px; line-height: 1.1; overflow-wrap: anywhere; } .back:hover b { text-decoration: underline; }
+  label.big { display: block; margin: 0 0 2px; font-weight: 700; } textarea, input[type=time] { padding: 10px 12px; border: 1px solid var(--ink); border-radius: 0; background: #f4f3ef; color: var(--ink); font: 18px/1.4 var(--type); } textarea { display: block; width: 100%; resize: vertical; margin-bottom: 18px; }
+  fieldset { border: 0; border-top: 1px solid var(--line); margin: 0; padding: 6px 0 8px; min-width: 0; } legend { float: left; width: 100%; padding: 0; } legend + * { clear: both; } legend label { font-weight: 700; }
+  .checks { display: flex; flex-wrap: wrap; gap: 0 20px; padding-left: 32px; } .checks label, legend label { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; } .checks em { color: #9b1c1c; } input[type=checkbox] { width: 20px; height: 20px; margin: 0; accent-color: var(--ink); }
+  #note { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 11; width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; background: var(--ink); color: var(--paper); font-size: 18px; }
+  dialog { width: min(480px, calc(100vw - 20px)); border: 1px solid var(--ink); padding: 18px; background: var(--paper); color: var(--ink); font-size: 18px; line-height: 1.4; } dialog::backdrop { background: #000a; } dialog h2 { font-size: 30px; letter-spacing: -.02em; } dialog p { margin: 10px 0 16px; }
+
+  /* One story, whole */
+  #full { width: min(760px, calc(100vw - 20px)); max-height: calc(100dvh - 20px); padding: 0; overscroll-behavior: contain; } #full > * { padding-inline: clamp(14px, 4vw, 34px); }
+  .tools { position: sticky; top: 0; z-index: 1; display: flex; gap: 18px; padding-block: 4px; background: var(--paper); border-bottom: 1px solid var(--ink); } .tools button { padding: 0; border: 0; } .tools button:hover { background: none; text-decoration: underline; } .tools #shut { margin-left: auto; }
+  #whole { padding-block: 14px 24px; } #whole h2 { font-size: clamp(34px, 6.4vw, 58px); line-height: .96; letter-spacing: -.035em; } #whole .by { margin: 8px 0; font-size: 17px; } #whole figure { margin: 0 0 10px; } #whole img { display: block; width: 100%; max-height: 60vh; object-fit: cover; background: #cbc8c0; } #whole figcaption { font-size: 14px; white-space: normal; }
+  #whole .text { margin: 0; font-size: 21px; line-height: 1.4; text-align: left; } #whole h3 { margin-top: 18px; padding-top: 8px; border-top: 3px solid var(--ink); font-size: 24px; } #whole ul { margin: 0; padding: 0; list-style: none; } #whole li a { display: block; padding: 8px 0; border-bottom: 1px solid var(--line); text-decoration: none; } #whole li a:hover span { text-decoration: underline; } #whole li b { display: block; font-size: 15px; } .out::after { content: " ↗"; }
+  @media (max-width: 559px) {
+    body { font-size: 15px; } .bar { padding: 3px 0 0; } .bar nav { width: 100%; justify-content: space-between; } .bar nav a { min-height: 40px; }
+    .col { padding: 0 6px; } .text { text-align: left; } .story h3, .col > .story:first-child h3 { font-size: calc(21px * var(--big, 1)); } .checks { padding-left: 0; }
+  }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<!-- tabs -->
+<header><div class="mast"><h1>The Daily Paper</h1></div>
+  <div class="bar"><p id="date"></p><nav aria-label="Paper"><a href="#">Today</a><a href="#back">Back issues</a><a href="#me">About me</a></nav></div></header>
+<main>
+  <p class="tell bad" id="away" role="alert" hidden></p>
+  <p class="tell" id="making" role="status" hidden></p>
+  <div id="paper"></div>
+  <div id="back" class="narrow" hidden><h2 tabindex="-1">Back issues</h2><p class="soft">The papers of the last 60 days.</p><div id="days"></div></div>
+  <div id="me" class="narrow" hidden>
+    <h2 tabindex="-1">About me</h2>
+    <form id="who">
+      <label class="big" for="bio">My life, in a few lines</label><p class="soft" id="biohelp">The paper squeezes each story down to what it means for you, so the more it knows, the better it gets. <span id="reads"></span></p>
+      <div class="tell" id="help" style="margin: 0 0 12px"><b>Three things that help most:</b><ul><li>What work do you do, and where do you live?</li><li>Which money matters touch you: a mortgage, rent, savings, a business, a pension?</li><li>What do you do for fun, and what news bores you?</li></ul></div>
+      <textarea id="bio" rows="8" maxlength="4000" aria-describedby="biohelp" autocomplete="off" disabled></textarea>
+      <label class="big" for="interests">What I like to read about</label><p class="soft" id="inthelp">One on each line.</p>
+      <textarea id="interests" rows="6" aria-describedby="inthelp" autocomplete="off" disabled></textarea>
+      <div class="line"><button class="main" id="save" disabled>Save</button><button type="button" id="told" hidden>Use what I told Videos</button></div>
+    </form>
+    <section aria-labelledby="papersname"><h2 id="papersname">Papers</h2><p class="soft">A change counts from the next paper on.</p><div id="papers"></div></section>
+    <section aria-labelledby="whenname"><h2 id="whenname">When</h2><label class="big" for="time">Start making the paper at</label><p class="soft" id="timehelp">London time. It takes a few minutes. If the server was off, it's made when it is back.</p><input type="time" id="time" aria-describedby="timehelp" required></section>
+    <section aria-labelledby="claudename"><h2 id="claudename">Claude</h2><p id="claude"></p></section>
+  </div>
+</main>
+<footer><div class="end" id="end" hidden><p id="truth"></p><div class="line"><button id="write">Write today's now</button><span id="left"></span></div></div></footer>
+<dialog id="sure" aria-labelledby="surename"><h2 id="surename">Write today's paper now?</h2><p id="surewhat"></p><div class="line"><button class="main" id="yes">Write it</button><button id="no">Cancel</button></div></dialog>
+<dialog id="full" aria-labelledby="fullname"><div class="tools"><button id="prev">Previous</button><button id="next">Next</button><button id="shut">Close</button></div><article id="whole"></article></dialog>
+<div id="note" role="status" hidden></div>
+<script>
+const $ = id => document.getElementById(id)
+const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
+let now = null, shown = "", noteTimer = 0, pollTimer = 0, filled = false   // now: the server's last answer. shown: which paper is drawn
+
+async function api(path, body) {
+  const r = await fetch("api/" + path, {redirect: "manual", ...body && {method: "POST", headers: {"X-HomeOS": "1"}, body: JSON.stringify(body)}}).catch(() => { throw Error("No connection. Try again.") })
+  if (r.type === "opaqueredirect") { location.reload(); throw Error("Signing in again") }
+  const got = await r.json().catch(() => ({}))
+  if (!r.ok) throw Error(got.error || "Something went wrong. Try again.")
+  return got
+}
+function say(text) { clearTimeout(noteTimer); $("note").textContent = text; $("note").hidden = false; noteTimer = setTimeout(() => $("note").hidden = true, 8000) }
+const attempt = work => work().catch(e => say(e.message))
+const long = day => new Date(day + "T12:00:00Z").toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC"})
+const clock = at => new Date(at * 1000).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit", timeZone: "Europe/London"})
+
+// ---- The paper. Everything in it is text from elsewhere, so it is only ever set as text
+const safe = url => /^https:\/\//.test(url) ? url : "#"
+const leaving = (props, ...inside) => el("a", {target: "_blank", rel: "noopener noreferrer", referrerPolicy: "no-referrer", ...props}, ...inside)
+const names = list => [...new Set(list.map(s => s.paper))]
+const by = s => el("p", {className: "by"}, el("b", {textContent: s.opinion ? "Opinion" : s.section}), (n => ", from " + (n.length > 2 ? `${n[0]} and ${n.length - 1} others` : n.join(" and ")))(names(s.sources)))
+const image = (s, props) => el("img", {src: "picture/" + s.picture.id, alt: s.picture.alt || `Picture with the story in ${s.picture.paper}`, ...props})
+function story(s, n, day) {
+  const a = el("article", {className: "story"}), head = el(n ? "h3" : "h2", {}, el("a", {href: `#${day}/${n + 1}`, textContent: s.headline}))
+  if (s.picture) a.append(el("figure", {}, image(s, {onerror: e => { e.target.parentNode.remove(); fit() }}), el("figcaption", {textContent: s.picture.credit})))
+  n ? a.append(head, by(s)) : a.prepend(head, by(s))
+  if (s.text) a.append(el("p", {className: "text", textContent: s.text}))
+  return a
+}
+
+// ---- The make-up of the page. As many columns as fit; each story goes into the shortest; then text is trimmed and pictures stretched until all end level
+let parts = null, fitted = 0   // the stories on the sheet, and the width they were fitted to
+const picture = (a, on) => a.classList.toggle("shown", on && !!a.querySelector("figure"))
+function column(block, span) {
+  const c = el("div", {className: "col"})
+  c.style.gridColumn = "span " + span; c.span = span; block.append(c)
+  return c
+}
+function put(c, a) {
+  const n = c.children.length, side = [...c.parentNode.children].indexOf(c)
+  a.classList.toggle("wide", c.span > 1); a.style.setProperty("--n", c.span); a.style.removeProperty("--lines")
+  c.append(a)
+  if (a.matches(".story")) { picture(a, c.span > 1 || (n + side) % 2 === 0); a.style.setProperty("--h", Math.round(a.clientWidth * (c.span > 1 ? .5 : .6)) + "px") } else a.classList.toggle("spread", c.span > 1)
+}
+const shortest = cols => cols.reduce((a, b) => b.offsetHeight < a.offsetHeight - 1 ? b : a)
+function level(block) {
+  const cols = [...block.children], tall = cols.map(c => c.offsetHeight)
+  const texts = c => [...c.querySelectorAll(".story:not(.wide) .text")].map(t => { const line = parseFloat(getComputedStyle(t).lineHeight), lines = Math.round(t.offsetHeight / line); return {t, line, lines, all: lines} })
+  const all = cols.map(texts), least = cols.map((c, n) => tall[n] - all[n].reduce((sum, x) => sum + Math.max(0, x.lines - 4) * x.line, 0))
+  const goal = Math.max(...least, tall.reduce((a, b) => a + b) / tall.length)
+  cols.forEach((c, n) => {
+    let over = tall[n] - goal
+    while (over > 0) {
+      const x = all[n].reduce((a, b) => b.lines > a.lines ? b : a, {lines: 0})
+      if (x.lines <= 4) break
+      x.lines--; over -= x.line
+    }
+    for (const x of all[n]) if (x.lines < x.all) x.t.parentNode.style.setProperty("--lines", x.lines)
+    if (over < -40 && !c.querySelector(".shown")) { const a = [...c.querySelectorAll(".story")].find(a => a.querySelector("figure")); if (a) { a.style.setProperty("--h", Math.max(60, -over - 24) + "px"); picture(a, true) } }
+  })
+  const end = Math.max(...cols.map(c => c.offsetHeight))
+  for (const c of cols) spread(c, end)
+}
+function spread(c, end) {   // what the pictures can't take up goes into larger type, then into the space between the lines
+  const pictures = [...c.querySelectorAll(".shown img")], spare = pictures.reduce((sum, i) => sum + Math.max(0, i.offsetWidth * 1.25 - i.offsetHeight), 0) + (c.querySelector(".briefs:not(.spread)") ? 90 : 0)
+  const base = parseFloat(getComputedStyle(c).fontSize), left = () => end - c.offsetHeight - spare, set = (name, value) => c.style.setProperty(name, value)
+  const most = (name, unit, from, to, step) => { for (let v = from + step; left() > 0 && v <= to + .001; v += step) { set(name, v + unit); if (left() < 0) { set(name, v - step + unit); break } } }
+  most("font-size", "px", base, base * (c.span > 1 ? 1.6 : 1.25), .25); most("--big", "", 1, 2.2, .04); most("line-height", "", 1.25, 1.6, .01)
+}
+function headline(a) {   // as big as it can be on two lines
+  const h = a.querySelector("h2"), most = Math.min(118, a.clientWidth / 5)
+  let size = most
+  for (; size > 30; size -= 2) { h.style.fontSize = size + "px"; if (h.offsetHeight <= size * .92 * 2 + 8 && h.scrollWidth <= h.clientWidth) break }
+}
+function fit() {
+  const sheet = $("sheet"), width = sheet?.clientWidth
+  if (!parts || !width) return
+  fitted = width
+  const c = width < 560 ? 2 : Math.max(3, Math.min(8, Math.floor(width / 225))), rest = parts.rest.slice(), block = () => { const b = el("div", {className: "block"}); b.style.setProperty("--c", c); b.style.alignItems = "start"; sheet.append(b); return b }
+  sheet.replaceChildren()
+  // The front: the lead, with columns beside it as tall as it is
+  const front = block(), wide = c === 2 || !rest.length && !parts.briefs ? c : c < 5 ? 2 : 3, before = c - wide > 1 ? [column(front, 1)] : [], middle = column(front, wide), after = Array.from({length: c - wide - before.length}, () => column(front, 1)), beside = [...before, ...after]
+  put(middle, parts.lead); parts.lead.classList.add("lead"); picture(parts.lead, true); headline(parts.lead)
+  let briefs = parts.briefs
+  if (briefs && after.length) { put(after.at(-1), briefs); briefs = null }
+  while (beside.length && rest.length) { const s = shortest(beside); if (s.offsetHeight > middle.offsetHeight * .8) break; put(s, rest.shift()) }
+  for (const s of beside) if (!s.children.length) s.remove(), middle.style.gridColumn = "span " + (middle.span += 1)
+  level(front); front.style.alignItems = ""
+  // The rest of the page
+  const left = rest.length + !!briefs
+  if (left) {
+    const b = block(), spans = left < c ? Array.from({length: left}, (_, n) => Math.floor(c / left) + (n < c % left)) : c > 3 && left > c ? [...Array(c - 2).fill(1).toSpliced(1, 0, 2)] : Array(c).fill(1), cols = spans.map(s => column(b, s))
+    for (const a of rest) put(shortest(cols), a)
+    if (briefs) put(shortest(cols), briefs)
+    level(b); b.style.alignItems = ""
+  }
+}
+const WHY = {nokey: "this server has no key for Claude", money: "this month's money for Claude is used up", key: "the key for Claude was refused", credit: "the Claude account has no credit left", busy: "Claude was too busy", refused: "Claude's service refused the request",
+  away: "Claude couldn't be reached", unfinished: "Claude didn't finish it", nonsense: "Claude's answer couldn't be used", broken: "something went wrong while asking Claude", cut: "it was stopped before Claude had finished", papers: "the papers couldn't be reached"}
+function draw(e) {
+  const box = $("paper"), little = now.me.bio.length < 120 && now.me.interests.length < 4, [lead, ...rest] = e.stories.map((s, n) => story(s, n, e.day))
+  box.replaceChildren()
+  if (e.kind === "plain") box.append(el("p", {className: "tell"}, now.making && e.day === now.today && e.why === "cut" ? "This is the plain paper, straight from the feeds, until Claude's is ready." : `This is the plain paper: the papers' own headlines and first words, because ${WHY[e.why] || WHY.broken}.`))
+  if (little && e.day === now.today) box.append(el("p", {className: "tell"}, "It doesn't know you yet. ", el("a", {href: "#me", textContent: "A few lines about you"}), " make a better paper."))
+  parts = {lead, rest, briefs: e.briefs.length ? el("section", {className: "briefs"}, el("h2", {textContent: "In brief"}), el("ul", {}, ...e.briefs.map(b => el("li", {}, b.text + " ", ...b.sources.filter((s, n) => b.sources.findIndex(o => o.paper === s.paper) === n).flatMap((s, n) => [n ? ", " : "", leaving({href: safe(s.url), textContent: s.paper, title: s.title, ariaLabel: `${s.paper}: ${s.title} (opens their site)`})]))))) : null}
+  box.append(el("div", {id: "sheet"})); stories = e.stories; fit()
+  $("date").replaceChildren(el("b", {textContent: long(e.day)}), ` · ${e.kind === "claude" ? "Written by Claude" : "From the feeds"}, ${clock(e.at)}`)
+  $("truth").textContent = e.kind === "claude" ? "Written by Claude, mostly from the papers' headlines and summaries. It may be wrong: follow the links, which open the papers' own sites." : "These are the papers' own words, cut short. The links open their sites."
+}
+
+// ---- One story, whole. Its address is #day/number, so the back button closes it
+let stories = [], before = null, entered = false   // before: where the page was. entered: the story was opened from the sheet
+function open(n) {
+  const s = stories[n - 1], d = $("full")
+  if (!s) { if (d.open) d.close(); return }
+  $("whole").replaceChildren(el("h2", {id: "fullname", tabIndex: -1, textContent: s.headline}), by(s))
+  if (s.picture) $("whole").append(el("figure", {}, image(s, {onerror: e => e.target.parentNode.remove()}), el("figcaption", {textContent: s.picture.credit})))
+  if (s.text) $("whole").append(el("p", {className: "text", textContent: s.text}))
+  $("whole").append(el("h3", {textContent: "Read the originals"}), el("ul", {}, ...s.sources.map(o => el("li", {}, leaving({href: safe(o.url)}, el("b", {textContent: o.paper}), el("span", {className: "out", textContent: o.title}))))))
+  $("prev").disabled = n < 2; $("next").disabled = n >= stories.length
+  if (!d.open) d.showModal()
+  d.scrollTop = 0; $("fullname").focus({preventScroll: true})
+}
+const turn = by => { const [day, n] = location.hash.slice(1).split("/"); if (stories[+n - 1 + by]) location.replace(`#${day}/${+n + by}`) }
+const shut = () => { if (!location.hash.includes("/")) return; if (entered) history.back(); else location.replace("#" + location.hash.slice(1).split("/")[0]) }
+$("prev").onclick = () => turn(-1); $("next").onclick = () => turn(1); $("shut").onclick = () => $("full").close()
+$("full").onclose = shut
+$("full").onclick = e => { if (e.target === $("full")) $("full").close() }
+
+async function show(focus) {
+  const [part, n] = location.hash.slice(1).split("/"), page = part === "back" || part === "me" ? part : "paper"
+  for (const p of ["paper", "back", "me"]) $(p).hidden = p !== page
+  for (const a of document.querySelectorAll(".bar nav a")) a.getAttribute("href") === (page === "paper" ? part && part !== now?.editions[0]?.day ? "#back" : "#" : "#" + part) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")
+  if (!now) return
+  const day = /^\d{4}-\d\d-\d\d$/.test(part) ? part : now.editions[0]?.day, e = now.editions.find(e => e.day === day)
+  $("end").hidden = page !== "paper" || !!e && e.day !== now.editions[0].day
+  if (page !== "paper") $("date").replaceChildren(el("b", {textContent: long(now.today)}))
+  if (page === "back") {
+    $("days").replaceChildren(...now.editions.map(e => el("a", {className: "back", href: "#" + e.day}, el("small", {textContent: long(e.day) + (e.kind === "plain" ? " · plain" : "")}), el("b", {textContent: e.lead}))))
+    if (!now.editions.length) $("days").textContent = "None yet."
+  }
+  if (page === "me") fill()
+  if (page === "paper") {
+    if (!e) { shown = ""; $("date").replaceChildren(el("b", {textContent: long(now.today)})); $("truth").textContent = ""; $("paper").replaceChildren(el("p", {className: "tell", textContent: part ? "That paper isn't kept any more." : now.making ? "The first paper is on its way. It takes a minute or two." : now.failed ? "There's no paper yet. It tries again every ten minutes." : "The first paper comes in a moment."})) }
+    else {
+      const key = [e.day, e.at, e.kind, now.making && 1, now.me.version].join()
+      if (key !== shown) { const got = await api("edition/" + e.day); if (location.hash.slice(1).split("/")[0] !== part) return; shown = key; draw(got) }
+    }
+  }
+  if (page === "paper" && n && e) { entered ||= focus && before === "paper"; open(+n) } else { entered = false; if ($("full").open) $("full").close() }
+  const same = focus && (n || before === "paper") && page === "paper"; before = page
+  if (focus && !same) { scrollTo(0, 0); if (page !== "paper") $(page).querySelector("h2").focus({preventScroll: true}) }
+}
+
+async function load(focus) {
+  clearTimeout(pollTimer)
+  try {
+    now = await api("state"); $("away").hidden = true
+    $("making").hidden = !now.making; if (now.making && $("making").textContent !== now.making + "…") $("making").textContent = now.making + "…"
+    const c = now.claude, money = n => n.toLocaleString("en-GB", {style: "currency", currency: "USD"}).replace("US", "")
+    if (now.failed && !now.making) { $("away").textContent = `The last paper couldn't be made, because ${WHY[now.failed] || WHY.broken}.`; $("away").hidden = false }
+    $("write").disabled = !!now.making || !now.left; $("left").textContent = now.left ? "" : "That's all for today."
+    $("surewhat").textContent = c ? `It costs money: about ${money(c.cost)}. This month ${money(c.spent)} of ${money(c.monthly)} is used. It replaces today's paper and takes a few minutes. ${now.left} left today.` : `It reads the feeds again and replaces today's paper. ${now.left} left today.`
+    $("reads").textContent = c ? "Claude reads it, with the news, each time it makes the paper." : "It stays on this server."
+    $("claude").textContent = c ? `Claude Haiku picks the stories and Claude Opus writes them. The last paper cost about ${money(c.cost)}. This month ${money(c.spent)} of ${money(c.monthly)} is used, and it never goes past that: then the paper is a plain one.` : "There's no key for Claude on this server, so the paper is a plain one: the papers' own headlines and first words, picked by what you wrote above."
+    if (!c && $("tabs")) $("claude").append(" ", el("a", {href: "/#settings", textContent: "Add your key in Settings"}), ".")
+    await show(focus)
+  } catch (e) { $("away").textContent = e.message; $("away").hidden = false }
+  pollTimer = setTimeout(load, now?.making || !now?.editions.length ? 3000 : 300000)
+}
+
+// ---- About me
+function fill() {
+  if (!filled) {
+    $("bio").value = now.me.bio; $("interests").value = now.me.interests.join("\n"); $("time").value = now.time; filled = true
+    for (const id of ["bio", "interests", "save"]) $(id).disabled = false
+    if ($("tabs")) fetch("../videos/api/state?count=1", {redirect: "manual"}).then(r => r.ok ? r.json() : null).then(v => {   // the neighbour on the same site, if there is one
+      const me = v?.me, text = typeof me?.bio === "string" ? me.bio : "", likes = Array.isArray(me?.interests) ? me.interests.filter(i => typeof i === "string") : []
+      if (!text && !likes.length) return
+      $("told").hidden = false
+      $("told").onclick = () => {
+        const mine = $("bio").value.trim(), has = $("interests").value.split("\n").map(i => i.trim()).filter(Boolean)
+        if (!mine.includes(text)) $("bio").value = (mine ? mine + "\n\n" : "") + text
+        $("interests").value = [...has, ...likes.filter(i => !has.some(h => h.toLowerCase() === i.toLowerCase()))].join("\n")
+        say("Filled in. Look it over, then save."); $("save").focus()
+      }
+    }).catch(() => {})
+    $("papers").replaceChildren(...now.papers.map(p => {
+      const box = (o, inside = []) => el("label", {}, el("input", {type: "checkbox", checked: o.on, onchange(e) { const t = e.target; attempt(async () => { try { await api("switch", {id: o.id, on: t.checked}); if (o === p) checks.hidden = !t.checked } catch (x) { t.checked = !t.checked; throw x } }) }}), o.name, ...inside)
+      const checks = el("div", {className: "checks", hidden: !p.on}, ...p.sections.map(s => box(s, s.trouble ? [el("em", {textContent: "can't be read now"})] : [])))
+      return el("fieldset", {}, el("legend", {}, box(p)), checks)
+    }))
+  }
+  $("help").hidden = now.me.bio.length >= 120
+}
+$("who").onsubmit = e => { e.preventDefault(); attempt(async () => {
+  $("save").disabled = true
+  try { now.me = await api("me", {bio: $("bio").value, interests: $("interests").value.split("\n"), version: now.me.version}) } finally { $("save").disabled = false }
+  $("bio").value = now.me.bio; $("interests").value = now.me.interests.join("\n"); $("help").hidden = now.me.bio.length >= 120
+  say("Saved. It counts from the next paper on.")
+}) }
+$("time").onchange = () => $("time").value && attempt(async () => { await api("time", {time: $("time").value}); say("Saved.") })
+$("write").onclick = () => $("sure").showModal()
+$("no").onclick = () => $("sure").close()
+$("yes").onclick = () => { $("sure").close(); attempt(async () => { await api("write", {}); await load(); scrollTo(0, 0) }) }
+new ResizeObserver(() => requestAnimationFrame(() => { if ($("sheet")?.clientWidth && Math.abs($("sheet").clientWidth - fitted) > 1) fit() })).observe($("paper"))
+window.keys?.([{key: "ArrowRight", does: "Next story", run: () => turn(1), when: () => $("full").open}, {key: "ArrowLeft", does: "Previous story", run: () => turn(-1), when: () => $("full").open}])
+addEventListener("hashchange", () => attempt(() => show(true)))
+document.addEventListener("visibilitychange", () => document.hidden || load())
+load()
+</script>
+</body>
+</html>

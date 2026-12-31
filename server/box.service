@@ -1,0 +1,25 @@
+# One connection to the Storage Box, seen whole at /mnt/homeos-box. "homeos mounts" then shows each app its own folder there
+# as /srv/<files>. A dropped connection comes back inside sshfs; if sshfs itself dies, it starts again and the apps using it
+# are restarted, because a running container cannot see the new mount. BOX comes from settings.json.
+[Unit]
+Description=HomeOS big files on the Storage Box
+Wants=network-online.target
+After=network-online.target
+Before=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=/root/homeos/server/private/made/box.env
+Environment=AT=/mnt/homeos-box
+ExecStartPre=-/usr/bin/fusermount3 -uzq ${AT}
+# Locked, so that nothing can land on the small server disk by mistake while the box is away.
+ExecStartPre=/usr/bin/mkdir -p ${AT}
+ExecStartPre=/usr/bin/chattr +i ${AT}
+ExecStart=/usr/bin/sshfs -f ${BOX}: ${AT} -F /dev/null -p 23 -o IdentityFile=/root/backup-ssh/key,UserKnownHostsFile=/root/backup-ssh/known_hosts,IdentitiesOnly=yes,StrictHostKeyChecking=yes,BatchMode=yes,ConnectTimeout=10,ServerAliveInterval=10,ServerAliveCountMax=2,reconnect,allow_other,default_permissions,uid=0,gid=0,max_conns=4
+ExecStartPost=-/root/homeos/server/homeos mounts
+ExecStop=/usr/bin/fusermount3 -uz ${AT}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

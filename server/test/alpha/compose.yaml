@@ -1,0 +1,9 @@
+# Stand-in app: a SQLite database that is always being written to, and files on the Storage Box.
+services:
+  web:
+    stop_grace_period: 1s
+    build: .
+    ports: ["8000:8000"]
+    environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}" }
+    volumes: ["state:/state", "${FILES_DIR:-./files}:/files"]
+volumes: { state: }

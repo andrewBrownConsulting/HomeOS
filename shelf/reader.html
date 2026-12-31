@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Book</title>
+<style id="ours">
+  :root { color-scheme: light dark; --paper: #fbf8f1; --ink: #23211d; --link: #1d4ed8; }
+  @media (prefers-color-scheme: dark) { :root { --paper: #16161c; --ink: #dcdce4; --link: #93c5fd; } }
+  html { height: 100% !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; background: var(--paper) !important; color: var(--ink) !important; touch-action: none; }
+  body { box-sizing: border-box !important; position: relative !important; width: 100vw !important; max-width: none !important; height: 100vh !important; min-height: 0 !important; margin: 0 !important; padding: 28px 24px !important;
+         column-width: calc(100vw - 48px) !important; column-count: auto !important; column-gap: 48px !important; column-fill: auto !important; overflow-wrap: break-word; line-height: 1.6; font-family: Georgia, "Noto Serif", serif; }
+  body, body * { color: inherit !important; background-color: transparent !important; }
+  a[href], a[href] * { color: var(--link) !important; }
+  img, svg { max-width: 100% !important; max-height: calc(100vh - 56px) !important; object-fit: contain; break-inside: avoid; }
+  pre { white-space: pre-wrap; } table { max-width: 100%; }
+</style>
+</head>
+<body>
+<!-- Runs in a sealed frame: see READER_RULES in server.py. Everything is written into this one page because a sealed frame
+     sends no login cookie, so the tunnel would refuse it any second file. The book arrives as a message from our own page. -->
+<script>/* include /lib/jszip.js */</script>
+<script>/* include /lib/epub.js */</script>
+<script>
+const say = message => parent.postMessage(message, "*");
+let book, parts = [], sizes = [], at = 0, page = 0, pages = 1, letter = 0, blobs = [], turn = 0;
+
+const pathOf = (link, from) => { try { return decodeURIComponent(new URL(link, "http://book" + from).pathname); } catch { return ""; } };
+const outside = link => /^[a-z][a-z0-9+.-]*:/i.test(link) || link.startsWith("//");
+async function blob(path) {   // a picture or font from inside the book
+  const got = await book.archive.getBlob(encodeURI(path));
+  if (!got) return "";
+  const url = URL.createObjectURL(got);
+  blobs.push(url);
+  return url;
+}
+async function styles(text, from) {   // only what is inside the book: any other address is dropped here, and refused by the browser too
+  text = text.replace(/@import[^;]*;?/gi, "");
+  const links = [...text.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/gi)], swaps = new Map();
+  for (const [whole, , link] of links) swaps.set(whole, outside(link) ? "none" : `url("${await blob(pathOf(link, from))}")`);
+  return text.replace(/url\(\s*(["']?)(.*?)\1\s*\)/gi, whole => swaps.get(whole) || "none");
+}
+async function chapter(n) {
+  const from = parts[n].url, raw = await book.archive.getText(from) || "";
+  let doc = new DOMParser().parseFromString(raw, "application/xhtml+xml");
+  if (doc.querySelector("parsererror")) doc = new DOMParser().parseFromString(raw.replace(/<(title|script|style|a|div|span|p)(\s[^>]*)?\/>/gi, "<$1$2></$1>"), "text/html");
+  const sheets = [];
+  for (const s of doc.querySelectorAll("link[rel~=stylesheet], style")) {
+    const path = s.localName === "link" ? pathOf(s.getAttribute("href") || "", from) : from;
+    sheets.push(await styles(s.localName === "link" ? await book.archive.getText(encodeURI(path)) || "" : s.textContent, path));
+  }
+  for (const e of doc.querySelectorAll("script, style, link, base, meta, title, iframe, frame, object, embed, form, input, button, textarea, select, template, noscript, audio, video, foreignObject, animate, set")) e.remove();
+  for (const e of doc.querySelectorAll("*")) for (const a of [...e.attributes]) {
+    if (/^on|^srcset$|^ping$|^target$|^autofocus$|^contenteditable$/i.test(a.name)) e.removeAttribute(a.name);
+    else if (a.name === "style" && /url|image-set/i.test(a.value)) e.setAttribute("style", await styles(a.value, from));
+  }
+  for (const e of doc.querySelectorAll("img, image")) {
+    const link = e.getAttribute("src") || e.getAttribute("href") || e.getAttribute("xlink:href") || "";
+    const url = !link || outside(link) ? "" : await blob(pathOf(link, from));
+    for (const name of ["src", "href", "xlink:href"]) e.removeAttribute(name);
+    if (url) e.setAttribute(e.localName === "img" ? "src" : "href", url);
+  }
+  return { doc, sheets };
+}
+
+// A place is a chapter and a letter in it, so it means the same on a phone and a big screen, at any text size.
+const walk = () => document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+function leftOf(node, i) {
+  const r = document.createRange();
+  for (; i < node.length; i++) { r.setStart(node, i); r.setEnd(node, i + 1); const box = r.getClientRects()[0]; if (box) return box.left; }
+  return null;
+}
+function firstLetter() {
+  const w = walk(), r = document.createRange();
+  for (let node, before = 0; (node = w.nextNode()); before += node.length) {
+    r.selectNodeContents(node);
+    if (![...r.getClientRects()].some(b => b.left >= 0)) continue;
+    let low = 0, high = node.length;
+    while (low < high) { const mid = (low + high) >> 1, left = leftOf(node, mid); if (left !== null && left < 0) low = mid + 1; else high = mid; }
+    return before + low;
+  }
+  return 0;
+}
+function pageOfLetter(n) {
+  const w = walk();
+  for (let node; (node = w.nextNode()); n -= node.length) if (n < node.length) { const left = leftOf(node, n); if (left !== null) return pageAt(left); n = node.length; }
+  return 0;
+}
+const pageAt = left => Math.floor((left + page * innerWidth + 1) / innerWidth);
+function show(n, keep) {
+  page = Math.max(0, Math.min(n, pages - 1));
+  document.body.style.setProperty("transform", `translateX(${-page * innerWidth}px)`, "important");
+  if (!keep) letter = page ? firstLetter() : 0;
+  const all = sizes.reduce((a, b) => a + b, 0), before = sizes.slice(0, at).reduce((a, b) => a + b, 0), end = at === parts.length - 1 && page === pages - 1;
+  say({ place: `${at}:${letter}`, done: end ? 1 : (before + sizes[at] * page / pages) / all, chapter: at, moved: !keep });
+}
+function measure() { pages = Math.max(1, Math.ceil((document.body.scrollWidth - 30) / innerWidth)); }
+async function turnTo(n, where) {   // where: { letter }, { id }, { last } or nothing for the start
+  const mine = ++turn, old = blobs;
+  blobs = [];
+  const { doc, sheets } = await chapter(n), made = blobs;
+  if (mine !== turn) return made.forEach(u => URL.revokeObjectURL(u));   // another page was asked for meanwhile
+  document.querySelectorAll("style.book").forEach(s => s.remove());
+  for (const text of sheets) { const s = document.createElement("style"); s.className = "book"; s.textContent = text; document.head.insertBefore(s, document.getElementById("ours")); }
+  const body = document.importNode(doc.body || doc.documentElement, true);
+  document.body.replaceChildren(...body.childNodes);
+  document.body.className = body.className || ""; document.body.removeAttribute("style");
+  document.documentElement.lang = doc.documentElement.getAttribute("lang") || doc.documentElement.getAttribute("xml:lang") || "";
+  old.forEach(u => URL.revokeObjectURL(u));
+  at = n; page = 0;
+  await Promise.all([document.fonts.ready, ...[...document.images].map(i => i.decode().catch(() => {}))]);
+  if (mine !== turn) return;
+  measure();
+  letter = where && where.letter || 0;
+  const mark = where && where.id && document.getElementById(where.id);
+  if (letter) show(pageOfLetter(letter), true);
+  else show(where && where.last ? pages - 1 : mark ? pageAt(mark.getBoundingClientRect().left) : 0, where && where.quiet);
+}
+function step(by) {
+  if (page + by >= 0 && page + by < pages) show(page + by);
+  else if (parts[at + by]) turnTo(at + by, by < 0 ? { last: true } : null);
+}
+function follow(link, from) {   // a link inside the book
+  const n = parts.findIndex(p => decodeURIComponent(p.url) === pathOf(link, from));
+  if (n >= 0) turnTo(n, { id: decodeURIComponent(link.split("#")[1] || "") });
+}
+function again() { if (book && parts.length) { page = 0; document.body.style.removeProperty("transform"); measure(); show(letter ? pageOfLetter(letter) : 0, true); } }
+
+async function start(data, place, size) {
+  document.documentElement.style.fontSize = size + "%";
+  book = ePub(data, { replacements: "none" });
+  await book.opened;
+  parts = book.spine.spineItems;
+  if (!parts.length) throw new Error("empty book");
+  sizes = parts.map(p => { const f = book.archive.zip.file(decodeURIComponent(p.url.slice(1))); return f && f._data && f._data.uncompressedSize || 1; });
+  const nav = await Promise.race([book.loaded.navigation, new Promise(done => setTimeout(done, 3000))]).catch(() => null);
+  const base = book.resolve(book.packaging.navPath || book.packaging.ncxPath || ""), list = [];
+  (function add(items, deep) { for (const i of items || []) { list.push({ label: "\u2003".repeat(deep) + String(i.label).trim().slice(0, 120), link: i.href }); add(i.subitems, deep + 1); } })(nav && nav.toc, 0);
+  say({ contents: list.map(i => ({ label: i.label, link: i.link, chapter: parts.findIndex(p => decodeURIComponent(p.url) === pathOf(i.link, base)) })).filter(i => i.chapter >= 0) });
+  const [n, l] = (place || "0:0").split(":").map(Number);
+  await turnTo(Math.min(n, parts.length - 1), { letter: n < parts.length ? l : 0, quiet: true });
+}
+addEventListener("message", e => {
+  if (e.source !== parent) return;
+  const m = e.data;
+  if (m.book) start(m.book, m.place, m.size).catch(() => say({ broken: true }));
+  else if (m.step) step(m.step);
+  else if (m.size) { document.documentElement.style.fontSize = m.size + "%"; again(); }
+  else if (m.go) turnTo(m.go.chapter, { id: decodeURIComponent((m.go.link || "").split("#")[1] || "") });
+  else if (m.place) { const [n, l] = m.place.split(":").map(Number); if (parts[n]) turnTo(n, { letter: l, quiet: true }); }
+});
+addEventListener("click", e => {
+  const a = e.target.closest && e.target.closest("a"), link = a && (a.getAttribute("href") || a.getAttribute("xlink:href"));
+  if (a) e.preventDefault();
+  if (link) return outside(link) ? /^https?:/i.test(link) && say({ outside: link }) : follow(link, parts[at].url);
+  if (!String(getSelection())) step(e.clientX < innerWidth / 3 ? -1 : 1);
+});
+let from;
+addEventListener("touchstart", e => { from = e.touches.length === 1 ? e.touches[0] : null; }, { passive: true });
+addEventListener("touchend", e => {
+  if (!from || String(getSelection())) return;
+  const x = e.changedTouches[0].clientX - from.clientX, y = e.changedTouches[0].clientY - from.clientY;
+  if (Math.abs(x) > 40 && Math.abs(x) > Math.abs(y)) { e.preventDefault(); step(x < 0 ? 1 : -1); }
+}, { passive: false });
+addEventListener("keydown", e => {   // our own page is told of these few by name, and of no other key
+  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+  const by = { ArrowLeft: -1, ArrowUp: -1, PageUp: -1, ArrowRight: 1, ArrowDown: 1, PageDown: 1, " ": e.shiftKey ? -1 : 1 }[e.key];
+  if (by) { e.preventDefault(); step(by); } else if (e.key === "Escape") say({ close: true });
+  const ask = { "+": "bigger", "=": "bigger", "-": "smaller", "?": "help" }[e.key];
+  if (ask) { e.preventDefault(); if (!e.repeat) say({ [ask]: true }); }
+});
+addEventListener("focusin", e => {   // Tab reached a link: the browser scrolls to it, but here its page is turned to instead
+  document.documentElement.scrollLeft = document.body.scrollLeft = 0;
+  if ([...e.target.getClientRects()].some(r => r.right > 0 && r.left < innerWidth)) return;   // some of it is on this page
+  show(pageAt(e.target.getBoundingClientRect().left));
+});
+let settle;
+addEventListener("resize", () => { clearTimeout(settle); settle = setTimeout(again, 150); });
+say({ ready: true });
+</script>
+</body>
+</html>
