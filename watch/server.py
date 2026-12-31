@@ -1133,7 +1133,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             with open(HERE + "/index.html", "rb") as f:
                 return self.reply(200, f.read().replace(b"<!-- tabs -->", TABS), "text/html; charset=utf-8", **{"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
-                    f"script-src 'unsafe-inline' {self.headers['Host'] + '/tabs.js' if BASE else ''}; connect-src 'self'; img-src 'self'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
+                    f"script-src 'unsafe-inline' {self.headers['Host'] + '/tabs.js' if BASE else ''}; connect-src 'self'; img-src 'self'; frame-src https://www.youtube.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
         if url.path == "/api/health":
             db("SELECT 1")
             return self.reply(200, {"ok": True})

@@ -167,7 +167,7 @@ class Running(unittest.TestCase):
         code, page, h = call("GET", "/", headers={})
         self.assertEqual((code, h["Referrer-Policy"], b"<!-- tabs -->" in page, b'<script src="/tabs.js"></script>' in page), (200, "no-referrer", False, bool(BASE)))
         rules = dict(r.strip().split(" ", 1) for r in h["Content-Security-Policy"].split(";"))
-        self.assertEqual((rules["default-src"], rules["frame-src"], rules["img-src"], rules["connect-src"]), ("'none'", "https://www.youtube-nocookie.com", "'self'", "'self'"))
+        self.assertEqual((rules["default-src"], rules["frame-src"], rules["img-src"], rules["connect-src"]), ("'none'", "https://www.youtube.com", "'self'", "'self'"))
         self.assertEqual("/tabs.js" in rules["script-src"], bool(BASE))
         for path in (b'src="/', b'href="/', b'fetch("/'):
             self.assertNotIn(path, page.replace(b'src="/tabs.js"', b""))

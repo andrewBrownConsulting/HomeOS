@@ -22,7 +22,8 @@ YouTube videos picked for you: from the channels you follow, what you write abou
 - **About me** saves only what changed, so two open devices don't undo each other. If the bio changed on both, it asks which one to keep.
 - **Pictures** come through this server, only from YouTube's picture hosts, and the newest few hundred stay in memory.
 - **Nothing from Google loads until you play something.** Then YouTube's own player opens. YouTube refuses to play without knowing which site
-  asks, so that one frame sends the site's address, without the page. Reaching the end counts as watched.
+  asks, so that one frame sends the site's address, without the page. It is the normal player, so YouTube uses its
+  cookies and knows what you watch: since December 2026 its cookie-free address goes black after about a minute. If YouTube stops sending a video, the page keeps your place and says so. Reaching the end counts as watched.
 - **Carry on watching**: once 10 seconds in, a video waits in its own pile at the top, and opens where you stopped, on any device. It leaves
   the pile near its end, or with Watched or Not for me. The last 50 are shown.
 - **Sponsored parts are skipped**, with a way back, where viewers have marked them. Uses SponsorBlock data from https://sponsor.ajay.app/

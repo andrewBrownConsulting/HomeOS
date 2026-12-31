@@ -54,6 +54,7 @@
   .deal { margin: 12px 0; } .deal b { font-size: 20px; -webkit-line-clamp: 3; } .deal h2 { min-height: 100px; }
   .choose { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; } .choose button { min-height: 56px; padding: 0 6px; }
   #note { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 6; width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 14px; background: #2a2a36; box-shadow: 0 8px 30px #0009; overflow-wrap: anywhere; }
+  #note a { color: inherit; font-weight: 600; }
   dialog { border: 0; border-radius: 20px; padding: 16px; width: min(1000px, calc(100vw - 16px), calc((100dvh - 200px) * 16 / 9 + 32px)); min-width: min(100vw - 16px, 480px); max-width: none; background: #1c1c26; color: #fff; } dialog::backdrop { background: #000c; }
   dialog iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 12px; background: #000; }
   dialog h2 { margin: 12px 0 2px; font-size: 18px; } dialog .line { margin-top: 12px; } #shut { margin-left: auto; }
@@ -349,15 +350,20 @@ function drawTaste(moved) {
 }
 
 // ---- Watching. Only here does anything come from YouTube, and it learns which site asks, not which page
+const PLAYER = "https://www.youtube.com"   // not youtube-nocookie.com: since December 2026 YouTube sends that one only the first minute, and then the picture goes black
 let opened = "", shown = null, state = -1, since = 0, played = 0, skips = []   // the video in the player, the same if watching it counts, what the player last said it was doing, since when, how long it has really played, and its sponsored parts
+let lost = 0   // when the player lost the video, 0 while all is well
 let spot = 0, long = 0, kept = 0   // where he is in it, how long it is, 0 if it is live, and the place last sent
 function heard(e) {   // the player tells the page around it how it goes, once asked
-  if (!$("box").open || e.origin !== "https://www.youtube-nocookie.com" || e.source !== $("screen").firstChild?.contentWindow) return
+  if (!$("box").open || e.origin !== PLAYER || e.source !== $("screen").firstChild?.contentWindow) return
   if (e.data?.homeos === "faster") { rate = +e.data.rate || 1; if (most === 2) { most = Math.min(4, +e.data.most || 2); drawPace(); if (now.pace.on) quick(asked) } return }
   let said; try { said = JSON.parse(e.data) } catch { return }
   const is = said.event === "onStateChange" ? said.info : said.info?.playerState
   if (said.info?.videoData?.isLive) long = -1
   if (long >= 0 && said.info?.duration > 0) long = said.info.duration
+  const gone = is === -1 && played > 1000 && state !== 0 || said.event === "onError" || said.info?.playerState === -1 && lost
+  if (is > 0) lost = 0
+  if (gone) { if (!lost) { lost = Date.now(); tick(-1); setTimeout(stuck, 2500, lost) } return }   // it now says 0 for the place, which would forget where he was
   if (typeof said.info?.currentTime === "number" && played > 1000) spot = said.info.currentTime   // not before it really plays, as it may first say 0
   if (typeof is === "number") tick(is)
   if (most === 2 && typeof said.info?.playbackRate === "number") rate = said.info.playbackRate
@@ -370,7 +376,14 @@ function heard(e) {   // the player tells the page around it how it goes, once a
     say("Skipped a sponsored part. ", el("button", {className: "undo", textContent: "Go back", onclick: () => { tell("seekTo", part[0], true); $("note").hidden = true } }))
   }
 }
-const tell = (func, ...args) => $("screen").firstChild?.contentWindow.postMessage(JSON.stringify({event: "command", func, args, id: 1, channel: "widget"}), "https://www.youtube-nocookie.com")
+function stuck(when) {   // YouTube stopped sending the video. A black box would say nothing
+  if (lost !== when || !$("box").open) return
+  const v = playing, at = Math.floor(spot || here)
+  say(played > 1000 ? "YouTube stopped sending this video. " : "YouTube won't play this video here. ", el("button", {className: "undo", textContent: "Try again", onclick: () => { $("note").hidden = true; frame(v, at) }}), " ",
+    el("a", {className: "undo", target: "_blank", rel: "noopener noreferrer", href: `https://www.youtube.com/watch?v=${v.id}${at ? `&t=${at}s` : ""}`, textContent: "Open on YouTube"}))
+  clearTimeout(noteTimer)   // it stays until he chooses
+}
+const tell = (func, ...args) => $("screen").firstChild?.contentWindow.postMessage(JSON.stringify({event: "command", func, args, id: 1, channel: "widget"}), PLAYER)
 // What the keys do to the player. They count on from what they last asked for, as its answer comes a little later
 let here = 0, total = 0, loud = 100, muted = false, settled = 0, tabbed = false   // where it is, how long it is, its volume, when its own word counts again, and whether Tab was the last key
 const asks = (...what) => { settled = Date.now() + 700; tell(...what) }
@@ -411,7 +424,7 @@ function comment(c) {
 
 // ---- The pace. It follows how fast people talk, from the transcript, so that every video is heard at the same words per second. As in Andy's own browser extension.
 let most = 2   // the fastest it can play. YouTube allows 2; the small extension in faster/, where he has it, 4
-const toFrame = what => $("screen").firstChild?.contentWindow.postMessage(JSON.stringify(what), "https://www.youtube-nocookie.com")
+const toFrame = what => $("screen").firstChild?.contentWindow.postMessage(JSON.stringify(what), PLAYER)
 const quick = r => most > 2 ? toFrame({homeos: "rate", rate: r}) : tell("setPlaybackRate", r)
 let lines = null, times = [], talk = 0, rate = 1, asked = 1, line = -1   // the transcript, when each syllable is said, whether it's mostly talk, the player's speed, the one asked for, and the line being said
 const PER_WORD = 1.5, REACH = 30
@@ -465,16 +478,21 @@ const redraw = v => document.querySelectorAll(".card").forEach(c => c.video.id =
 addEventListener("pagehide", keep); addEventListener("visibilitychange", () => { if (document.hidden) keep() })
 const shift = async (v, change) => { await set(v, change); redraw(v) }
 addEventListener("message", heard)
-setInterval(() => { if ($("box").open) { back(); tick(); if (most === 2) toFrame({homeos: "hello"}); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', "https://www.youtube-nocookie.com") } }, 1000)
+setInterval(() => { if ($("box").open) { back(); tick(); if (most === 2) toFrame({homeos: "hello"}); if (state < 0) $("screen").firstChild?.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', PLAYER) } }, 1000)
+let playing = null
+function frame(v, at) {   // the player, from this second
+  playing = v; lost = 0; state = -1; played = 0; settled = 0
+  $("screen").firstChild?.remove?.()
+  $("screen").prepend(el("iframe", {title: v.title, allowFullscreen: true, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `${PLAYER}/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}${at ? "&start=" + at : ""}`}))
+}
 function play(v) {
   const known = now.channels.some(c => c.id === v.channel), marks = () => { pressed($("boxlike"), v.liked > 0); pressed($("boxno"), v.liked < 0) }
   const change = change => attempt(async () => { await shift(v, change); marks(); tip(v.liked > 0 ? "Liked" : v.liked < 0 ? "Not for you" : "Neither liked nor refused") })
   const from = part !== "taste" && begun(v)
-  $("screen").replaceChildren(el("iframe", {title: v.title, allowFullscreen: true, allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", referrerPolicy: "strict-origin", src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}${from ? "&start=" + Math.floor(from.place) : ""}`}))
   $("boxname").textContent = v.title; $("boxwhat").textContent = v.what || ""; $("boxwhat").hidden = !v.what; $("boxabout").textContent = [v.name, v.at && ago(v.at)].filter(Boolean).join(" · "); $("there").href = "https://www.youtube.com/watch?v=" + v.id
   $("boxlike").hidden = $("boxno").hidden = part === "taste"; $("boxlike").onclick = () => change({liked: v.liked > 0 ? 0 : 1}); $("boxno").onclick = () => change({liked: v.liked < 0 ? 0 : -1}); marks()
   $("boxfollow").hidden = known; $("boxfollow").textContent = `Follow ${v.name || "the channel"}`; $("boxfollow").onclick = () => attempt(async () => { const late = await follow({id: v.channel}); $("boxfollow").hidden = true; $("screen").focus(); say(`You follow ${v.name || "the channel"} now.${late}`) })
-  opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []; spot = long = kept = total = settled = 0; here = from ? from.place : 0; loud = 100; muted = false
+  opened = v.id; shown = part === "taste" ? null : v; state = -1; played = 0; skips = []; spot = long = kept = total = settled = 0; here = from ? from.place : 0; loud = 100; muted = false; $("screen").replaceChildren(); frame(v, from ? Math.floor(from.place) : 0)
   api("sponsored/" + v.id).then(got => { if (opened === v.id) skips = got }).catch(() => {})   // without it, the video just plays
   lines = null; times = []; talk = 0; rate = asked = 1; line = -1; $("said").hidden = true; $("said").open = false; $("talks").replaceChildren(); $("talkname").textContent = "Comments"; $("pacenow").textContent = ""; drawPace()
   api("transcript/" + v.id).then(got => { if (opened === v.id) learn(got) }).catch(() => { if (opened === v.id) learn([]) })
