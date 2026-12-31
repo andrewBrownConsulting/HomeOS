@@ -1,7 +1,9 @@
 """Calendar (.ics) and contact (.vcf) files as the lines they are made of. We change only the lines we mean to, and never touch the
 others, so nothing that another app wrote is lost."""
 import re
+import unicodedata
 
+LETTERS = str.maketrans({"ø": "o", "ł": "l", "đ": "d", "ı": "i", "ß": "ss", "æ": "ae", "œ": "oe", "ς": "σ"})
 LINE = re.compile(r'(?:([\w-]+)\.)?([\w-]+)((?:;(?:"[^"]*"|[^":])*)?):(.*)', re.S)
 PARAM = re.compile(r';([^=;:"]+)(?:=((?:"[^"]*"|[^;"])*))?')
 
@@ -113,6 +115,14 @@ def fold(raw):
 
 def plain(value):
     return re.sub(r"\\(.)", lambda m: "\n" if m[1] in "nN" else m[1], value, flags=re.S)
+
+
+def simple(*texts):
+    """Texts as the search compares them, each on its own line: Zoë is found with zoe. The page does the same in its plain()."""
+    text = "\n".join(" ".join(t.split()) for t in texts)
+    if text.isascii():
+        return text.lower()
+    return "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c)[0] != "M").lower().translate(LETTERS)
 
 
 def safe(text):

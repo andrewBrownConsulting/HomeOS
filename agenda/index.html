@@ -177,9 +177,10 @@ const pick = (choices, value) => { const s = make("select", {}, ...choices.map((
 async function load() {
   const n = ++asked, from = list ? first === now().slice(0, 7) + "-01" ? now().slice(0, 10) : first : monday(first), to = list ? plus(from, 62) : plus(monday(plus(nextMonth(first, 1), -1)), 7)
   const got = await ask("api/events?" + new URLSearchParams({from, to, zone: ZONE}))
-  if (n !== asked) return   // an older answer than the one now waited for
+  if (n !== asked) return got.events   // an older answer than the one now waited for
   all = {...got, from, to}; $("away").hidden = true
   const now_ = JSON.stringify([got, from, to, first, day, list, now().slice(0, 10)]); if (now_ !== drawn) draw(); drawn = now_
+  return got.events
 }
 const colour = e => e.calendar ? all.calendars.find(c => c.id === e.calendar)?.colour ?? "#94a3b8" : "#f9a8d4"
 const seen = () => all.events.filter(e => !hidden.has(e.calendar ?? "birthdays"))
@@ -263,15 +264,35 @@ function rule(r) {
 const zoneName = z => z.replaceAll("_", " ").split("/").pop()
 async function open_(e) {
   if (!e.calendar) { location.hash = `contacts/${encodeURIComponent(e.book)}/${encodeURIComponent(e.name)}`; return }
+  const here = location.hash
   try {
     const id = {calendar: e.calendar, name: e.name}, one = await ask("api/event?" + new URLSearchParams({...id, ...e.at && {at: e.at}})), whole = e.at ? await ask("api/event?" + new URLSearchParams(id)) : one
     const d = e.start.slice(0, 10), elsewhere = !one.time.allday && one.time.zone && one.time.zone !== ZONE && one.time.start !== e.start ? `\n${one.time.start.slice(11)} in ${zoneName(one.time.zone)}` : ""
     const gone = where => async () => { const done = await ask("api/event/delete", {...id, etag: one.etag, at: where}); shut(); await load(); say("Deleted.", () => back(done.undo)(where && done.etag ? done.etag : undefined)) }
+    if (location.hash !== here || $("box").open) return   // he went elsewhere, or began to write something, while this was on its way
     show(one.title || "No title", make("p", {textContent: `${long(d)}\n${times(e, d)}${elsewhere}`}), whole.repeat ? make("p", {textContent: rule(whole.repeat)}) : null, one.place ? make("p", {textContent: one.place}) : null, one.notes ? make("p", {textContent: one.notes}) : null,
       make("p", {className: "soft", textContent: all.calendars.find(c => c.id === e.calendar)?.title ?? ""}), wrong(),
       make("footer", {}, button("Close", shut), ...e.at ? [button("Delete this one", gone(e.at), "bad"), button("Delete all", gone(null), "bad"), button("Edit this one", () => edit({...id, at: e.at, ...one})), button("Edit all", () => edit({...id, ...whole}), "main")]
         : [button("Delete", gone(null), "bad"), button("Edit", () => edit({...id, ...one}), "main")]))
   } catch (x) { say(x.message); load().catch(() => {}) }
+}
+// An event by its address, #calendar/its calendar/its file/which of a series. The address goes when the event is closed, so the same link works again
+let shownAt = null
+const leave = () => { if (location.hash.startsWith("#calendar/")) history.replaceState(null, "", "#calendar") }
+$("box").addEventListener("close", () => { if (location.hash === shownAt) leave(); shownAt = null })
+async function openEvent(calendar, name, which) {
+  const here = location.hash, left = () => location.hash !== here
+  let e, day_
+  try { day_ = (await ask("api/event?" + new URLSearchParams({calendar, name, ...which && {at: which}}))).time.start.slice(0, 10) } catch (x) { if (left()) return; await load(); if (left()) return; leave(); return say(x.message) }
+  for (const d of [day_, plus(day_, -1), plus(day_, 1)]) {   // that day is by the event's own clock, and by this one it can be the one beside it
+    if (left() || $("box").open) return
+    list = false; day = d; first = d.slice(0, 7) + "-01"
+    if (e = (await load()).find(e => e.calendar === calendar && e.name === name && (e.at ?? "") === (which ?? ""))) break
+  }
+  if (left()) return
+  if (!e) { leave(); return say("That is no longer there.") }
+  await choose(e.start.slice(0, 10)); if (left() || $("box").open) return
+  shownAt = here; await open_(e)
 }
 
 function edit(e, d) {
@@ -469,12 +490,12 @@ window.keys?.([
   {key: "l", does: "Show the list", run: () => $("aslist").click(), when: () => free() && !contacts()}])
 const refresh = async () => { if (contacts()) { await loadPeople(); if (person) await openPerson(person.book, person.name).catch(() => location.hash = "contacts") } else await load() }
 async function route() {
-  const [, book, name] = parts()
+  const [, book, name, which] = parts()
   $("cal").hidden = contacts(); $("con").hidden = !contacts(); if ($("box").open) shut()
   document.querySelectorAll("#own a").forEach(a => (a.hash === "#contacts") === contacts() ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"))
   document.documentElement.style.setProperty("--own", $("own").offsetHeight + "px")
   try {
-    if (!contacts()) { document.body.classList.remove("open"); return await load() }
+    if (!contacts()) { document.body.classList.remove("open"); return name ? await openEvent(book, name, which) : await load() }
     if (!people) await loadPeople()
     if (name) { await openPerson(book, name); return $("side").offsetParent || $("back").focus({preventScroll: true}) }   // on a phone the list is gone
     const last = person; person = null; document.body.classList.remove("open"); $("paper").replaceChildren(make("p", {className: "none", textContent: "Choose a contact, or add a new one."})); drawPeople()

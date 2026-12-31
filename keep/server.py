@@ -1,15 +1,18 @@
 """HomeOS Keep: notes and files from the phone, with every old version kept. Nothing is ever overwritten."""
 import errno
 import hashlib
+import heapq
 import io
 import json
 import os
 import re
 import secrets
 import shutil
+import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
@@ -26,6 +29,7 @@ MARK = f"{FILES}/.homeos"   # tells the real folder from the empty one left when
 SMALL, PIECE, BODY, BIGGEST = 2**20, 20 * 2**20, 50 * 2**20, 10 * 2**30   # Cloudflare refuses over 100 MB, so big files come in pieces
 SPARE = int(os.environ.get("SPARE", 2**30))
 KEEP_PIECES = 7 * 86400
+SEARCHED = 32 * 2**20   # the most memory for the notes' texts, as the app may use 200 MB
 SQLITE, HIDDEN = b"SQLite format 3\0", b"sQLite format 3\0"
 
 
@@ -107,6 +111,88 @@ class Store:
     def versions(self, path):
         with self.lock:
             return [{k: e[k] for k in ("sum", "size", "at", "by", "saved")} for e in reversed(self.history.get(path, []))]
+
+
+TEXTS, SEARCHING = {}, threading.Lock()   # sum: a present note's text, folded. Kept, so that the next letter typed reads nothing
+
+
+def fold(text):
+    """For comparing: no capitals, no accents."""
+    if text.isascii():
+        return text.lower()
+    return re.sub("[\u0300-\u036f]+", "", unicodedata.normalize("NFKD", text)).casefold()
+
+
+def written(sum_, size):
+    file = stored(sum_, size)
+    if not file:
+        return ""
+    with open(file, "rb") as f:
+        return swapped(f.read()).decode("utf-8-sig", "replace")
+
+
+def heading(text):
+    """A note's title, as the page has it, and the text after it."""
+    line = re.search(r"\S[^\n]*", text)   # the first that isn't blank
+    if not line:
+        return "New note", ""
+    title = line[0].lstrip("# \t\r\f\v\xa0")
+    end = line.end() - len(title[200:])
+    return title[:200].strip() or "New note", text[end:]
+
+
+def around(text, words):
+    """A short piece of the text, at the first of the words that is in it."""
+    folded, i = fold(text), 0
+    at = max(next((folded.find(w) for w in words if w in folded), 0), 0)
+    for step in (4096, 64, 1):   # folding can change the length, so find the same place in the real text
+        while i < len(text) and (n := len(fold(text[i:i + step]))) <= at:
+            i, at = i + step, at - n
+    start = max(i - 40, 0)
+    start = start and text.find(" ", start, i) + 1 or start
+    piece = " ".join(text[start:start + 160].split())
+    return ("…" if text[:start].strip() and piece else "") + piece + ("…" if text[start + 160:].strip() else "")
+
+
+def find(q):
+    global TEXTS
+    words = fold(q.strip()[:100]).split()
+    if not words:
+        return []
+    asked, found = " ".join(words), []
+
+    def hit(text, title, *thing):
+        if all(w in text for w in words):
+            title = fold(title(text))
+            rank = 0 if title.startswith(asked) else 1 if asked in title else 2 if all(w in title for w in words) else 3
+            found.append((rank, -thing[1]["at"], *thing))
+    with STORE.lock:
+        live = [(p, h[-1]) for p, h in STORE.history.items() if h[-1]["sum"]]
+    notes = [n for n in live if n[0].startswith("Notes/") and n[0].endswith(".md") and n[1]["size"] <= SMALL]
+    with SEARCHING:
+        texts, used = {}, 0
+        for path, e in sorted(notes, key=lambda n: -n[1]["at"]):
+            if (text := texts.get(e["sum"])) is None:
+                text = TEXTS.get(e["sum"])
+                text = fold(written(e["sum"], e["size"])) if text is None else text
+                used += sys.getsizeof(text)
+                if used > SEARCHED:   # the oldest are left out
+                    break
+                texts[e["sum"]] = text
+            hit(text, lambda text: heading(text)[0], path, e)
+        TEXTS = texts
+    for path, e in live:
+        if path.startswith("Files/"):
+            hit(fold(path[6:]), lambda text: text.rsplit("/", 1)[-1], path, e)
+    things = []
+    for _, _, path, e in heapq.nsmallest(8, found, key=lambda f: f[:3]):
+        if path.startswith("Files/"):
+            title, about, kind = path.rsplit("/", 1)[1], " / ".join(path.split("/")[1:-1]), "File"
+        else:
+            title, rest = heading(written(e["sum"], e["size"]))
+            about, kind = around(rest, [w for w in words if w not in fold(title)]), "Note"
+        things.append({"title": title, "from": about, "kind": kind, "at": e["at"], "picture": None, "open": "#" + quote(path)})
+    return things
 
 
 def drive():
@@ -353,6 +439,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, f.read().replace(b"<!-- tabs -->", TABS), "text/html; charset=utf-8", **{"Content-Security-Policy": f"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' {self.headers['Host'] + '/tabs.js' if BASE else ''}; connect-src 'self'; frame-ancestors 'none'"})
         if path == "/api/files":
             return self.reply(200, STORE.files(q.get("under", "")))
+        if path == "/api/find":
+            return self.reply(200, find(q.get("q", "")))
         if path == "/api/versions":
             return self.reply(200, {"versions": STORE.versions(clean(q["path"]))})
         if path == "/api/have":
@@ -467,6 +555,7 @@ STORE = Store()
 if __name__ == "__main__":
     first_start()
     threading.Thread(target=clear_pieces, daemon=True).start()
+    threading.Thread(target=find, args=("a",), daemon=True).start()   # reads the notes now, so that the first search is quick too
     print("HomeOS Keep:", f"https://{PUBLIC}" if PUBLIC else "http://localhost:3700", flush=True)
     ThreadingHTTPServer.request_queue_size = 64   # the usual 5 turns callers away when many arrive at once
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", 3700))), Handler).serve_forever()

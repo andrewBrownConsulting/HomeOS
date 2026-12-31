@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote
 
 HERE, PORT, BASE = Path(__file__).parent, int(os.environ.get("TEST_PORT", 37200)), os.environ.get("BASE_PATH", "")
 OWN = tempfile.TemporaryDirectory()
@@ -305,6 +306,50 @@ class Running(unittest.TestCase):
         post("/api/mark", video=id_, watched=1)
         self.assertNotIn(id_, [v["open"][6:] for v in call("GET", "/api/new")[1]])
         self.assertEqual(call("GET", "/api/video/" + id_)[1]["watched"], 1)
+
+    def test_find(self):
+        a, b, stranger, starter = chan("a"), chan("b"), chan("stranger"), next(i for i, c in server.STARTERS.items() if c["name"] == "J. Kenji López-Alt")
+        find = lambda q, **more: call("GET", "/api/find?q=" + quote(q), **more)[1]
+        titles = lambda q: [v["title"] for v in find(q)]
+        names = ("Crème brûlée at home", "Why CREME eggs melt", "100% wool_en \"socks\"", "It\u2019s a back\\slash * [test]", "Rocket 🚀 day", "Nothing in it", "<b>Bold</b> & Ødegård")
+        SAY["/www.youtube.com/feeds/videos.xml?channel_id=" + a] = 200, "text/xml", feed(a, "Café Zoë", [(vid(t), t, "secret words", i + 1, False) for i, t in enumerate(names)])
+        SAY["/www.youtube.com/feeds/videos.xml?channel_id=" + b] = 200, "text/xml", feed(b, "Second", [(vid(i), f"Knitting part {i}", "", i + 1, False) for i in range(12)])
+        follow(a), follow(b)
+        until(lambda: not state()["loading"])
+        self.db(f"UPDATE stories SET what = 'A robot learns to juggle.' WHERE video = '{vid(names[5])}'")
+        asked, before = len(ASKED), self.db("SELECT count(*) FROM marks")[0] + self.db("SELECT count(*) FROM places")[0]
+        self.assertEqual(find("wool"), [{"title": names[2], "from": "Café Zoë", "kind": "Video", "at": find("wool")[0]["at"], "picture": "picture/video/" + vid(names[2]), "open": "#play/" + vid(names[2])}])
+        self.assertAlmostEqual(find("wool")[0]["at"], NOW - 3 * DAY, delta=1)
+        self.assertEqual((titles("creme"), titles("why"), titles("CRÈME")), ([names[0], names[1]], [names[1]], [names[0], names[1]]))
+        self.assertEqual((titles("home creme"), titles("zoe rocket"), titles("creme rocket"), titles("robot JUGGLE"), titles("secret")), ([names[0]], [names[4]], [], [names[5]], []))   # over title, channel and Claude's words, not the channel's own adverts
+        self.assertEqual((find("cafe zoe")[0], len(find("cafe zoe"))), ({"title": "Café Zoë", "from": "You follow it", "kind": "Channel", "at": None, "picture": "picture/channel/" + a, "open": "#channel/" + a}, 8))
+        self.assertEqual([(v["from"], v["open"]) for v in find("lopez-alt") if v["kind"] == "Channel"], [("", "#channel/" + starter)])
+        for q, title in (("%", 2), ("_", 2), ('"', 2), ("'", 3), ("\u2019", 3), ("it's", 3), ("\\", 3), ("*", 3), ("[", 3), ("🚀", 4), ("<b>", 6), ("&", 6), ("odegard", 6)):
+            self.assertIn(names[title], titles(q), q)
+            self.assertTrue(all(server.fold(q) in server.fold(v["title"] + v["from"]) for v in find(q)), q)   # it stands for itself, not for anything
+        for q in ("", "   ", "\0", "' OR 1=1 --", "%%", "🦑", ".*", "\ud7ff", "x" * 5000):
+            self.assertEqual(find(q), [], q)
+        self.assertEqual((call("GET", "/api/find")[:2], call("GET", "/api/find?q=%ff%zz")[0]), ((200, []), 200))
+        self.assertEqual(titles("  " + "knitting " * 11 + "x" * 50), [])   # still 99 letters long
+        self.assertEqual(titles("knitting" + " " * 92 + "nonsense"), titles("knitting"))   # beyond the 100th nothing counts
+        self.assertEqual(titles("knitting"), [f"Knitting part {i}" for i in range(8)])   # 8 at most, the newest first
+        self.assertEqual((len(ASKED), self.db("SELECT count(*) FROM marks")[0] + self.db("SELECT count(*) FROM places")[0]), (asked, before))   # nothing asked, nothing changed
+        for v in find("creme") + find("knitting"):
+            self.assertEqual((call("GET", "/api/video/" + v["open"][6:])[1]["title"], call("GET", "/" + v["picture"])[:2]), (v["title"], (200, JPEG)))
+        got = call("GET", "/api/channel/" + b)[1]
+        self.assertEqual((got["name"], [v["title"] for v in got["videos"]], got["videos"][0]["name"]), ("Second", [f"Knitting part {i}" for i in range(12)], "Second"))
+        self.assertEqual([call("GET", "/api/channel/" + c)[0] for c in (starter, stranger, "nonsense")], [200, 404, 404])
+        post("/api/mark", video=vid(0), liked=-1), post("/api/mark", video=vid(1), watched=1), post("/api/place", video=vid(2), place=300, length=1000)
+        self.assertNotIn("Knitting part 0", titles("knitting"))
+        self.db(f"DELETE FROM videos WHERE id IN ('{vid(1)}', '{vid(2)}')")   # as when newer ones took their place
+        for n, name in ((1, "Second"), (2, "Second")):
+            v = next(v for v in find(f"second knitting part {n}") if v["title"] == f"Knitting part {n}")
+            self.assertEqual((v["open"], v["from"], call("GET", "/api/video/" + vid(n))[1]["name"], call("GET", "/" + v["picture"])[0]), ("#play/" + vid(n), name, name, 200))
+        self.assertEqual(post("/api/place", video=vid(1), place=100, length=1000), (200, {"watched": 0}))   # and watching it once more keeps its place
+        self.assertEqual(call("GET", "/api/find?q=wool", headers={"Host": "evil.example"})[0], 403)
+        self.assertEqual(call("GET", "/api/channel/" + b, headers={"Host": "evil.example"})[0], 403)
+        self.stop(), self.start(PUBLIC_HOST="watch.example")
+        self.assertEqual([call("GET", "/api/find?q=wool", headers={"Host": h})[0] for h in ("watch.example", "localhost")], [200, 403])
 
     def test_carrying_on(self):
         follow(chan("a"))
@@ -715,6 +760,9 @@ class Ranking(unittest.TestCase):
             missed = server.telling.cache_info().misses
             self.assertEqual(len(server.state(48)["best"]), 48)
             self.assertEqual(server.telling.cache_info().misses, missed)   # no words worked out again
+            before = time.time()
+            self.assertEqual([len(server.find(q)) for q in ("video", "many 7", "e", "nothing at all")], [8, 8, 8, 0])
+            self.assertLess(time.time() - before, 2)   # among 12,000 videos, four times
             videos = server.candidates()
             self.assertTrue(len(videos) <= server.CHOICE and len({v["channel"] for v in videos}) == 300)
         finally:

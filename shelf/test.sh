@@ -135,7 +135,7 @@ ok "and takes no other's file with it when it goes" "$(soon 'len(show("Daily New
 ok "a feed too big for us is refused, and we stay up" "$(curl -s -m 60 "$U/api/search?q=http://feeds:8000/huge.xml") $(docker inspect -f '{{.RestartCount}}' $(docker compose ps -q shelf shelf-engine) | tr '\n' ' ')" '{"error": "That podcast'"'"'s feed is too big"} 0 0 '
 ok "unfollow" "$(do_ delete/$G '') $(look 'len(s["shows"])')" "200 4"; ok "undo keeps the episodes" "$(do_ restore/$G '') $(look 'num("The Test Garden")')" "200 7 6 5"
 
-for f in chapters wrong headed points; do do_ follow "{\"feed\":\"http://feeds:8000/$f.xml\"}" >/dev/null; done
+for f in odd chapters wrong headed points; do do_ follow "{\"feed\":\"http://feeds:8000/$f.xml\"}" >/dev/null; done
 # chapters 'show' : each of its episodes' chapters, newest first
 chapters() { for e in $(look "\" \".join(show(\"$1\")[\"id\"] + \"/\" + e[\"id\"] for e in show(\"$1\")[\"episodes\"])"); do curl -s -m 20 $U/api/chapters/$e | python3 -c 'import json,sys;print(" ".join("%g:%s" % (c["at"], c["name"][:32]) for c in json.load(sys.stdin)) or "none", end=" | ")'; done; }
 got='all(len(show(t)["episodes"]) == 3 and not show(t)["coming"] for t in ("Chapter Show", "Wrong Times", "Headed Show", "Pointing Show"))'
@@ -147,6 +147,22 @@ ok "a heading before the first is no trouble, and hours of the day are left out"
 for _ in $(seq 30); do chapters "Pointing Show" | grep -q "^0:" && break; sleep 1; done   # these come a moment after the sound
 ok "or from a file the feed points to, never at a private address" "$(chapters "Pointing Show")$(docker compose logs shelf | grep -c 'chapters: Pointing Show.*refused address' | sed 's/^[1-9].*/refused/')" "0:From the feed 30.5:Later on | none | none | refused"
 ok "chapters of an episode that isn't there" "$(code $U/api/chapters/$G/$G)" 404
+
+# found 'expression' 'words' : reads what a search finds, as f, in Python. find 'words' : only the titles.
+found() { curl -s -m 20 -G --data-urlencode "q=$2" $U/api/find | python3 -c 'import json,sys;f=json.load(sys.stdin);print(eval(sys.argv[1]))' "$1"; }
+find() { found '" | ".join(t["title"] for t in f)' "$1"; }
+soon 'len(show("Café Olé")["episodes"]), show("Café Olé")["coming"]' "(2, False)" >/dev/null
+for _ in $(seq 20); do [ "$(found 'len(f)' brulee)" = 2 ] && break; sleep 1; done
+ok "a search finds a book, with all there is to say of it" "$(found '[{**t, "at": round(t["at"] / 1e6) == round(__import__("time").time() / 1e6)} for t in f]' "PLAIN book")" "[{'title': 'A Plain Book', 'from': 'HomeOS Tests', 'kind': 'Book', 'at': True, 'picture': 'cover/$A', 'open': '#books/read/$A'}]"
+ok "a show, and an episode" "$(found '[(t["title"], t["from"], t["kind"], t["at"], t["picture"], t["open"]) for t in f]' "test garden") $(found '(f[0]["title"], f[0]["from"], f[0]["kind"], f[0]["at"])' "the news")" "[('The Test Garden', 'HomeOS Tests', 'Podcast', $(look 'show("The Test Garden")["episodes"][0]["when"] / 1000'), 'cover/$G', '#podcasts/shows/$G')] ('The News', 'Daily News', 'Episode', 1790691200.0)"
+ok "every word must be there, in the title or the author" "$(find "homeos  book hostile") / $(find "plain hostile")" "A Hostile Book / "
+ok "accents don't matter, either way" "$(find "cafe ole") $(find "CAFÉ") $(find "hôstile") $(found 'len(f)' "creme brulee's")" "Café Olé Café Olé A Hostile Book 2"
+ok "nor do odd characters: they are only letters to find" "$(for q in % _ '*' '"' "'" '\' 🎧 '100%_* "best" \ 🎧'; do found 'len(f), len({t["from"] for t in f})' "$q"; done | sort | uniq -c | xargs) $(for q in '%%' '.*' "' OR 1=1 --" '<b>' '../' '$(id)'; do found 'len(f)' "$q"; done | xargs)" "8 (2, 1) 0 0 0 0 0 0"
+ok "nothing asked, nothing found" "$(find "") $(find "   ") $(curl -s $U/api/find) $(code "$U/api/find?q=%ff%00%cc%81")" "  [] 200"
+ok "titles that start with it come first" "$(found '" | ".join(t["title"] for t in f[:3])' s)" "Second Show | Summer Show | A Hostile Book"
+ok "at most 8, and only 100 characters count" "$(found 'len(f)' episode) $(find "hostile$(printf '%93s')zzz")" "8 A Hostile Book"
+do_ delete/$A '' >/dev/null; do_ delete/$G '' >/dev/null
+ok "what is deleted isn't found, until it is put back" "$(find plain)$(find "test garden") $(do_ restore/$A '') $(do_ restore/$G '') $(find plain) $(find "test garden")" " 200 200 A Plain Book The Test Garden"
 
 for a in http://127.0.0.1/ http://[::1]/ http://2130706433/ http://169.254.169.254/latest http://shelf-engine/ http://shelf:3700/ http://10.0.0.1/ file:///etc/passwd gopher://feeds/; do x="$x$(do_ follow "{\"feed\":\"$a\"}") "; done
 ok "feeds at private addresses are refused" "$x" "400 400 400 400 400 400 400 400 400 "
@@ -160,7 +176,7 @@ for a in ("http://shelf:3700/", "http://127.0.0.1/", "http://169.254.169.254/"):
 ok "pictures come only from Apple's store" "$(code "$U/art/evil.example/image/a.jpg") $(code "$U/art/is1-ssl.mzstatic.com@evil.example/image/a.jpg")" "404 404"
 
 ok "other sites can't change anything" "$(code -X POST $U/api/delete/$A) $(code -X POST -d '{"keep":1}' $U/api/keep)" "403 403"
-ok "only opens on this machine" "$(code -H 'Host: evil.example' $U/) $(code -H 'Host: evil.example' $U/api/shelf)" "403 403"
+ok "only opens on this machine" "$(code -H 'Host: evil.example' $U/) $(code -H 'Host: evil.example' $U/api/shelf) $(code -H 'Host: evil.example' "$U/api/find?q=plain")" "403 403 403"
 ok "the engine can't be reached from outside" "$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$(docker compose ps -q shelf-engine)")" "{}"
 ok "the reader page is sealed" "$(curl -s -D - -o /dev/null $U/reader | grep -c "sandbox allow-scripts; script-src 'sha256-[^;]*; style-src 'unsafe-inline'; img-src blob:; font-src blob:; frame-ancestors 'self'")" 1
 

@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -74,6 +75,20 @@ def read(e, at=None):
 
 def edit(e, at=None, **changes):
     return post("event", calendar=e["calendar"], name=e["name"], etag=read(e)["etag"], at=at, changes=changes)
+
+
+def find(q):
+    status, found = call("GET", "/api/find?" + urlencode({"q": q}))
+    assert status == 200, status
+    return found
+
+
+def titles(q):
+    return [f["title"] for f in find(q)]
+
+
+def away(days):
+    return (date.today() + timedelta(days)).isoformat()
 
 
 def text(e):
@@ -640,6 +655,81 @@ END:VCARD
         _, out = call("GET", "/export?of=contacts", raw=True)
         self.assertEqual((out.count(b"BEGIN:VCARD"), out.count(b"VERSION:3.0")), (2, 2))
         self.assertEqual(self.imported("contacts", out)[1]["there"], 2)
+
+    # The search over all apps
+
+    def test_finds_events(self):
+        e = add("Dinner, at Zoë's; 100% _fun_ 🎉", "2031-07-01T19:30", "2031-07-01T21:00", place="12 Łódź Street\nEly", notes="Bring \"wine\" * and 'cheese' \\ bread")
+        want = {"title": "Dinner, at Zoë's; 100% _fun_ 🎉", "from": "Tuesday 1 July 2031, 12 Łódź Street Ely", "kind": "Event", "at": 1940697000, "picture": None, "open": f"#calendar/calendar/{e['name']}"}
+        for q in ("dinner", "  DINNER  ", "zoe", "ZOË'S", "lodz st", "wine dinner ely", "100%", "_fun_", "🎉", "'cheese'", '"wine"', "*", "\\", "dinner" + " " * 100 + "nothing"):
+            self.assertEqual(find(q), [want], q)
+        for q in ("", "   ", "\u0301", "dinner beer", "100_", "d%r", "d.*r", "[", "(", "\0", "' OR 1=1 --", "x" * 5000, "ely\nbring x"):
+            self.assertEqual(find(q), [], q)
+        self.assertEqual(call("GET", "/api/find")[1], [])
+        self.assertEqual(call("GET", "/api/find?q=%ff%fe")[0], 200)
+        edit(e, title="Lunch")
+        self.assertEqual((titles("dinner"), titles("zoe"), titles("lunch")), ([], [], ["Lunch"]))
+        post("event/delete", calendar="calendar", name=e["name"], etag=read(e)["etag"])
+        self.assertEqual(titles("lunch"), [])
+
+    def test_the_best_comes_first(self):
+        for title, days in (("Old tea", -20), ("Older tea", -40), ("Tea long ago", -400), ("Green tea", 9), ("Tea later", 30), ("Tea soon", 3), ("Black tea", 5)):
+            add(title, away(days), away(days))
+        self.assertEqual(titles("tea"), ["Tea soon", "Tea later", "Tea long ago", "Black tea", "Green tea", "Old tea", "Older tea"])
+        for n in range(20):
+            add(f"Tea {n}", away(50 + n), away(50 + n))
+        self.assertEqual(titles("tea"), ["Tea soon", "Tea later"] + [f"Tea {n}" for n in range(6)])
+        for n in range(9):
+            add(f"Class {n}", away(-3), away(-3), {"every": "week"} if n % 2 else None)
+        self.assertEqual((len(titles("class")), titles("class")[:4]), (8, [f"Class {n}" for n in (1, 3, 5, 7)]))
+
+    def test_a_series_is_found_once(self):
+        e = add("Climbing", away(-70), away(-70), {"every": "week"})
+        one = lambda q: [(f["title"], f["from"].split(",")[0], f["open"].split("/")[-1]) for f in find(q)]
+        said = lambda days: (lambda d: f"{d:%A} {d.day} {d:%B %Y}")(date.fromisoformat(away(days)))
+        at = lambda days: away(days).replace("-", "")
+        self.assertEqual(one("climbing"), [("Climbing", said(0), at(0))])
+        edit(e, at(0), title="Swimming", notes="Only once")
+        self.assertEqual((one("climbing"), one("swim once")), ([("Climbing", said(7), at(7))], [("Swimming", said(0), at(0))]))
+        edit(e, at(-14), title="Skating")
+        self.assertEqual((one("skating"), one("skating climbing")), ([("Skating", said(-14), at(-14))], []))
+        edit(e, at(7), time=when(away(9), away(9)))   # one that moved goes by its new day
+        self.assertEqual(one("climbing"), [("Climbing", said(9), at(7))])
+        over = add("Course", away(-70), away(-70), {"every": "week", "count": 5})
+        self.assertEqual(one("course"), [("Course", said(-42), at(-42))])
+        post("event/delete", calendar="calendar", name=over["name"], etag=read(over)["etag"], at=at(-42))
+        self.assertEqual(one("course"), [("Course", said(-49), at(-49))])
+        for f in find("c"):   # what the page asks for with the address
+            _, calendar, name, which = f["open"].split("/")
+            self.assertEqual(read({"calendar": calendar, "name": name}, which)["title"], f["title"])
+        dav("PUT", "/me/calendar/s.ics", vevent("s", "DTSTART:20260106T100000Z", "SUMMARY:Course too often", "RRULE:FREQ=MINUTELY"))
+        self.assertEqual(titles("course"), ["Course"])
+        self.stop()   # all of it is made again from the files
+        self.start()
+        self.assertEqual(one("climbing"), [("Climbing", said(9), at(7))])
+
+    def test_finds_contacts(self):
+        person = lambda **c: post("person", book="contacts", changes=c)[1]["name"]
+        zoe = person(first="Zoë", last="Ångström", company="Straßen & Søn", phones=[{"label": "Mobile", "value": "07700 900123"}], emails=[{"label": "Home", "value": "zoe_a@example.com"}], notes="secret")
+        want = {"title": "Zoë Ångström", "from": "Straßen & Søn", "kind": "Contact", "at": None, "picture": None, "open": f"#contacts/contacts/{zoe}"}
+        for q in ("zoe", "ang ZO", "strassen", "son", "zoe_a@", "900123", "7700900123", "07700900123", "+44 7700 900123", "0044 7700 900123", "+447700"):
+            self.assertEqual(find(q), [want], q)
+        for q in ("zoe%", "secret", "0000", "+45", "07700 900124"):
+            self.assertEqual(find(q), [], q)
+        self.assertNotIn("words", call("GET", "/api/people")[1]["people"][0])
+        add("Lunch with Zoë", away(2), away(2))
+        add("Zoë's birthday", away(-2), away(-2))
+        self.assertEqual(titles("zoe"), ["Zoë Ångström", "Zoë's birthday", "Lunch with Zoë"])
+        dav("PUT", "/me/contacts/a%20b.vcf", f"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:p\r\nFN:Pat Ann\r\nN:Ann;Pat;;;\r\nTEL:01632 960111\r\nPHOTO;ENCODING=b;TYPE=PNG:{base64.b64encode(PNG).decode()}\r\nEND:VCARD\r\n")
+        pat, = find("pat")
+        self.assertEqual((pat["from"], pat["open"]), ("01632 960111", "#contacts/contacts/a%20b.vcf"))
+        self.assertEqual(call("GET", "/" + pat["picture"], raw=True)[1], PNG)
+
+    def test_the_search_has_the_same_lock(self):
+        self.assertEqual(call("GET", "/api/find?q=a", headers={"Host": "evil.example"})[0], 403)
+        self.stop()
+        self.start(PUBLIC_HOST="me.example")
+        self.assertEqual([call("GET", "/api/find?q=a", headers={"Host": h})[0] for h in ("me.example", "localhost")], [200, 403])
 
     def test_one_bad_file_hides_nothing_else(self):
         dav("PUT", "/me/calendar/s.ics", vevent("s", "DTSTART:20260106T100000Z", "SUMMARY:Often", "RRULE:FREQ=MINUTELY"))

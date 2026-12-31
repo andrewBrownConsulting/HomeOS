@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 import events
 import people
 import radicale.item
-from lines import one, plain
+from lines import one, plain, simple
 from radicale import config
 from radicale.app import Application
 from radicale.pathutils import sanitize_path
@@ -104,13 +104,20 @@ ALL, GATE = {}, threading.RLock()   # every change, whoever makes it, goes throu
 def note(col, item):
     if col.tag == "VCALENDAR":
         start, end = item.time_range
-        return {"etag": item.etag, "from": start, "to": end} if item.component_name == "VEVENT" else None
+        if item.component_name != "VEVENT":
+            return None
+        try:
+            words, repeats = events.words(item.serialize())
+        except ValueError as e:
+            print("can't search an event:", e, flush=True)
+            words, repeats = [], False
+        return {"etag": item.etag, "from": start, "to": end, "words": words, "repeats": repeats}
     try:
         brief = people.brief(item.serialize())
     except ValueError as e:
         print("can't show a contact:", e, flush=True)
         brief = {"title": "A contact that can't be shown", "sort": "", "company": "", "phones": [], "emails": [], "photo": False, "birthday": None}
-    return {"etag": item.etag, **brief} if brief else None
+    return {"etag": item.etag, **brief, "words": simple(brief["title"], brief["company"], *brief["emails"], *brief["phones"])} if brief else None
 
 
 def look(name, file=None):
@@ -346,7 +353,53 @@ def birthdays(name, file, card, first, last):
 
 
 def persons():
-    return {**overview(), "people": [{"book": n, "name": f, **c} for n, col in list(ALL.items()) if col["kind"] == "book" for f, c in col["items"].items()]}
+    return {**overview(), "people": [{"book": n, "name": f, **{k: v for k, v in c.items() if k != "words"}} for n, col in list(ALL.items()) if col["kind"] == "book" for f, c in col["items"].items()]}
+
+
+# The search over all apps. It looks only at what is in memory, and reads the files of the few events it may show, for their dates.
+NEAREST = {}   # {(calendar, file, ETag, the versions that match): when that is next}
+
+
+def find(text):
+    q = simple(text.strip()[:100])
+    parts, now, found, maybe, best = q.split(), time.time(), [], [], lambda hit: hit[0]
+    if not parts:
+        return []
+    fits = lambda words: all(p in words for p in parts)
+    for name, col in list(ALL.items()):
+        for file, i in col["items"].items():
+            if col["kind"] == "book":
+                if fits(i["words"]) or any(people.called(p, text) for p in i["phones"]):
+                    of = i["company"] if i["company"] != i["title"] else ""
+                    found.append(((not i["words"].startswith(q), False, 0, i["words"]), {"title": i["title"], "from": of or next(iter(i["phones"] + i["emails"]), ""), "kind": "Contact", "at": None,
+                                 "picture": f"photo?book={quote(name, safe='')}&name={quote(file, safe='')}&v={quote(i['etag'], safe='')}" if i["photo"] else None, "open": f"#contacts/{quote(name, safe='')}/{quote(file, safe='')}"}))
+            elif which := tuple(n for n, w in enumerate(i["words"] if i["repeats"] else i["words"][:1]) if fits(w)):
+                over = i["to"] < now
+                maybe.append(((not i["words"][which[0]].startswith(q), over, 1, -i["to"] if over else max(i["from"], now) if i["repeats"] else i["from"]), name, file, i, which))
+    for rank, name, file, i, which in sorted(maybe, key=best):   # each by the best it can be, so the rest needn't be read once 8 are better
+        found = sorted(found, key=best)[:8]
+        if len(found) == 8 and (found[7][0] <= rank or time.time() > now + 0.3):   # or it takes too long. The next letter finds these remembered
+            break
+        if e := nearest(name, file, i, which, now):
+            over = e["end"] < now
+            found.append(((not simple(e["title"]).startswith(q), over, 1, -e["start"] if over else e["start"]), {"title": e["title"] or "No title", "from": f"{e['day']:%A} {e['day'].day} {e['day']:%B} {e['day'].year}" + (", " + " ".join(e["place"].split())[:100] if e["place"].strip() else ""),
+                         "kind": "Event", "at": int(e["start"]), "picture": None, "open": "/".join(["#calendar", quote(name, safe=""), quote(file, safe="")] + ([e["at"]] if e["at"] else []))}))
+    return [hit for _, hit in sorted(found, key=best)[:8]]
+
+
+def nearest(name, file, i, which, now):
+    id_ = (name, file, i["etag"], which)
+    if id_ not in NEAREST or NEAREST[id_] and NEAREST[id_]["end"] < now <= i["to"]:
+        try:
+            text = text_of(name, file)[0]
+            got = text and events.nearest(text, which, now, i["to"])
+        except Exception as e:   # one bad file must not hide all the others
+            print("can't date an event:", repr(e), flush=True)
+            got = None
+        if len(NEAREST) > 5000:
+            NEAREST.clear()
+        NEAREST[id_] = got
+    return NEAREST[id_]
 
 
 def save_event(q):
@@ -616,6 +669,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, history(q.get("seen", "")))
         if url.path == "/api/events":
             return self.reply(200, month(q))
+        if url.path == "/api/find":
+            return self.reply(200, find(q.get("q", "")))
         if url.path == "/api/event":
             text, etag = got(q["calendar"], q["name"], "calendar")
             return self.reply(200, {"etag": etag, **events.Event(text).read(q.get("at"))})

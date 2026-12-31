@@ -15,6 +15,7 @@ import socket
 import struct
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import zipfile
@@ -48,6 +49,7 @@ S = {}                      # what we remember: the engine's password and key, t
 LOCK = threading.RLock()    # guards S, and keeps "is it part-played?" and "delete it" together
 WAKE, SCAN, SCANNING, DUE, TRIES = threading.Event(), threading.Event(), threading.Event(), set(), {}
 FEED, ONE_FEED = 20 * 2**20, threading.Lock()   # reading a feed takes ten times its size in memory, so a limit, and one at a time
+KNOWN, GATHER = {}, threading.Lock()   # what a search looks through, see known()
 
 
 class Sorry(Exception):
@@ -188,6 +190,12 @@ def chapters(e):
     return [{"at": at, "name": name} for at, name in (found if len(found) > 1 else noted(e.get("description"), long))[:500]]
 
 
+def signed(book):
+    """A book's title and author."""
+    m = book["media"]["metadata"]
+    return re.sub(r" [0-9a-f]{12}$", "", m.get("title") or "Untitled"), m.get("authorName") or S["authors"].get(book["path"][-12:], "")
+
+
 def shelf():
     seen, coming, books, shows, deleted = progress(), downloading() | DUE, [], [], []
 
@@ -197,11 +205,10 @@ def shelf():
             deleted.append({"id": i["id"], "kind": kind, "title": title, "until": int((when + BIN_DAYS[kind] * 86400) * 1000)})
         return when
     for i in items("books"):
-        m, p = i["media"]["metadata"], seen.get((i["id"], None), {})
-        title = re.sub(r" [0-9a-f]{12}$", "", m.get("title") or "Untitled")
+        (title, author), p = signed(i), seen.get((i["id"], None), {})
         if binned(i, "books", title) or not i["media"].get("ebookFile"):
             continue
-        books.append({"id": i["id"], "title": title, "author": m.get("authorName") or S["authors"].get(i["path"][-12:], ""),
+        books.append({"id": i["id"], "title": title, "author": author,
                       "cover": bool(i["media"].get("coverPath")), "place": p.get("ebookLocation"), "done": p.get("ebookProgress") or 0,
                       "used": p.get("lastUpdate") or i["addedAt"]})
     for i in items("podcasts"):
@@ -224,6 +231,59 @@ def new():
     found = [{"title": e["title"], "from": s["title"], "at": e["when"] / 1000, "picture": "cover/" + s["id"] if s["cover"] else None, "open": f"#podcasts/play/{s['id']}/{e['id']}"}
              for s in shelf()["shows"] for e in s["episodes"] if e["when"] and not e["at"] and not e["done"]]
     return sorted(found, key=lambda e: -e["at"])[:40]
+
+
+CURLY = str.maketrans("\u2018\u2019\u201c\u201d", "''\"\"")
+
+
+def folded(text):
+    """Text as a search compares it: no capitals, accents or curly quotes, and single spaces."""
+    text = "".join(c for c in unicodedata.normalize("NFKD", text.translate(CURLY)) if unicodedata.category(c) != "Mn")
+    return " ".join(text.casefold().split())
+
+
+def gather(kind):
+    """Everything a search can find in one library, as (item, folded title, all its folded words, the answer)."""
+    def one(i, what, title, by, at, address, more=""):
+        return i["id"], folded(title), folded(title + " " + more), {
+            "title": title, "from": by, "kind": what, "at": at / 1000 if at else None, "picture": "cover/" + i["id"] if i["media"].get("coverPath") else None, "open": address}
+    if kind == "books":   # the short list says enough, and thousands of whole books would be slow
+        for i in engine("GET", f"/api/libraries/{S[kind]}/items?limit=0&minified=1")["results"]:
+            if i["media"].get("ebookFormat"):
+                title, author = signed(i)
+                yield one(i, "Book", title, author, i["addedAt"], "#books/read/" + i["id"], author)
+        return
+    for i in items(kind):
+        m, episodes = i["media"]["metadata"], newest(i["media"]["episodes"])
+        title = m.get("title") or "Untitled"
+        yield one(i, "Podcast", title, m.get("author") or "", episodes and episodes[0].get("publishedAt"), "#podcasts/shows/" + i["id"])
+        for e in episodes:
+            yield one(i, "Episode", e.get("title") or "Untitled", title, e.get("publishedAt"), f"#podcasts/play/{i['id']}/{e['id']}")
+
+
+def known(kind):
+    """Kept until something changes, as the engine takes a second or two to list thousands, and a search asks at every letter."""
+    with GATHER:
+        if kind not in KNOWN:
+            KNOWN[kind] = list(gather(kind))
+        return KNOWN[kind]
+
+
+def forget(kind):
+    with GATHER:   # a list being made now may already be out of date
+        KNOWN.pop(kind, None)
+
+
+def find(q):
+    """For the search on every page: the best 8. First the very title, then titles that start with it, then those with every word."""
+    q = folded(q.strip()[:100])
+    words, found = q.split(), []
+    for kind in BIN_DAYS if words else ():
+        for item, title, text, thing in known(kind):
+            if all(w in text for w in words) and item not in S["bin"]:
+                rank = (title != q) + (not title.startswith(q)) + (not all(w in title for w in words))
+                found.append(((rank, ("Book", "Podcast", "Episode").index(thing["kind"]), -(thing["at"] or 0)), thing))
+    return [thing for _, thing in sorted(found, key=lambda f: f[0])[:8]]
 
 
 def public(ip):
@@ -487,6 +547,7 @@ def scan():
                 break
             time.sleep(0.5)
     finally:
+        forget("books")
         SCANNING.clear()
 
 
@@ -495,6 +556,7 @@ def empty_bin():
         for i in items(kind):
             if S["bin"].get(i["id"], time.time()) < time.time() - days * 86400:
                 engine("DELETE", f"/api/items/{i['id']}?hard=1")
+                forget(kind)   # before it leaves the bin, or a search would find it again
                 with LOCK:
                     S["authors"].pop(i["path"][-12:], None)
                     bring_back(i["id"])
@@ -526,7 +588,13 @@ def tend():
                 for item in list(DUE):
                     if SCAN.is_set():
                         break
-                    look_after(item)
+                    try:
+                        look_after(item)
+                    finally:
+                        forget("podcasts")
+                if not DUE:   # ready before anyone searches
+                    for kind in BIN_DAYS:
+                        known(kind)
         except Exception as e:   # this must outlive anything a feed or the engine throws at it
             print("tend:", repr(e), flush=True)
             time.sleep(2)
@@ -879,6 +947,8 @@ class Handler(BaseHTTPRequestHandler):
             self.handled(lambda: self.reply(200, shelf()))
         elif url.path == "/api/new":
             self.handled(lambda: self.reply(200, new()))
+        elif url.path == "/api/find":
+            self.handled(lambda: self.reply(200, find(parse_qs(url.query).get("q", [""])[0])))
         elif part := re.fullmatch(rf"/api/chapters/({UUID})/({UUID})", url.path):
             self.handled(lambda: self.chapters(part[1], part[2]))
         elif url.path == "/api/search":

@@ -61,7 +61,7 @@
 const $ = id => document.getElementById(id), COPIES = {"Phone/alarms.json": "Alarms", "Phone/places.json": "Saved places", "Phone/codes.locked": "Login codes (locked)"}
 const texts = new Map()   // content never changes for a given sum, so it is fetched once
 const MOST = 500   // rows shown at once
-let files = {}, deleted = {}, folder = null, open = null, timer = 0, saving = Promise.resolve(), noteTimer = 0
+let files = {}, deleted = {}, folder = null, want = null, open = null, timer = 0, saving = Promise.resolve(), noteTimer = 0
 const make = (tag, text, cls) => Object.assign(document.createElement(tag), {textContent: text ?? "", className: cls ?? ""})
 const when = at => new Date(at * 1000).toLocaleString([], {day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"})
 const title = text => (text.split("\n").find(l => l.trim()) || "New note").replace(/^[#\s]+/, "") || "New note"
@@ -90,14 +90,26 @@ function put(...all) {   // draws the list again, and keeps his place in it
   if (on) rows().find(r => r.dataset.path === on)?.focus({preventScroll: true})
 }
 async function load() {
-  if (folder !== null) { const all = await names("Files/"); if (folder !== null) { files = all.files; deleted = all.deleted; drawFiles() } return }
+  if (folder !== null) { const all = await names("Files/"); if (folder !== null) { files = all.files; deleted = all.deleted; if (want) reach(); drawFiles() } return }
   const all = await names("Notes/"), phone = await names("Phone/")
   if (folder !== null) return
   files = {...all.files, ...phone.files}; deleted = all.deleted
+  if (want) await reach()
   const notes = Object.keys(files).filter(p => p.startsWith("Notes/") && p.endsWith(".md"))
   for (let i = 0; i < notes.length; i += 8) await Promise.all(notes.slice(i, i + 8).map(p => read(files[p].sum)))
   if (open && files[open.path] && files[open.path].sum !== open.base && $("text").value === open.saved) await show(open.path)
   draw()
+}
+
+async function reach() {   // opens the one thing the address names. Then the address is its list's again, so that the same link works twice
+  const path = want; want = null
+  if (folder !== null) {
+    if (!files[path]) return   // a folder, without its last /
+    folder = path.replace(/[^/]+$/, "")
+  }
+  history.replaceState(null, "", "#" + encodeURIComponent(folder ?? ""))
+  if (!files[path]) return say("That note isn't here any more.")
+  await (folder === null ? go(path) : past(path).catch(e => say(e.message)))
 }
 
 function draw() {
@@ -105,7 +117,8 @@ function draw() {
   const hit = text => words.every(w => text.toLowerCase().includes(w))
   for (const [path, f] of Object.entries(files).sort((a, b) => b[1].at - a[1].at)) {
     if (!path.startsWith("Notes/") || !path.endsWith(".md")) continue
-    const text = texts.get(f.sum) ?? "", folder = path.split("/").slice(1, -1).join(" / ") || "Notes"
+    if (!texts.has(f.sum)) continue   // still loading
+    const text = texts.get(f.sum), folder = path.split("/").slice(1, -1).join(" / ") || "Notes"
     if (!hit(text)) continue
     const row = make("button", "", "row")
     row.append(make("b", title(text)), make("span", `${when(f.at)}  ${text.split("\n").filter(l => l.trim()).slice(1, 3).join(" · ")}`))
@@ -173,16 +186,18 @@ async function download(sum, name) {   // asks for one byte first, so that a pro
 }
 
 async function turn() {   // which part to show is in the address, so the back button works
+  want = null; $("box").close()
   await save()
   let at = ""
   try { at = decodeURIComponent(location.hash.slice(1)) } catch {}
   const was = folder
   folder = at.startsWith("Files/") ? at.replace(/\/*$/, "/") : null
+  want = /^(Files|Notes)\/.*[^/]$/.test(at) ? at : null
   document.body.classList.toggle("files", folder !== null); if (folder !== null) document.body.classList.remove("open")
   $("tonotes").toggleAttribute("aria-current", false); $("tofiles").toggleAttribute("aria-current", false); $(folder === null ? "tonotes" : "tofiles").setAttribute("aria-current", "page")
   $("find").value = ""; $("find").placeholder = folder === null ? "Search notes" : folder === "Files/" ? "Search files" : "Search in this folder"; $("find").ariaLabel = $("find").placeholder; $("side").ariaLabel = folder === null ? "Notes" : "Files"
   $("side").scrollTop = 0; $("crumbs").hidden = true
-  if (was !== null && folder !== null) {
+  if (was !== null && folder !== null && !want) {
     drawFiles()   // then on to its first row, or going up, to the folder he was in
     if (document.activeElement === document.body) (rows().find(r => r.dataset.path.endsWith("/") && was.startsWith(r.dataset.path)) ?? rows()[0])?.focus()
     return
@@ -192,6 +207,7 @@ async function turn() {   // which part to show is in the address, so the back b
 }
 
 async function show(path) {
+  want = null
   const base = files[path]?.sum ?? "", text = base ? await read(base) : ""
   open = {path, base, saved: text}
   $("text").value = text; $("text").hidden = $("bar").hidden = false; $("none").hidden = true

@@ -72,6 +72,15 @@ def brief(text):
             "emails": [row(card, i)["value"] for i in card.lines("EMAIL")], "photo": bool(picture(card)), "birthday": birthday(card)}
 
 
+def called(phone, q):
+    """Whether what he looks for is this number, with or without the country, as in the page's own called()."""
+    if not re.fullmatch(r"[0-9\s+().-]{3,}", q):
+        return False
+    a, b = re.sub("[^0-9]", "", phone), re.sub("^00", "", re.sub("[^0-9]", "", q))
+    bare = re.sub("^0", "", b)
+    return len(b) > 2 and (bare in a or bool(re.match(r"\s*(\+|00)", q)) and a[:1] == "0" and any(len(b) > n + 2 and a[1:].startswith(b[n:]) for n in (1, 2, 3)))
+
+
 def full(text):
     card = one(text, "VCARD")
     last, first = (plain(f) for f in fields(card, "N", 5)[:2])
