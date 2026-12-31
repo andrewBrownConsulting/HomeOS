@@ -34,14 +34,14 @@
   #box:has(#stage:fullscreen) nav { visibility: hidden; }   /* so the keys can't reach what is behind it */
   #drop { position: fixed; inset: 12px; z-index: 5; border: 3px dashed #3b82f6; border-radius: 20px; background: #0f0f14e6; display: grid; place-items: center; font-size: 24px; font-weight: 600; pointer-events: none; }
   @media (max-width: 520px) { dialog nav { gap: 6px; padding: 8px; } dialog nav button, dialog nav .button { padding: 0 12px; font-size: 15px; } dialog nav span { font-size: 0; } }
-  #apple { inset: 0; margin: auto; width: min(460px, calc(100vw - 32px)); height: max-content; max-height: calc(100dvh - 32px); overflow: auto; padding: 20px; border-radius: 20px; background: #1c1c26; }
-  #apple[open] { display: block; }
-  #apple::backdrop { background: #000b; }
-  #apple h2 { margin: 0 0 12px; font-size: 20px; }
-  #apple ol { margin: 0 0 16px; padding-left: 22px; }
-  #apple li { margin: 0 0 12px; }
-  #apple a:not(.button) { color: #93c5fd; }
-  #apple footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .sheet { inset: 0; margin: auto; width: min(460px, calc(100vw - 32px)); height: max-content; max-height: calc(100dvh - 32px); overflow: auto; padding: 20px; border-radius: 20px; background: #1c1c26; }
+  .sheet[open] { display: block; }
+  .sheet::backdrop { background: #000b; }
+  .sheet h2 { margin: 0 0 12px; font-size: 20px; }
+  .sheet ol, .sheet ul { margin: 0 0 16px; padding-left: 22px; }
+  .sheet li { margin: 0 0 12px; }
+  .sheet a:not(.button) { color: #93c5fd; }
+  .sheet footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
   @media (max-width: 420px) { header { gap: 8px; } header button { padding: 0 12px; font-size: 15px; } }
   #look { flex: 1; min-width: 0; max-width: 420px; }
   #look input { font: inherit; width: 100%; min-height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: #1c1c26; color: #fff; }
@@ -52,13 +52,20 @@
   #shown { display: flex; align-items: center; gap: 12px; margin: 12px 0 0; }
   #shown b { flex: 1; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   @media (max-width: 620px) { header { flex-wrap: wrap; } #look { order: 1; flex-basis: 100%; max-width: none; } }
+  header { flex-wrap: wrap; row-gap: 4px; }
+  #state { order: 2; flex: 0 0 100%; min-height: 36px; padding: 0; background: none; border-radius: 8px; font-size: 14px; font-weight: 500; color: #b4b4c0; gap: 8px; text-align: left; }
+  .mark { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font: 700 12px/1 system-ui; color: #0b0b10; background: #4ade80; }
+  .busy .mark { background: #93c5fd; } .bad .mark { background: #fca5a5; } .bad { color: #fca5a5 !important; }
+  #parts { list-style: none; padding: 0 !important; }
+  #parts li { display: grid; grid-template-columns: 20px 1fr; gap: 0 12px; align-items: start; }
+  #parts span:last-child { grid-column: 2; color: #b4b4c0; font-size: 14px; }
   .tabs h1 { visibility: hidden; }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <!-- tabs -->
-<header><h1>Photos</h1><form id="look" role="search"><input type="search" id="words" placeholder="Search, such as dog on a beach" aria-label="Search your photos" maxlength="200" enterkeyhint="search"></form><button id="cloud">Import iCloud</button><button class="main" id="add">Upload</button></header>
+<header><h1>Photos</h1><form id="look" role="search"><input type="search" id="words" placeholder="Search, such as dog on a beach" aria-label="Search your photos" maxlength="200" enterkeyhint="search"></form><button id="cloud">Import iCloud</button><button class="main" id="add">Upload</button><button id="state" aria-haspopup="dialog"><span class="mark">…</span><span role="status">Checking status</span></button></header>
 <input type="file" id="pick" multiple accept="image/*,video/*,.heic,.heif,.dng" hidden>
 <main>
   <p id="stale" role="alert" hidden></p>
@@ -76,7 +83,7 @@
 </dialog>
 <input type="file" id="zips" multiple accept=".zip" hidden>
 <input type="file" id="folder" webkitdirectory hidden>
-<dialog id="apple" aria-labelledby="applehead">
+<dialog id="apple" class="sheet" aria-labelledby="applehead">
   <h2 id="applehead">Import from iCloud</h2>
   <ol>
     <li>Sign in at <a href="https://privacy.apple.com/account" target="_blank" rel="noopener">Apple's privacy page</a> and choose <b>Request a copy of your data</b>.</li>
@@ -84,6 +91,11 @@
     <li>Download it on a computer within 14 days, then choose the zip files here. If your browser unzipped them, choose the folder.</li>
   </ol>
   <footer><button id="appleclose">Close</button><button id="pickfolder">Choose folder</button><button class="main" id="pickzips">Choose zip files</button></footer>
+</dialog>
+<dialog id="states" class="sheet" aria-labelledby="stateshead">
+  <h2 id="stateshead">Status</h2>
+  <ul id="parts"></ul>
+  <footer><button id="statesclose">Close</button></footer>
 </dialog>
 <script src="icloud.js"></script>
 <script>
@@ -159,6 +171,33 @@ function narrow(to) {
   if (!to.q) $("words").value = "";
   load(true);
 }
+let known, statusTimer;
+const MARK = { ok: "✓", busy: "…", bad: "!" }, SAYS = { ok: "Working", busy: "In progress", bad: "Needs attention" };
+async function status() {
+  clearTimeout(statusTimer);
+  let parts, wait = 30000;
+  try {
+    const got = await api("api/status");
+    parts = got.parts;
+    if (got.people !== null && got.people !== known) { known = got.people; faces(); }
+  } catch (e) { parts = [{ name: "Photos", state: "bad", text: "Can't be reached. Trying again" }]; }
+  const worst = parts.find(p => p.state === "bad") || parts.find(p => p.state === "busy");
+  if (worst || $("states").open) wait = 5000;
+  $("state").className = worst?.state || "ok";
+  $("state").querySelector(".mark").textContent = MARK[worst?.state || "ok"];
+  const line = worst ? `${worst.name}: ${worst.text}` : "Everything is working and up to date", said = $("state").querySelector("[role=status]");
+  if (said.textContent !== line) said.textContent = line;
+  $("parts").replaceChildren(...parts.map(p => {
+    const li = el("li", { className: p.state }), mark = el("span", { className: "mark", textContent: MARK[p.state] });
+    mark.setAttribute("role", "img"); mark.setAttribute("aria-label", SAYS[p.state]);
+    li.append(mark, el("b", { textContent: p.name }), el("span", { textContent: p.text }));
+    return li;
+  }));
+  if (!document.hidden) statusTimer = setTimeout(status, wait);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) status(); });
+$("state").onclick = () => { $("states").showModal(); status(); };
+$("statesclose").onclick = () => $("states").close();
 async function faces() {   // none until enough photos have been looked through
   try {
     const found = await api("api/people");
@@ -312,7 +351,7 @@ addEventListener("dragover", e => e.preventDefault());
 addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("drop").hidden = true; } });
 addEventListener("drop", e => { e.preventDefault(); depth = 0; $("drop").hidden = true; upload(e.dataTransfer.files); });
 new IntersectionObserver(e => e[0].isIntersecting && load(), { rootMargin: "800px" }).observe($("more"));
-reach(); faces();
+reach(); status(); faces();
 </script>
 </body>
 </html>

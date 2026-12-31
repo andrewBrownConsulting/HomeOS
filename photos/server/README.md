@@ -11,6 +11,9 @@ Photos wait in the engine's own queue and are done one at a time, with a cap on 
 The app adds whatever is not done yet when it starts and every six hours. To switch it off, set `machineLearning.enabled` to `false`
 in `engine.json`: the queue stops, and what was found stays.
 
+**Status.** A line at the top of the page always says what is being worked on or what is wrong, and opens the whole list. It comes from
+`GET /api/status`: the engine's queues, and a count in its database of what is really done, because a failed photo leaves the queue like any other.
+
 ## Before the first start
 
 1. Order the server with your SSH key added (Hetzner CX23, Ubuntu 26.04). Check you can log in: `ssh root@SERVER_IP`.

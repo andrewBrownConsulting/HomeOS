@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import threading
 import time
 import unicodedata
@@ -27,14 +28,14 @@ SPARE = 3 * 2**30  # a full disk would stop the database, so refuse uploads befo
 PARTS = "/state/parts"   # Cloudflare refuses requests over 100 MB, so the page sends big files in pieces
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 VIEWS = {"thumb": "thumbnail?size=thumbnail", "view": "thumbnail?size=preview", "full": "thumbnail?size=fullsize", "video": "video/playback", "original": "original"}
-CAN = ["asset.read", "asset.view", "asset.download", "asset.upload", "asset.delete", "person.read", "person.update", "job.create"]
+CAN = ["asset.read", "asset.view", "asset.download", "asset.upload", "asset.delete", "person.read", "person.update", "job.create", "job.read"]
 KEY = ""
 
 
-def engine(method, path, body=None, headers=None):
+def engine(method, path, body=None, headers=None, timeout=120):
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(f"http://{ENGINE}/api{path}", data, {"Content-Type": "application/json", **(headers or {"x-api-key": KEY})}, method=method)
-    with urllib.request.urlopen(request, timeout=120) as r:
+    with urllib.request.urlopen(request, timeout=timeout) as r:
         return json.loads(r.read() or b"null")
 
 
@@ -183,12 +184,85 @@ def warm():   # so that the first search needn't wait for the whole library
         print("search:", repr(e), flush=True)
 
 
+# --- Status: what is being worked on, what is done, and what isn't working ---------------------------------------------------
+
+# The engine's queues only say how much is left, and a photo that failed leaves them like any other. So what is done is counted
+# in its database, only reading. This fits the pinned version: after an upgrade, test.sh says if it no longer does.
+COUNT = """WITH a AS (SELECT * FROM asset WHERE "deletedAt" IS NULL AND visibility <> 'hidden') SELECT count(*),
+count(*) FILTER (WHERE EXISTS (SELECT FROM asset_file f WHERE f."assetId" = a.id AND f.type = 'thumbnail')),
+count(*) FILTER (WHERE EXISTS (SELECT FROM smart_search s WHERE s."assetId" = a.id)),
+count(*) FILTER (WHERE EXISTS (SELECT FROM asset_job_status j WHERE j."assetId" = a.id AND j."facesRecognizedAt" IS NOT NULL)),
+(SELECT count(*) FROM person), coalesce(extract(epoch FROM max("createdAt"))::bigint, 0) FROM a"""
+DATABASE = {"PGHOST": "db", "PGUSER": "postgres", "PGPASSWORD": "internal", "PGDATABASE": "immich", "PGCONNECT_TIMEOUT": "3",
+            "PGOPTIONS": "-c default_transaction_read_only=on -c statement_timeout=5000"}
+STATUS, ASKING, RETRY = {"at": 0.0}, threading.Lock(), 6 * 3600
+
+
+def awake():
+    """Does the part that looks at photos answer?"""
+    try:
+        urllib.request.urlopen(f"http://{EYES}/ping", timeout=3).close()
+        return True
+    except (OSError, http.client.HTTPException):
+        return False
+
+
+def part(name, state, text):
+    return {"name": name, "state": state, "text": text}   # ok, busy or bad
+
+
+def progress(name, done, total, queued, working, finished, stopped=""):
+    """One job over all photos. Not done and not queued either means that it failed."""
+    left = total - done
+    if stopped and (left or queued):
+        return part(name, "bad", f"{stopped} {done:,} of {total:,} done")
+    if queued or (left and working):
+        return part(name, "busy", f"{done:,} of {total:,} done")
+    if left:
+        return part(name, "bad", f"{left:,} of {total:,} failed. They are tried again every {RETRY // 3600} hours")
+    return part(name, "ok", finished)
+
+
+def look_around():
+    parts = []
+    try:
+        jobs = {k: sum(v["jobCounts"][c] for c in ("active", "waiting", "delayed")) for k, v in engine("GET", "/jobs", timeout=8).items()}
+        got = subprocess.run(["psql", "-XAt", "-F", " ", "-c", COUNT], env={**os.environ, **DATABASE}, capture_output=True, text=True, timeout=10, check=True)
+        total, thumbs, seen, faced, known, newest = map(int, got.stdout.split())
+        parts.append(part("Library", "ok", f"{total:,} photos and videos"))
+        new = jobs["metadataExtraction"] + jobs["thumbnailGeneration"]
+        parts.append(progress("Previews", thumbs, total, jobs["thumbnailGeneration"], new, "All made"))
+        parts.append(part("Videos", *(("busy", f"{jobs['videoConversion']:,} left to convert") if jobs["videoConversion"] else ("ok", "Nothing left to convert"))))
+        stopped = "" if awake() else "Stopped: the part that looks at photos isn't answering."
+        parts.append(progress("Search", seen, total, jobs["smartSearch"], new, "Every photo can be found by what is in it", stopped))
+        faces = progress("Faces", faced, total, jobs["faceDetection"], new, f"Every photo checked, {known:,} {'person' if known == 1 else 'people'} found", stopped)
+        if faces["state"] == "ok" and jobs["facialRecognition"]:
+            faces = part("Faces", "busy", f"Working out who is who, {jobs['facialRecognition']:,} faces left")
+        parts.append(faces)
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException, subprocess.SubprocessError) as e:
+        print("status:", repr(e), getattr(e, "stderr", None) or "", flush=True)
+        known = newest = None
+        parts.append(part("Photo engine", "bad", "It isn't answering, so nothing else can be checked"))
+    age = backup_age()
+    if age is not None:
+        parts.append(part("Backup", "bad" if age < 0 or age >= 48 else "ok", "None has finished yet" if age < 0 else "The last one was less than an hour ago" if age < 1 else f"The last one was {age} hour{'s' * (age > 1)} ago" if age < 48 else f"The last one was {age // 24} days ago"))
+    free = min(shutil.disk_usage(d).free for d in ("/state", "/library", "/library/upload") if os.path.isdir(d))
+    parts.append(part("Space", "bad" if free < SPARE else "ok", f"{free / 10**9:,.0f} GB free" + (", too little for new photos" if free < SPARE else "")))
+    return {"parts": parts, "people": known, "newest": newest}
+
+
+def status():
+    """Asked for by every open page, so it is worked out at most every three seconds."""
+    with ASKING:
+        if time.monotonic() - STATUS["at"] > 3 or "is" not in STATUS:
+            STATUS.update({"is": look_around(), "at": time.monotonic()})
+        return STATUS["is"]
+
+
 def catch_up():
     """New photos join the engine's queues by themselves. Four times a day this adds those that aren't done: from before, or failed."""
     while True:
-        try:
-            urllib.request.urlopen(f"http://{EYES}/ping", timeout=10).close()
-        except (OSError, http.client.HTTPException):   # still starting: whatever is sent to it now would fail
+        if not awake():   # still starting: whatever is sent to it now would fail
             time.sleep(10)
             continue
         for queue in "smartSearch", "faceDetection":
@@ -196,7 +270,7 @@ def catch_up():
                 engine("PUT", "/jobs/" + queue, {"command": "start", "force": False})
             except (OSError, ValueError, http.client.HTTPException) as e:   # 400 while it is still busy with the last lot
                 print("queue:", queue, repr(e), flush=True)
-        time.sleep(6 * 3600)
+        time.sleep(RETRY)
 
 
 def have(sums):
@@ -360,6 +434,8 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/photos":
             q = {k: v[0].strip() for k, v in parse_qs(url.query).items()}
             self.handled(lambda: self.reply(200, photos(int(q.get("page", "1")), q.get("q", ""), q.get("person", ""))))
+        elif url.path == "/api/status":
+            self.handled(lambda: self.reply(200, status()))
         elif url.path == "/api/people":
             self.handled(lambda: self.reply(200, people()))
         elif face := re.fullmatch(rf"/face/({UUID})", url.path):
