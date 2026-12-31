@@ -269,6 +269,8 @@ class Plain(Running):
         got = find("  BRIDGÉ ")
         self.assertEqual((got[0]["kind"], set(got[0]), all("bridge" in e["stories"][int(i["open"].split("/")[1]) - 1]["headline"].lower() or i for i in got)), ("News", {"title", "from", "kind", "at", "picture", "open"}, True))
         self.assertIn("bridge", got[0]["title"].lower())
+        self.db("UPDATE editions SET paper = json_set(paper, '$.stories[0].headline', 'Tromsø’s plan')")
+        self.assertEqual([find(q)[0]["title"] for q in ("tromso's", "TROMSØ’S")], ["Tromsø’s plan"] * 2)
         self.assertEqual(got[0]["open"].split("/")[0], "#" + e["day"])
         self.assertEqual([len(find(q)) for q in ("", "  ", "bridge volcano zebra", "%", "_", "\\", "' OR 1=1 --", "🦓")], [0] * 8)
         self.assertEqual(len(find("the")), 8)
@@ -364,10 +366,16 @@ class Written(Running):
         self.assertEqual(ahead(*day), (200, {"text": "You start at 10:00 with the dentist.\n\nLunch is at 12:30."}))
         self.assertEqual(ahead(*day)[1]["text"][:9], "You start")   # once is enough
         (_, _, q), = Claude.asked
-        self.assertEqual((q["model"], q["output_config"]["effort"], asked_of(q).split("\n")[3:]), ("claude-opus-5-6", "low", ["- 10:00 to 10:30: Dentist (place: 1 High Street)", "- 12:30: Lunch", "- all day, day 2 of 2: Fair", "- 23:50, past midnight: Night bus", "- until 01:15, since the day before: Party"]))
+        self.assertEqual((q["model"], q["output_config"]["effort"], asked_of(q).split("\n")[3:]), ("claude-opus-5-6", "low", ["- 10:00 to 10:30: Dentist (place: 1 High Street)", "- 12:30: Lunch", "- all day, day 2 of 2: Fair", "- 23:50, and goes on until %s: Night bus" % f"{TOMORROW + timedelta(days=1):%A}", "- until 01:15, since the day before: Party"]))
         self.assertGreaterEqual(state()["claude"]["spent"], before)
-        for text in ("It starts at 11:45.", "", "x" * 1501, "See https://evil.example at 10:00."):
-            Claude.say, new = lambda q: said({"text": text}), event("Dentist " + text[:9], "10:00", "10:30")
+        after = TOMORROW + timedelta(days=1)
+        Claude.asked.clear()
+        Claude.say = lambda q: said({"text": "It ends at midnight, at 00:00."})
+        self.assertEqual(ahead(event("Ball", "20:00", "00:00", to=after), event("Shift", "00:00", "00:00", to=after))[1]["text"][:7], "It ends")
+        self.assertEqual(asked_of(Claude.asked[0][2]).split("\n")[3:], ["- 20:00 to midnight: Ball", "- all day: Shift"])
+        self.assertEqual((ahead(*day)[1]["text"][:9], len(Claude.asked)), ("You start", 1))   # back to an earlier version of the day
+        for text in ("It starts at 11:45.", "It starts at 0:00.", "It is at 3pm.", "It is at half past ten.", "", "x" * 1501, "See https://evil.example at 10:00."):
+            Claude.say, new = lambda q: said({"text": text}), event(f"Dentist {len(text)}", "10:00", "10:30")
             Claude.asked.clear()
             self.assertEqual(([ahead(new)[1]["text"] for _ in "ab"], len(Claude.asked)), ([None, None], 1), text[:20])
         Claude.say = lambda q: refusal(401, "authentication_error")
@@ -378,7 +386,7 @@ class Written(Running):
         Claude.asked.clear()
         for n in range(30):
             ahead(event(f"Change {n}", "10:00", "10:30"))
-        self.assertEqual(len(Claude.asked), 20 - 6)   # never more than 20 a day
+        self.assertEqual(len(Claude.asked), 20 - 10)   # never more than 20 a day
 
     def test_nonsense_from_the_sift(self):
         for answer in (said({"groups": [{"items": [9999], "section": "UK", "weight": 3}]}), said(None, text="{not json"), said({"groups": []}, stop="max_tokens")):

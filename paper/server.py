@@ -662,29 +662,32 @@ def ahead(q):
             when = "all day" + (f", day {n} of {days}" if days > 1 else "")
         else:
             here = [f"{t:%H:%M}" if t.date() == day else None for t in (a, b)]
-            times |= {t for t in here if t}
-            when = "all day" if not any(here) else f"until {here[1]}, since the day before" if not here[0] else here[0] + (" to " + here[1] if here[1] and b > a else "" if here[1] else ", past midnight")
+            midnight = b == datetime.combine(day + timedelta(days=1), datetime.min.time())
+            if midnight and here[0] == "00:00":
+                here[0] = None
+            times |= {t for t in here if t} | ({"00:00", "24:00"} if midnight else set())
+            when = "all day" if not any(here) else f"until {here[1]}, since the day before" if not here[0] else here[0] + (" to midnight" if midnight else f", and goes on until {b:%A}" if not here[1] else " to " + here[1] if b > a else "")
         name, place = (" ".join(str(e[k]).split())[:200] for k in ("title", "place"))
         lines.append(f"- {when}: {name or '(no name)'}{f' (place: {place})' if place else ''}")
     text = f"The day: {day:%A %-d %B %Y}\n\nThe calendar:\n" + "\n".join(lines)
     same = sha256(text.encode()).hexdigest()
     with AHEAD:   # two pages open at once ask one after the other, and the second finds it written
         was, today = setting("ahead", {}), f"{datetime.now(LONDON):%F}"
-        if was.get("of") == same:
-            return {"text": was["text"]}
-        times_ = was.get("times", 0) if was.get("on") == today else 0
+        texts, times_ = was.get("texts", {}), was.get("times", 0) if was.get("on") == today else 0
+        if same in texts:
+            return {"text": texts[same]}
         if not CLAUDE or times_ >= AHEADS or AHEAD_FAILED.get(same, 0) > time.time():
             return {"text": None}
         got = ask_claude("ahead", text)
         said = str(got["text"]).strip() if isinstance(got, dict) and "text" in got else ""
-        known = "\n".join(lines)   # a time may also be part of a name
-        wrong = [t for t in re.findall(r"\b\d{1,2}[:.]\d\d\b", said) if t not in times and t not in known]
+        clock = r"\b\d{1,2}[:.]\d\d\b|\b\d{1,2} ?[ap]\.?m\b|\bo['’]clock\b|\b(?:half|quarter) (?:past|to)\b"
+        wrong = set(re.findall(clock, said.lower())) - times - set(re.findall(clock, "\n".join(lines).lower()))   # a time may also be part of a name
         if not said or len(said) > 1500 or wrong or re.search(r"https?:|www\.", said):
             AHEAD_FAILED[same] = time.time() + 1800
-            set_("ahead", {**was, "on": today, "times": times_ + 1})
+            set_("ahead", {"texts": texts, "on": today, "times": times_ + 1})
             print("no agenda:", "a wrong time" if wrong else "nothing usable", flush=True)
             return {"text": None}
-        set_("ahead", {"of": same, "text": said, "on": today, "times": times_ + 1})
+        set_("ahead", {"texts": dict([*texts.items(), (same, said)][-20:]), "on": today, "times": times_ + 1})
         return {"text": said}
 
 
@@ -1021,7 +1024,8 @@ def new():
 
 def find(q):
     """For the search box on every page: stories from the kept papers with all of these words in them, in the headline first, then the newest."""
-    plainly = lambda s: "".join(c for c in unicodedata.normalize("NFD", s) if not unicodedata.combining(c)).casefold()
+    alike = str.maketrans("‘’“”øłđıØŁĐ", "''\"\"oldiold")
+    plainly = lambda s: "".join(c for c in unicodedata.normalize("NFD", s.translate(alike)) if not unicodedata.combining(c)).casefold()
     words, found = plainly(q.strip()[:100]).split(), []
     for e in db("SELECT day, at, paper FROM editions ORDER BY day DESC") if words else ():
         for n, s in enumerate(json.loads(e["paper"])["stories"], 1):
