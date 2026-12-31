@@ -1,11 +1,14 @@
 """HomeOS Photos: a small upload-and-look app. Immich does the storing, thumbnails and video behind it."""
+import heapq
 import http.client
 import json
 import os
 import re
 import secrets
 import shutil
+import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -81,10 +84,86 @@ def seconds(length):
     return length / 1000 if length else None
 
 
+def brief(a):
+    return {"id": a["id"], "name": a["originalFileName"], "at": a["localDateTime"], "video": a["type"] == "VIDEO", "seconds": seconds(a.get("duration"))}
+
+
 def photos(page):
     found = engine("POST", "/search/metadata", {"page": page, "size": 200, "order": "desc"})["assets"]
-    items = [{"id": a["id"], "name": a["originalFileName"], "at": a["localDateTime"], "video": a["type"] == "VIDEO", "seconds": seconds(a.get("duration"))} for a in found["items"]]
-    return {"items": items, "next": int(found["nextPage"]) if found.get("nextPage") else None, "backup": backup_age()}
+    return {"items": [brief(a) for a in found["items"]], "next": int(found["nextPage"]) if found.get("nextPage") else None, "backup": backup_age()}
+
+
+def photo(asset):
+    """One photo, for the page to open by its address. None if it has gone."""
+    try:
+        a = engine("GET", "/assets/" + asset)
+    except urllib.error.HTTPError as e:
+        if e.code not in (400, 404):   # the engine says 400 for one it doesn't have
+            raise
+        return None
+    return None if a["isTrashed"] else brief(a)
+
+
+# The search over all apps. The engine can't look for words in all of a photo's details at once, so their words are kept here, in memory.
+WORDS, SEARCHING = {}, threading.Lock()   # id: (words, seconds, title, from, is it a video)
+LOOKED = 0.0
+MOST = 100   # pages of 1000, the newest first
+
+
+def simple(text):
+    """For comparing: no capitals, accents, commas or double spaces."""
+    text = unicodedata.normalize("NFKD", text.casefold())
+    return " ".join("".join(c for c in text if not unicodedata.combining(c)).replace(",", " ").split())
+
+
+def described(a):
+    exif, day, video = a.get("exifInfo") or {}, datetime.fromisoformat(a["localDateTime"]), a["type"] == "VIDEO"
+    about, name = " ".join((exif.get("description") or "").split())[:1000], a["originalFileName"]
+    title = ", ".join([p for p in (exif.get("city"), exif.get("country")) if p] + [f"{day.day} {day:%B} {day.year}"])
+    more = [exif.get("state"), exif.get("make"), exif.get("model"), f"{day:%Y-%m-%d}", "video" if video else "photo", name, about]
+    return (simple(title) + "\n " + simple(" ".join(m for m in more if m)), int(datetime.fromisoformat(a["fileCreatedAt"]).timestamp()),
+            title, " · ".join(p for p in (about[:100], name) if p), video)
+
+
+def look():
+    """Brings the words up to date. After the first time it only asks what changed, the bin included."""
+    global LOOKED
+    with SEARCHING:
+        now, page = time.time(), 1
+        if now - LOOKED > 7 * 86400:   # the engine forgets what was in the bin after 30 days, and then can't say it has gone
+            WORDS.clear()
+        since = {"updatedAfter": datetime.fromtimestamp(LOOKED - 60, timezone.utc).isoformat().replace("+00:00", "Z")} if WORDS else {}   # a photo's details are saved a moment after it
+        while page and page <= MOST:
+            found = engine("POST", "/search/metadata", {"page": page, "size": 1000, "order": "desc", "withExif": True, "withDeleted": True, **since})["assets"]
+            for a in found["items"]:
+                if a["isTrashed"] or a["visibility"] == "hidden":   # hidden: the moving half of a live photo
+                    WORDS.pop(a["id"], None)
+                else:
+                    WORDS[a["id"]] = described(a)
+            page = int(found["nextPage"]) if found.get("nextPage") else None
+        LOOKED = now
+        return list(WORDS.items())
+
+
+def find(text):
+    q = simple(text.strip()[:100])
+    parts = q.split()
+    if not parts:
+        return []
+
+    def best(hit):   # then whole words before the middle of one, so that 5 July comes before 15 July
+        words, at = hit[1][:2]
+        title = words[:words.index("\n")]
+        return not title.startswith(q), " " + q not in title, sum(" " + p not in " " + words for p in parts), -at, hit[0]
+    return [{"title": title, "from": of, "kind": "Video" if video else "Photo", "at": at, "picture": "thumb/" + id_, "open": "#" + id_}
+            for id_, (_, at, title, of, video) in heapq.nsmallest(8, (i for i in look() if all(p in i[1][0] for p in parts)), key=best)]
+
+
+def warm():   # so that the first search needn't wait for the whole library
+    try:
+        look()
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as e:
+        print("search:", repr(e), flush=True)
 
 
 def have(sums):
@@ -247,6 +326,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, open("/icloud.js", "rb").read(), "text/javascript; charset=utf-8")
         elif url.path == "/api/photos":
             self.handled(lambda: self.reply(200, photos(int(parse_qs(url.query).get("page", ["1"])[0]))))
+        elif url.path == "/api/find":
+            self.handled(lambda: self.reply(200, find(parse_qs(url.query).get("q", [""])[0])))
+        elif one := re.fullmatch(rf"/api/photo/({UUID})", url.path):
+            self.handled(lambda: self.reply(200, a) if (a := photo(one[1])) else self.reply(404, {"error": "That photo isn't here any more"}))
         elif m:
             self.handled(lambda: self.relay(m[1], m[2]))
         else:
@@ -277,5 +360,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 KEY = connect()
+threading.Thread(target=warm, daemon=True).start()
 print("HomeOS Photos:", f"https://{PUBLIC}" if PUBLIC else "http://localhost:3600", flush=True)
 ThreadingHTTPServer(("0.0.0.0", 3600), Handler).serve_forever()

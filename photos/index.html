@@ -76,7 +76,7 @@
 <script src="icloud.js"></script>
 <script>
 const $ = id => document.getElementById(id), el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
-let items = [], nextPage = 1, loading = false, late = false, at = -1, noteTimer;
+let items = [], nextPage = 1, loading = false, late = false, at = -1, current = null, noteTimer;
 
 async function api(path, options = {}) {
   const r = await fetch(path, { ...options, headers: { "X-HomeOS": "1" } });
@@ -127,6 +127,7 @@ async function load(fresh) {
     $("stale").hidden = old === null || (old >= 0 && old < 48);
     $("stale").textContent = old < 0 ? "Not backed up yet. Keep your originals." : `The last backup was ${Math.floor(old / 24)} days ago. Keep your originals.`;
     draw();
+    if ($("box").open && at < 0) { at = items.findIndex(i => i.id === current.id); ends(); }   // opened by its address, and now it has neighbours
   } catch (e) { note(e.message, { action: "Try again", run: () => { $("note").hidden = true; load(fresh); }, stay: true }); }
   loading = false; again();
 }
@@ -180,17 +181,31 @@ async function upload(files) {
   if (failed.length) note(`${parts.join(", ")}, ${failed.length} failed: ${failed[0][0].name} (${failed[0][1]})`, { action: "Try again", run: () => upload(failed.map(f => f[0])), stay: true });
   else note(parts.join(", "));
 }
-function show(i) {
-  at = i; const item = items[i];
+function show(i, item = items[i]) {   // at -1: one that isn't in the list yet
+  at = i; current = item;
+  if (location.hash) history.replaceState(null, "", "#" + item.id);
   $("stage").replaceChildren(item.video ? el("video", { src: "video/" + item.id, controls: true, autoplay: true, playsInline: true }) : picture(item, "view"));
   $("name").textContent = item.name; $("save").href = "original/" + item.id;
-  $("prev").disabled = i === 0; $("next").disabled = i === items.length - 1;
+  ends();
   if (!$("box").open) $("box").showModal();
   if (i > items.length - 10) load();
 }
-const step = by => { if (items[at + by]) show(at + by); };
+const ends = () => { $("prev").disabled = at < 1; $("next").disabled = at < 0 || at === items.length - 1; };
+const step = by => { if (at >= 0 && items[at + by]) show(at + by); };
+async function reach() {   // the address may name one photo, as the site's search does
+  const id = location.hash.slice(1), i = items.findIndex(i => i.id === id);
+  if ($("box").open && current.id === id) return;
+  if (!/^[0-9a-f-]{36}$/.test(id)) return $("box").open && $("box").close();   // Back, to before it was opened
+  if (i >= 0) return show(i);
+  try {
+    const item = await api("api/photo/" + id);
+    if (location.hash === "#" + id) show(items.findIndex(i => i.id === id), item);
+  } catch (e) { if (location.hash === "#" + id) { bare(); $("box").close(); note(e.message); } }
+}
+const bare = () => { if (location.hash) history.replaceState(null, "", location.pathname + location.search); };   // so that the same link works again
+addEventListener("hashchange", reach);
 $("bin").onclick = async () => {
-  const item = items[at];
+  const item = current;
   try { await api("api/delete/" + item.id, { method: "POST" }); } catch (e) { $("box").close(); return note(e.message); }
   items = items.filter(i => i.id !== item.id); draw(); $("box").close();
   note("Photo moved to the bin", { action: "Undo", run: async () => {
@@ -200,7 +215,7 @@ $("bin").onclick = async () => {
 $("close").onclick = () => $("box").close();
 $("box").onclose = () => {
   if (document.fullscreenElement) document.exitFullscreen();
-  $("stage").replaceChildren(); tileOf(items[at])?.focus(); again();   // back to the photo he got to
+  bare(); $("stage").replaceChildren(); tileOf(items[at])?.focus(); again();   // back to the photo he got to
 };
 $("prev").onclick = () => step(-1); $("next").onclick = () => step(1);
 const viewing = () => $("box").open, film = () => viewing() && $("stage").querySelector("video");
@@ -246,6 +261,7 @@ addEventListener("dragover", e => e.preventDefault());
 addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("drop").hidden = true; } });
 addEventListener("drop", e => { e.preventDefault(); depth = 0; $("drop").hidden = true; upload(e.dataTransfer.files); });
 new IntersectionObserver(e => e[0].isIntersecting && load(), { rootMargin: "800px" }).observe($("more"));
+reach();
 </script>
 </body>
 </html>

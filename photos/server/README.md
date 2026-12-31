@@ -3,6 +3,8 @@
 Nothing is open to the internet except SSH with a key. The app is reached only through a Cloudflare Tunnel, which refuses
 any request without a valid Cloudflare login. Backups run nightly, encrypted, to storage away from the server.
 
+`GET /api/find?q=` is for the site's search: at most 8 photos and videos, by country, date, file name, description and camera (cities aren't known, as `compose.yaml` explains). `#ID` opens one.
+
 ## Before the first start
 
 1. Order the server with your SSH key added (Hetzner CX23, Ubuntu 26.04). Check you can log in: `ssh root@SERVER_IP`.
