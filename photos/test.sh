@@ -99,7 +99,7 @@ looks() { curl -s -m 60 -G --data-urlencode "q=$1" $U/api/photos | python3 -c 'i
 for _ in $(seq 60); do [ "$(looks 'colourful stripes')" -gt 0 ] 2>/dev/null && break; sleep 2; done
 ok "photos can be found by what is in them" "$([ "$(looks 'colourful stripes')" -gt 0 ] && echo yes)" yes
 ok "nobody is found where nobody is" "$(curl -s -m 20 $U/api/people)" "[]"
-ok "someone unknown has no photos, face or name" "$(curl -s -m 20 "$U/api/photos?person=$P" | grep -c '"items": \[\]') $(code $U/face/$P) $(code -X POST -H 'X-HomeOS: 1' -d '{"name":"x"}' $U/api/person/$P) $(code -X POST -H 'X-HomeOS: 1' -d '{}' $U/api/person/$P)" "1 400 502 400"
+ok "someone unknown has no photos, face or name" "$(curl -s -m 20 "$U/api/photos?person=$P" | grep -c '"items": \[\]') $(code $U/face/$P) $(code -X POST -H 'X-HomeOS: 1' -d '{"name":"x"}' $U/api/person/$P) $(code -X POST -H 'X-HomeOS: 1' -d '{}' $U/api/person/$P)" "1 404 502 400"
 ok "other sites can't name anyone" "$(code -X POST -d '{"name":"x"}' $U/api/person/$P)" 403
 if node -e 'require(process.env.PLAYWRIGHT || "playwright")' 2>/dev/null; then node test-page.js $U/ $F $A $V || bad=1; else echo "The page was NOT checked: node or Playwright is missing"; fi
 ok "other sites can't change anything" "$(code -X POST $U/api/delete/$A)" 403
