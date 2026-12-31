@@ -31,6 +31,7 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
   - Books: upload an EPUB, read it on the page, and carry on where you stopped on any device
   - Podcasts: search, follow, and the latest episodes download to the server by themselves; old ones are cleared to save space
   - Starts from the old podcast subscriptions
+- [ ] **Audiobooks** in Books: upload MP3 or M4B, listen with the podcast player, chapters and your place kept. The engine already knows them; our page and upload only take EPUB so far
 
 **Then: support PhoneOS better** (why, app by app: [docs/phoneos-support.md](docs/phoneos-support.md))
 
@@ -71,6 +72,8 @@ Most systems keep every app shut in on itself. Here they are all Andy's, so they
 what it holds, and the page asks them all and mixes the answers, as What's new does already. The apps still can't reach each other.
 
 - [ ] **One search box** on top of every page: photos, notes, files, books, podcasts, songs, videos, news, events and contacts at once. First, as the other two build on it
+- [ ] **Tomorrow on Home**: a short agenda that Claude writes from the calendar, with the exact events below it
+- [ ] **Assistant**: ask in the same box as the search. Every app lists what it can do in one standard form (MCP). Looking things up happens at once, and a change waits for Andy's yes. Nothing that deletes or sends yet
 - [ ] **Timeline**: a day on one page, with its photos, events, notes, and what was played, watched and read. Apps that don't note when something was played need to start doing so
 - [ ] **People**: a contact also shows their events, the notes that name them, and their photos. Photos needs a way to know who is in them: tagged by hand, or by faces, if that fits on the small server
 
