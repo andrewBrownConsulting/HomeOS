@@ -20,7 +20,7 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
 - [x] **Podcasts page**: listening now, then new episodes, with your shows on their own page, and chapters. Live
 - [x] **Videos, more**: full screen, sponsored parts skipped, your own pace with the transcript, up to 4× with a small Chrome extension, search with channels to follow, comments, and a pile of videos to carry on with. Live
 - [x] **Front page**: how full the Storage Box is, and What's new on its own page, across news, videos and podcasts. Live
-- [x] **Keyboard shortcuts** in every app, with `?` for the list. Live. Mail, Calendar and Contacts get theirs before they go live
+- [x] **Keyboard shortcuts** in every app, with `?` for the list. Live. Mail gets them before it goes live
 - [x] **Settings**: a Claude key saved on the site, checked, and never shown again. Live
 - [x] **Music's look**: the same as the other apps, laid out as before. Live
 - [x] **Claude in Videos**: better picks, and what each video is, from its transcript. Live, with a real key since 29 December 2026
@@ -48,7 +48,7 @@ tests, uses proven software as its engine, and must fit on a 4 GB server beside 
    - [ ] **Podcasts and Reading**: use `shelf/`, with the same place in a book or episode on phone and web. Built and tested (PhoneOS branch `homeos-phone`, which has all the phone work together); waits for the key
    - [ ] **Music**: use the new server when away or when home is down. Built, same branch; waits for the key. It plays only what has been uploaded there
 5. Keeping in touch
-   - [ ] **Calendar and Contacts**: HomeOS is the account they sync with. Built, branch `agenda`, phone part on `homeos-phone`; waits for Andy to put it live
+   - [x] **Calendar and Contacts**: live, on the web, with import. HomeOS is the account they sync with; the phone's part is on `homeos-phone` and waits for the phone's key
    - [ ] **Mail**: HomeOS watches the inbox and tells the phone, instead of a check every 5 minutes
    - [ ] **Texts and calls**: search all history; keep working when home is down
 6. Getting around
@@ -63,7 +63,7 @@ Staying at home: Videos and Alfred's AI, which are too heavy for the small serve
 - [x] **No song twice**: uploading leaves out songs that are there already, going by their sound, and Music lists the ones you have twice. Live
 - [x] **Songs at the end of a playlist**: ones you have that go with it, from the same and similar artists. Live
 - [x] **Haiku describes the videos**, Opus still picks them. Live
-- [x] Measure memory with everything running: 1.9 of 3.8 GB used on 29 December 2026, with a backup and a music check going on. Mail, Calendar and Contacts should fit; measure again after each
+- [x] Measure memory with everything running: 1.9 of 3.8 GB used on 29 December 2026, with a backup and a music check going on. Calendar and Contacts use about 30 MB. Mail should fit; measure again after it
 
 An app is done when it opens only after login, survives a server restart, is in the nightly backup, and has been restored
 from that backup once.
