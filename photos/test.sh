@@ -94,6 +94,13 @@ tool() { curl -s -m 20 -X POST ${3:+-H "$3"} -H 'MCP-Protocol-Version: 2026-07-2
 ok "the assistant can look, and gets whole addresses" "$(tool tools/list '' 'X-HomeOS: 1' | grep -c '"readOnlyHint": true') $(tool tools/call holiday 'X-HomeOS: 1' | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]; i=json.loads(r["content"][0]["text"])[0]; print(i["kind"], i["open"].split("#")[0])')" "1 Photo ${BASE_PATH:-}/"
 ok "but only from the site" "$(tool tools/list '' | grep -c 'Not available')" 1
 ok "search: only on this machine" "$(code -H 'Host: evil.example' "$U/api/find?q=canon") $(code -H 'Host: evil.example' $U/api/photo/$F)" "403 403"
+# What is in a photo, and people. The photos are drawings, so there is nobody to find. The first time, the models have to be fetched.
+looks() { curl -s -m 60 -G --data-urlencode "q=$1" $U/api/photos | python3 -c 'import json,sys;print(len(json.load(sys.stdin).get("items",[])))'; }
+for _ in $(seq 60); do [ "$(looks 'colourful stripes')" -gt 0 ] 2>/dev/null && break; sleep 2; done
+ok "photos can be found by what is in them" "$([ "$(looks 'colourful stripes')" -gt 0 ] && echo yes)" yes
+ok "nobody is found where nobody is" "$(curl -s -m 20 $U/api/people)" "[]"
+ok "someone unknown has no photos, face or name" "$(curl -s -m 20 "$U/api/photos?person=$P" | grep -c '"items": \[\]') $(code $U/face/$P) $(code -X POST -H 'X-HomeOS: 1' -d '{"name":"x"}' $U/api/person/$P) $(code -X POST -H 'X-HomeOS: 1' -d '{}' $U/api/person/$P)" "1 404 502 400"
+ok "other sites can't name anyone" "$(code -X POST -d '{"name":"x"}' $U/api/person/$P)" 403
 if node -e 'require(process.env.PLAYWRIGHT || "playwright")' 2>/dev/null; then node test-page.js $U/ $F $A $V || bad=1; else echo "The page was NOT checked: node or Playwright is missing"; fi
 ok "other sites can't change anything" "$(code -X POST $U/api/delete/$A)" 403
 ok "only opens on this machine" "$(code -H 'Host: evil.example' $U/api/photos)" 403

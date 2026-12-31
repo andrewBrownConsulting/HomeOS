@@ -75,7 +75,7 @@ what it holds, and the page asks them all and mixes the answers, as What's new d
 - [x] **Tomorrow on Home**: a short agenda that Claude writes from the calendar, with the exact events below it
 - [x] **Assistant**: ask in the same box as the search. Every app lists what it can do in one standard form (MCP). Looking things up happens at once, and a change waits for Andy's yes. Nothing that deletes or sends yet
 - [ ] **Timeline**: a day on one page, with its photos, events, notes, and what was played, watched and read. Apps that don't note when something was played need to start doing so
-- [ ] **People**: a contact also shows their events, the notes that name them, and their photos. Photos needs a way to know who is in them: tagged by hand, or by faces, if that fits on the small server
+- [ ] **People**: a contact also shows their events, the notes that name them, and their photos. Photos knows faces now, and they can be named there (`/api/people`)
 
 An app is done when it opens only after login, survives a server restart, is in the nightly backup, and has been restored
 from that backup once.

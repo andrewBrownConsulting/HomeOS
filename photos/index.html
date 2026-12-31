@@ -43,16 +43,28 @@
   #apple a:not(.button) { color: #93c5fd; }
   #apple footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
   @media (max-width: 420px) { header { gap: 8px; } header button { padding: 0 12px; font-size: 15px; } }
+  #look { flex: 1; min-width: 0; max-width: 420px; }
+  #look input { font: inherit; width: 100%; min-height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: #1c1c26; color: #fff; }
+  #people { display: flex; gap: 12px; overflow-x: auto; padding: 12px 3px 4px; }
+  #people button { flex: none; width: 76px; padding: 0; background: none; border-radius: 12px; display: grid; justify-items: center; gap: 4px; font-size: 13px; font-weight: 500; }
+  #people img { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; background: #1c1c26; }
+  #people span { max-width: 100%; min-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #shown { display: flex; align-items: center; gap: 12px; margin: 12px 0 0; }
+  #shown b { flex: 1; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 620px) { header { flex-wrap: wrap; } #look { order: 1; flex-basis: 100%; max-width: none; } }
   .tabs h1 { visibility: hidden; }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <!-- tabs -->
-<header><h1>Photos</h1><button id="cloud">Import iCloud</button><button class="main" id="add">Upload</button></header>
+<header><h1>Photos</h1><form id="look" role="search"><input type="search" id="words" placeholder="Search, such as dog on a beach" aria-label="Search your photos" maxlength="200" enterkeyhint="search"></form><button id="cloud">Import iCloud</button><button class="main" id="add">Upload</button></header>
 <input type="file" id="pick" multiple accept="image/*,video/*,.heic,.heif,.dng" hidden>
 <main>
   <p id="stale" role="alert" hidden></p>
+  <div id="people" role="group" aria-label="People" hidden></div>
+  <div id="shown" hidden><b></b><button id="rename">Name</button><button id="all">Show all</button></div>
+  <p id="none" hidden>No photos found</p>
   <div id="empty" hidden><div><b>No photos yet</b><p>Drop photos here, or choose some.</p><button class="main" id="first">Choose photos</button></div></div>
   <div id="months"></div><div id="more"></div>
 </main>
@@ -77,6 +89,7 @@
 <script>
 const $ = id => document.getElementById(id), el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
 let items = [], nextPage = 1, loading = false, late = false, at = -1, current = null, noteTimer;
+let only = {}, asked = 0;   // {q: words} or {person: id, name}: what the grid is narrowed to
 
 async function api(path, options = {}) {
   const r = await fetch(path, { ...options, headers: { "X-HomeOS": "1" } });
@@ -99,10 +112,12 @@ function picture(item, size, tries = 40) {   // a new photo's thumbnail takes a 
 const tileOf = item => [...document.querySelectorAll(".tile")].find(t => t.dataset.id === String(item?.id));
 function draw() {
   const on = document.activeElement?.dataset.id;   // keep his place
-  $("empty").hidden = items.length > 0 || nextPage !== null;
+  const all = !only.q && !only.person, nothing = !items.length && nextPage === null;
+  $("empty").hidden = !(all && nothing); $("none").hidden = all || !nothing;
   const months = new Map();
   items.forEach((item, i) => {
-    const d = new Date(item.at.slice(0, 19) + "Z"), name = d.toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+    const d = new Date(item.at.slice(0, 19) + "Z"), month = d.toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+    const name = only.q ? "Best matches" : month;
     if (!months.has(name)) months.set(name, el("div", { className: "grid" }));
     const tile = el("button", { className: "tile", onclick: () => show(i) });
     tile.dataset.id = item.id;
@@ -117,8 +132,10 @@ async function load(fresh) {
   if (loading) { late ||= fresh; return; }
   if (!fresh && nextPage === null) return;
   loading = true;
+  const mine = asked;
   try {
-    const got = await api("api/photos?page=" + (fresh ? 1 : nextPage));
+    const got = await api("api/photos?page=" + (fresh ? 1 : nextPage) + (only.q ? "&q=" + encodeURIComponent(only.q) : only.person ? "&person=" + only.person : ""));
+    if (mine !== asked) { loading = late = false; return load(true); }   // he asked for something else meanwhile
     if (fresh && $("box").open) { loading = false; late = true; return; }   // not under an open photo: it goes by its place in the list
     const seen = new Set(fresh ? [] : items.map(i => i.id));
     items = (fresh ? [] : items).concat(got.items.filter(i => !seen.has(i.id)));
@@ -128,9 +145,43 @@ async function load(fresh) {
     $("stale").textContent = old < 0 ? "Not backed up yet. Keep your originals." : `The last backup was ${Math.floor(old / 24)} days ago. Keep your originals.`;
     draw();
     if ($("box").open && at < 0) { at = items.findIndex(i => i.id === current.id); ends(); }   // opened by its address, and now it has neighbours
-  } catch (e) { note(e.message, { action: "Try again", run: () => { $("note").hidden = true; load(fresh); }, stay: true }); }
+  } catch (e) {
+    if (mine !== asked) { loading = late = false; return load(true); }
+    note(e.message, { action: "Try again", run: () => { $("note").hidden = true; load(fresh); }, stay: true });
+  }
   loading = false; again();
 }
+function narrow(to) {
+  only = to; asked++;
+  items = []; nextPage = 1; $("months").replaceChildren(); $("empty").hidden = $("none").hidden = true;
+  $("shown").hidden = !to.q && !to.person; $("rename").hidden = !to.person;
+  $("shown").querySelector("b").textContent = to.q ? `“${to.q}”` : to.name || "Someone";
+  if (!to.q) $("words").value = "";
+  load(true);
+}
+async function faces() {   // none until enough photos have been looked through
+  try {
+    const found = await api("api/people");
+    $("people").replaceChildren(...found.map(p => {
+      const b = el("button", { onclick: () => narrow({ person: p.id, name: p.name }) });
+      b.append(el("img", { src: "face/" + p.id, alt: p.name ? "" : "Someone without a name yet", loading: "lazy" }), el("span", { textContent: p.name }));
+      return b;
+    }));
+    $("people").hidden = !found.length;
+  } catch {}   // the photos themselves matter more
+}
+$("look").onsubmit = e => { e.preventDefault(); const q = $("words").value.trim(); if (q || only.q) narrow(q ? { q } : {}); };
+$("words").addEventListener("input", () => { if (!$("words").value && only.q) narrow({}); });
+$("all").onclick = () => narrow({});
+$("rename").onclick = async () => {
+  const who = only, name = prompt("Who is this?", who.name);
+  if (name === null) return;
+  try {
+    await fetch("api/person/" + who.person, { method: "POST", headers: { "X-HomeOS": "1" }, body: JSON.stringify({ name }) }).then(r => { if (!r.ok) throw new Error("The name wasn't saved"); });
+    who.name = name.trim(); if (only === who) $("shown").querySelector("b").textContent = who.name || "Someone";
+    faces();
+  } catch (e) { note(e.message); }
+};
 function again() { if (late && !$("box").open) { late = false; load(true); } }
 const PIECE = 48e6;   // Cloudflare refuses anything over 100 MB in one go
 async function send(file, progress) {
@@ -261,7 +312,7 @@ addEventListener("dragover", e => e.preventDefault());
 addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("drop").hidden = true; } });
 addEventListener("drop", e => { e.preventDefault(); depth = 0; $("drop").hidden = true; upload(e.dataTransfer.files); });
 new IntersectionObserver(e => e[0].isIntersecting && load(), { rootMargin: "800px" }).observe($("more"));
-reach();
+reach(); faces();
 </script>
 </body>
 </html>

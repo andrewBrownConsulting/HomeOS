@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 import mcp
 
-ENGINE, STATE = os.environ.get("ENGINE", "immich:2283"), "/state/engine.json"
+ENGINE, EYES, STATE = os.environ.get("ENGINE", "immich:2283"), os.environ.get("EYES", "eyes:3003"), "/state/engine.json"
 PUBLIC = os.environ.get("PUBLIC_HOST")  # set only on the server, where the tunnel refuses anyone without a Cloudflare login
 BASE = os.environ.get("BASE_PATH", "")   # such as "/photos", when it shares its site with other apps
 TABS = b'<script src="/tabs.js"></script>' if BASE else b""   # the site's own bar, from its front page
@@ -27,7 +27,7 @@ SPARE = 3 * 2**30  # a full disk would stop the database, so refuse uploads befo
 PARTS = "/state/parts"   # Cloudflare refuses requests over 100 MB, so the page sends big files in pieces
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 VIEWS = {"thumb": "thumbnail?size=thumbnail", "view": "thumbnail?size=preview", "full": "thumbnail?size=fullsize", "video": "video/playback", "original": "original"}
-CAN = ["asset.read", "asset.view", "asset.download", "asset.upload", "asset.delete"]
+CAN = ["asset.read", "asset.view", "asset.download", "asset.upload", "asset.delete", "person.read", "person.update", "job.create"]
 KEY = ""
 
 
@@ -55,12 +55,13 @@ def connect():
         os.replace(STATE + ".part", STATE)
 
     save()
-    if "key" not in saved:
+    if saved.get("can") != CAN:   # the first run, or this version may do more than the last
         login = {k: saved[k] for k in ("email", "password")}
         if not engine("GET", "/server/config", headers={"Accept": "*/*"})["isInitialized"]:
             engine("POST", "/auth/admin-sign-up", {**login, "name": "HomeOS"}, {"Accept": "*/*"})
         token = engine("POST", "/auth/login", login, {"Accept": "*/*"})["accessToken"]
         saved["key"] = engine("POST", "/api-keys", {"name": "HomeOS Photos", "permissions": CAN}, {"Authorization": "Bearer " + token})["secret"]
+        saved["can"] = CAN
         save()
     return saved["key"]
 
@@ -90,9 +91,19 @@ def brief(a):
     return {"id": a["id"], "name": a["originalFileName"], "at": a["localDateTime"], "video": a["type"] == "VIDEO", "seconds": seconds(a.get("duration"))}
 
 
-def photos(page):
-    found = engine("POST", "/search/metadata", {"page": page, "size": 200, "order": "desc"})["assets"]
+def photos(page, words="", person=""):
+    """The newest first, all of them or one person's. With words: the 100 that look most like them, the best first."""
+    if words:
+        found = engine("POST", "/search/smart", {"query": words[:200], "size": 100})["assets"]
+        return {"items": [brief(a) for a in found["items"]], "next": None, "backup": backup_age()}
+    who = {"personIds": [person]} if person else {}
+    found = engine("POST", "/search/metadata", {"page": page, "size": 200, "order": "desc", **who})["assets"]
     return {"items": [brief(a) for a in found["items"]], "next": int(found["nextPage"]) if found.get("nextPage") else None, "backup": backup_age()}
+
+
+def people():
+    """Everyone the engine has seen in at least three photos, those with a name first."""
+    return [{"id": p["id"], "name": p["name"]} for p in engine("GET", "/people?size=200")["people"]]
 
 
 def photo(asset):
@@ -172,6 +183,22 @@ def warm():   # so that the first search needn't wait for the whole library
         print("search:", repr(e), flush=True)
 
 
+def catch_up():
+    """New photos join the engine's queues by themselves. Four times a day this adds those that aren't done: from before, or failed."""
+    while True:
+        try:
+            urllib.request.urlopen(f"http://{EYES}/ping", timeout=10).close()
+        except (OSError, http.client.HTTPException):   # still starting: whatever is sent to it now would fail
+            time.sleep(10)
+            continue
+        for queue in "smartSearch", "faceDetection":
+            try:
+                engine("PUT", "/jobs/" + queue, {"command": "start", "force": False})
+            except (OSError, ValueError, http.client.HTTPException) as e:   # 400 while it is still busy with the last lot
+                print("queue:", queue, repr(e), flush=True)
+        time.sleep(6 * 3600)
+
+
 def have(sums):
     """Which of these files (by SHA-1) are stored, trash included. The phone asks before sending, and again after, to be sure."""
     if not isinstance(sums, list) or len(sums) > 500 or not all(isinstance(s, str) and re.fullmatch(r"[0-9a-f]{40}", s) for s in sums):
@@ -213,10 +240,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(403, {"error": "Not available at this address"})
         return ok
 
-    def relay(self, kind, asset):
+    def relay(self, path, kind=None):
         headers = {"x-api-key": KEY} | ({"Range": self.headers["Range"]} if self.headers.get("Range") else {})
         try:
-            r = urllib.request.urlopen(urllib.request.Request(f"http://{ENGINE}/api/assets/{asset}/{VIEWS[kind]}", headers=headers), timeout=120)
+            r = urllib.request.urlopen(urllib.request.Request(f"http://{ENGINE}/api/{path}", headers=headers), timeout=120)
         except urllib.error.HTTPError as e:
             return self.reply(e.code, {"error": "Not ready"})
         with r:
@@ -331,13 +358,18 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/icloud.js":
             self.reply(200, open("/icloud.js", "rb").read(), "text/javascript; charset=utf-8")
         elif url.path == "/api/photos":
-            self.handled(lambda: self.reply(200, photos(int(parse_qs(url.query).get("page", ["1"])[0]))))
+            q = {k: v[0].strip() for k, v in parse_qs(url.query).items()}
+            self.handled(lambda: self.reply(200, photos(int(q.get("page", "1")), q.get("q", ""), q.get("person", ""))))
+        elif url.path == "/api/people":
+            self.handled(lambda: self.reply(200, people()))
+        elif face := re.fullmatch(rf"/face/({UUID})", url.path):
+            self.handled(lambda: self.relay(f"people/{face[1]}/thumbnail"))
         elif url.path == "/api/find":
             self.handled(lambda: self.reply(200, find(parse_qs(url.query).get("q", [""])[0])))
         elif one := re.fullmatch(rf"/api/photo/({UUID})", url.path):
             self.handled(lambda: self.reply(200, a) if (a := photo(one[1])) else self.reply(404, {"error": "That photo isn't here any more"}))
         elif m:
-            self.handled(lambda: self.relay(m[1], m[2]))
+            self.handled(lambda: self.relay(f"assets/{m[2]}/{VIEWS[m[1]]}", m[1]))
         else:
             self.reply(404, {"error": "Not found"})
 
@@ -358,6 +390,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.handled(use)
         if url.path == "/api/have":
             return self.handled(lambda: self.reply(200, have(mcp.parsed(body))))
+        if who := re.fullmatch(rf"/api/person/({UUID})", url.path):
+            def name():
+                engine("PUT", "/people/" + who[1], {"name": str(mcp.parsed(body)["name"]).strip()[:100]})
+                self.reply(200, {"ok": True})
+            return self.handled(name)
         if not m:
             return self.reply(404, {"error": "Not found"})
 
@@ -372,5 +409,6 @@ class Handler(BaseHTTPRequestHandler):
 
 KEY = connect()
 threading.Thread(target=warm, daemon=True).start()
+threading.Thread(target=catch_up, daemon=True).start()
 print("HomeOS Photos:", f"https://{PUBLIC}" if PUBLIC else "http://localhost:3600", flush=True)
 ThreadingHTTPServer(("0.0.0.0", 3600), Handler).serve_forever()

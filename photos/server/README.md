@@ -5,6 +5,12 @@ any request without a valid Cloudflare login. Backups run nightly, encrypted, to
 
 `GET /api/find?q=` is for the site's search: at most 8 photos and videos, by country, date, file name, description and camera (cities aren't known, as `compose.yaml` explains). `#ID` opens one.
 
+**What is in a photo, and people.** The search box finds photos by what they show ("dog on a beach"), and faces seen in at least three
+photos appear above the grid, where they can be named. The container `eyes` does this on the server itself; nothing goes elsewhere.
+Photos wait in the engine's own queue and are done one at a time, with a cap on memory and the last place in line for the processor.
+The app adds whatever is not done yet when it starts and every six hours. To switch it off, set `machineLearning.enabled` to `false`
+in `engine.json`: the queue stops, and what was found stays.
+
 ## Before the first start
 
 1. Order the server with your SSH key added (Hetzner CX23, Ubuntu 26.04). Check you can log in: `ssh root@SERVER_IP`.
