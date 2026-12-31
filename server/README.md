@@ -52,7 +52,7 @@ What an app gets, and has to live with:
   as above. All the words must be in it, whatever their case or accents. It only reads, and asks nothing of the internet. The search box on every page asks the apps in `FINDS` in `hub/server.py`.
 - An app that the assistant can use answers `POST /mcp` with its own copy of `server/mcp.py` (run `server/mcp.sh` after a change there) and is in `TOOLS` in `hub/server.py`. It is the
   Model Context Protocol, version 2026-07-28, without streams. A tool that changes something returns `mcp.Change(sentence, do)`: the person sees that sentence, and only their yes does it.
-  Nothing there deletes, overwrites or sends. News asks Claude (`POST api/ask`), since it has the key, and leaves $2 of the month's money for the paper.
+  Nothing there deletes, overwrites or sends. News asks Claude (`POST api/ask`), since it has the key, and leaves $2 of the month's money for the paper. Read JSON from a request with `mcp.parsed`: deep nesting would crash the app.
 - An app that uses Claude answers `GET api/key` with whether it has a key (`set`, and `own` if it was saved on the page), `spent` and `monthly` in dollars, and `trouble`, but never the key.
   `POST api/key` with `key` checks and keeps one, and an empty one removes it. The front page's Settings asks the apps it knows. The key lies in the app's volume, so it is in the encrypted backup too.
 - Files on the Storage Box always belong to root and can't change owner, so whatever writes them must run as root (reading them works for anyone). Databases,

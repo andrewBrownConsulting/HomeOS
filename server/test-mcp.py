@@ -1,5 +1,6 @@
 """Tests for mcp.py. Run: python3 test-mcp.py"""
 import json
+import threading
 import time
 import unittest
 
@@ -82,7 +83,21 @@ class Mcp(unittest.TestCase):
         code, a = ask("tools/call", {"name": "add", "arguments": {"title": "Tea"}}, able={})
         self.assertEqual((code, a["error"]["code"], a["error"]["data"], DONE), (400, -32021, {"requiredCapabilities": {"elicitation": {}}}, ["Tea"]))
 
+    def test_deep_brackets(self):
+        got = []
+        def deep(raw):   # as in an app, where each request has a thread with a small stack
+            t = threading.Thread(target=lambda: got.append(mcp.answer("app", TOOLS, {}, raw)[0]))
+            t.start()
+            t.join()
+        for raw in (b"[" * 65000, b'{"a":' * 13000, b'"\\"' * 20000 + b"[" * 5000, b'"' + b'\\"' * 30000, ("[" * 9000).encode("utf-16")):
+            deep(raw)
+        self.assertEqual((got, mcp.parsed(b'{"a": "[[[\\"' + b"[" * 99 + b'", "b": [1]}')["b"]), ([400] * 5, [1]))
+
     def test_nothing_hidden_in_the_question(self):
+        for hidden in ("a\U000e0101b", "a\u3164b", "a\u2800b", "a\u034fb", "a\u200db@x.org", "0\u200c7", "a\x85b", "a\ufe0fb", "👩\u200d\u200d💻", "👩\u200d"):
+            self.assertNotEqual(mcp.plain(hidden), hidden, ascii(hidden))
+        for fine in ("👩\u200d💻", "❤\ufe0f\u200d🔥", "1\ufe0f\u20e3", "نامه\u200cها", "क्\u200dष", "Zoë 🎉 ☎\ufe0f", "👨\u200d👩\u200d👧", "€5 – “ok”…"):
+            self.assertEqual(mcp.plain(fine), fine, ascii(fine))
         self.assertEqual((mcp.Change("a\u202e\u200bb 👩\u200d💻", None).says, use("look", words="👩\u200d💻")["isError"]), ("ab 👩\u200d💻", False))
 
     def test_sentences_for_the_assistant(self):

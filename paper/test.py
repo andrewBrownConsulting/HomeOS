@@ -422,10 +422,17 @@ class Written(Running):
         for stop in ("max_tokens", "refusal"):
             Claude.say = lambda q: message(blocks, stop)
             self.assertEqual(ask([first])[1], {"error": "unfinished"})
+        for nothing in ([], blocks[:1], [{"type": "text", "text": " "}]):   # Claude can say nothing, and that can't be sent back
+            Claude.say = lambda q: message(nothing, "end_turn")
+            self.assertEqual(ask([first])[1], {"error": "unfinished"})
         for say, why in ((refusal(401, "authentication_error"), "key"), (refusal(529, "overloaded_error"), "busy"), (refusal(400, "invalid_request_error", "Your credit balance is too low"), "credit"), ((0, 0), "away")):
             Claude.say = lambda q: say
             self.assertEqual((ask([first])[1], call("GET", "/api/key")[1]["trouble"]), ({"error": why}, ""))
         Claude.asked.clear()
+        far = {"type": "document", "source": {"type": "url", "url": "https://x.example/long.pdf"}}
+        for block in ({**both[2]["content"][0], "content": [far]}, {**both[2]["content"][0], "content": "None"}, {**both[2]["content"][0], "cache_control": {}}, {"type": "text", "text": "a", "x": 1}, {"type": "text", "text": [far]}):
+            self.assertEqual(ask([*both[:2], {"role": "user", "content": [block]}])[0], 400, block)
+        self.assertEqual(post("/api/ask", tools=tools, messages=[first], deep=eval("[" * 60 + "]" * 60))[0], 400)
         self.assertEqual([ask(m, t)[0] for m, t in (([], tools), (both[:2], tools), ([both[1]], tools), ([first, first, first], tools), ([{**first, "content": "x"}], tools), ([{"role": "system", "content": first["content"]}], tools), ([{**first, "content": [{"type": "image"}]}], tools), ([first], []), ([first], tools * 2), ([first], [{**tools[0], "type": "bash"}]), ([first], [{**tools[0], "name": "a b"}]))], [400] * 11)
         self.assertEqual((call("POST", "/api/ask", {"tools": tools, "messages": [first]}, {})[0], ask([{"role": "user", "content": [{"type": "text", "text": "x" * 2**19}]}])[0], Claude.asked), (403, 413, []))
         self.db("UPDATE settings SET value = json_set(value, '$.sum', 2.95) WHERE name = 'spent'")   # of 5, and 2 are the paper's

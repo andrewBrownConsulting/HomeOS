@@ -884,7 +884,7 @@ class Handler(BaseHTTPRequestHandler):
         """Remembers where he stopped: seconds into an episode, or chapter and letter in a book. A place sent late, with the
         time it was reached, never replaces a newer one: the newer one goes back instead. "now" is the device's own clock, which
         may be wrong, so what counts is how long before that the place was reached."""
-        b, now = json.loads(self.small()), time.time() * 1000
+        b, now = mcp.parsed(self.small()), time.time() * 1000
         when = float(b.get("time", now)) + (now - float(b.get("now", now)))   # in this order, or rounding can lose a millisecond
         if not (math.isfinite(when) and when > 0):
             raise ValueError("bad time")
@@ -918,7 +918,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/upload":
             return self.upload(q)
         elif path == "/api/follow":
-            follow(json.loads(self.small())["feed"])
+            follow(mcp.parsed(self.small())["feed"])
         elif path == "/api/opml":
             found = Outlines(self.small(2**21).decode("utf-8", "replace")).found
             if not found:
@@ -935,7 +935,7 @@ class Handler(BaseHTTPRequestHandler):
                 S["failed"] = []
                 save()
         elif path == "/api/keep":
-            keep = json.loads(self.small())["keep"]
+            keep = mcp.parsed(self.small())["keep"]
             if type(keep) is not int or not 1 <= keep <= 50:
                 raise ValueError("bad number")
             with LOCK:

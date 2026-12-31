@@ -134,6 +134,8 @@ def chat(ask):
     used = {"in": round(u.input_tokens + (u.cache_creation_input_tokens or 0) * 1.25 + (u.cache_read_input_tokens or 0) * .05), "out": u.output_tokens}
     if r.stop_reason not in ("end_turn", "tool_use"):
         return {"error": "unfinished", "used": used, "code": r.stop_reason}
+    if not any(b.type == "tool_use" or b.type == "text" and b.text.strip() for b in r.content):   # it can say nothing at all, and an empty turn can't be sent back
+        return {"error": "unfinished", "used": used, "code": "empty"}
     return {"answer": {"content": [b.to_dict() for b in r.content], "more": r.stop_reason == "tool_use"}, "used": used}
 
 

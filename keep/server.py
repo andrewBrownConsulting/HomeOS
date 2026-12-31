@@ -435,8 +435,13 @@ def save_note(path, base, data):
     return {"saved": heading(data.decode("utf-8-sig", "replace"))[0], "id": path, "open": f"{BASE}/#{quote(path)}"}
 
 
+def close(text):
+    """Without big gaps, which could push the rest of a question out of sight."""
+    return re.sub(r"\n(?:[^\S\n]*\n){2,}", "\n\n", text).strip("\n")
+
+
 def add_note(title, text):
-    title, text = " ".join(title.split()).lstrip("# "), text.strip("\n")
+    title, text = " ".join(title.split()).lstrip("# "), close(text)
     if not title or not text.strip():
         raise mcp.Wrong("A note needs a title and a text.")
     twin = any(t["kind"] == "Note" and t["title"] == title for t in find(title))
@@ -454,7 +459,7 @@ def add_note(title, text):
 def add_to_note(id, text):
     """The number of the version is in the question, so a yes counts only for the note as it was then: after a change it is asked again."""
     past, data = one_note(id)
-    text = text.strip("\n")
+    text = close(text)
     if not text.strip():
         raise mcp.Wrong("There is no text to add.")
     new = data + (b"\n" if data and not data.endswith(b"\n") else b"") + text.encode()

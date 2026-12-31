@@ -1169,7 +1169,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/mcp":
             code, body = mcp.answer("videos", TOOLS, self.headers, raw, (Refused,))
             return self.reply(code, b"" if body is None else body)
-        q = json.loads(raw or b"{}")
+        q = mcp.parsed(raw or b"{}")
         if path == "/api/follow":
             return self.reply(200, follow(str(q["what"])[:500]))
         if path == "/api/search":   # not in the address, so that it stays out of any log

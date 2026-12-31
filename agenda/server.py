@@ -596,7 +596,7 @@ def cut(text, most=200):
 
 def clean(text, lines=False):
     """A text as it is asked and then saved: without characters that can't be seen or turn others round, and without gaps that push the rest out of sight."""
-    text = "".join(c for c in text or "" if c in "\n\t\u200c\u200d" or unicodedata.category(c) not in ("Cc", "Cf"))
+    text = "".join(c for c in mcp.plain(text or "") if c in "\n\t" or unicodedata.category(c) != "Cc")
     return re.sub(r" ?\n ?(\n ?)*", lambda m: "\n" * min(m[0].count("\n"), 2), re.sub(r"[^\S\n]+", " ", text)).strip() if lines else " ".join(text.split())
 
 
@@ -890,7 +890,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, import_(parse_qs(url.query)["to"][0], data))
         work = {"/api/event": save_event, "/api/event/delete": lambda q: delete(q, "calendar"), "/api/person": save_person, "/api/person/delete": lambda q: delete(q, "book"),
                 "/api/calendar": save_calendar, "/api/calendar/delete": lambda q: must(change("DELETE", f"/me/{known(q['id'], 'calendar')}/")), "/api/restore": restore}.get(url.path)
-        q = json.loads(self.body(2**20) or b"{}")
+        q = mcp.parsed(self.body(2**20) or b"{}")
         if not work:
             return self.reply(404, {"error": "Not found"})
         self.reply(200, work(q))

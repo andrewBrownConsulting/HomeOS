@@ -604,6 +604,10 @@ def chat(q):
     for n, m in enumerate(q["messages"]):
         if set(m) != {"role", "content"} or m["role"] != ("assistant" if n % 2 else "user") or not m["content"] or any(b["type"] not in kinds[m["role"]] for b in m["content"]):
             raise ValueError("no such conversation")
+        for b in m["content"] if m["role"] == "user" else ():   # nothing that Claude would fetch, as its size isn't in the money put aside
+            inside = [b] if b["type"] == "text" else b["content"]
+            if set(b) - {"type", "text", "tool_use_id", "content", "is_error"} or any(set(i) != {"type", "text"} or i["type"] != "text" or type(i["text"]) is not str for i in inside):
+                raise ValueError("no such conversation")
     if len(q["messages"]) % 2 == 0:
         raise ValueError("nothing to answer")
     ask = {"tools": q["tools"], "messages": q["messages"]}
@@ -1177,7 +1181,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/mcp":
             code, body = mcp.answer("news", TOOLS, self.headers, raw, (Refused,))
             return self.reply(code, b"" if body is None else body)
-        q = json.loads(raw or b"{}")
+        q = mcp.parsed(raw or b"{}")
         if path == "/api/ask":
             return self.reply(200, chat(q))
         if path == "/api/key":

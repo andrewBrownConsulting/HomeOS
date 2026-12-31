@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import threading
 import time
 import unicodedata
@@ -15,6 +16,8 @@ from urllib.parse import urlsplit
 
 VERSION, META = "2026-07-28", "io.modelcontextprotocol/"
 SECRET, USED, LOCK = os.urandom(32), {}, threading.Lock()
+UNSEEN = re.compile("[\u034f\u115f\u1160\u2800\u3164\ufe00-\ufe0d\uffa0\U000e0100-\U000e01ef\x7f-\x9f]")
+JOINS = re.compile("[\u200c\u200d](?<=[\u0600-\u1fff\u20e3\u2190-\U0010ffff].)(?=[\u0600-\u1fff\u2190-\ufdff\ufe10-\U0010ffff])|[\ufe0e\ufe0f](?<=[\xa9\xae\u2010-\u2060\u2100-\ufdff\ufe10-\U0010ffff].)|\ufe0f(?=\u20e3)")   # where emoji and some scripts need them
 KINDS = {"string": str, "integer": int, "boolean": bool, "array": list}
 
 
@@ -85,7 +88,9 @@ def checked(shape, given):
 
 def plain(says):
     """Without what can't be seen or turns the reading direction: the sentence must show what will really happen. It leaves what joins emoji."""
-    return "".join(c for c in says if unicodedata.category(c) != "Cf" or c in "\u200c\u200d")
+    says = "".join(c for c in says if not UNSEEN.match(c) and (unicodedata.category(c) != "Cf" or c in "\u200c\u200d"))
+    good = {m.start() for m in JOINS.finditer(says)}
+    return "".join(c for n, c in enumerate(says) if c not in "\u200c\u200d\ufe0e\ufe0f" or n in good)
 
 
 def signed(what, until, once):
@@ -136,6 +141,16 @@ def call(tools, params, able, wrong):
     return {"resultType": "complete", "isError": False, "content": [{"type": "text", "text": out if len(out) <= 24000 else out[:24000] + "\n(This was cut off here, because it is too long.)"}]}
 
 
+def parsed(raw):
+    """JSON from a request. Too many brackets inside each other would crash the whole app: a request's own thread has little room for them."""
+    raw, depth = raw if type(raw) is str else bytes(raw).decode(), 0
+    for bracket in re.findall(r"[\[\]{}]", re.sub(r'"(?:[^"\\]|\\.)*+\\?(?:"|\Z)', "", raw, flags=re.S)):
+        depth += 1 if bracket in "[{" else -1
+        if depth > 50:
+            raise ValueError("nested too deeply")
+    return json.loads(raw)
+
+
 def header(headers, name):
     v = headers.get(name)
     if v and v.startswith("=?base64?") and v.endswith("?="):
@@ -153,7 +168,7 @@ def answer(app, tools, headers, raw, wrong=()):
         if (origin := headers.get("Origin")) and urlsplit(origin).netloc.lower() != headers.get("Host", "").lower():
             raise Broken(403, -32600, "Not from this address")
         try:
-            q = json.loads(raw)
+            q = parsed(raw)
         except (ValueError, RecursionError):
             raise Broken(400, -32700, "That isn't JSON") from None
         if type(q) is not dict or q.get("jsonrpc") != "2.0" or type(q.get("method")) is not str or type(q.get("params", {})) is not dict:

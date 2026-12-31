@@ -18,7 +18,7 @@
     #shortcuts h2 { margin: 0 0 12px; font-size: 20px; color: #fff; } #shortcuts dl { margin: 0 0 16px; } #shortcuts dl div { display: flex; align-items: center; gap: 14px; padding: 7px 0; border-top: 1px solid #2a2a36; }
     #shortcuts dt { flex: 0 0 132px; display: flex; flex-wrap: wrap; gap: 4px; } #shortcuts dd { margin: 0; }
     #shortcuts kbd { min-width: 28px; padding: 2px 7px; box-sizing: border-box; border-radius: 7px; background: #2a2a36; font: 600 14px/1.6 system-ui, sans-serif; text-align: center; }
-    #finder { width: min(640px, calc(100vw - 24px)); min-width: 0; max-width: none; height: max-content; max-height: min(720px, calc(100dvh - 24px)); box-sizing: border-box; margin: max(12px, 8vh) auto auto; padding: 0; overflow: hidden; border: 0; border-radius: 20px; background: #1c1c26; color: #fff; font: 16px/1.35 system-ui, -apple-system, Roboto, sans-serif; }
+    #finder { width: min(640px, calc(100vw - 24px)); min-width: 0; max-width: none; height: max-content; max-height: min(720px, calc(100dvh - max(12px, 8vh) - 12px)); box-sizing: border-box; margin: max(12px, 8vh) auto auto; padding: 0; overflow: hidden; border: 0; border-radius: 20px; background: #1c1c26; color: #fff; font: 16px/1.35 system-ui, -apple-system, Roboto, sans-serif; }
     #finder[open] { display: flex; flex-direction: column; } #finder::backdrop { background: #000b; } #finder header { display: flex; flex: none; gap: 8px; padding: 12px; }
     #finder input { flex: 1; min-width: 0; min-height: 48px; margin: 0; padding: 0 14px; box-sizing: border-box; border: 1px solid #6b6b7b; border-radius: 12px; background: #16161d; color: #fff; font: inherit; } #finder button { min-height: 48px; margin: 0; padding: 0 16px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
     #finder section { min-height: 0; overflow-y: auto; padding: 0 12px 12px; } #finder p { margin: 0 20px 10px; color: #b4b4c0; font-size: 14px; } #finder p:empty { display: none; }
@@ -30,8 +30,8 @@
     #talk { min-height: 0; overflow-y: auto; padding: 0 16px 16px; overflow-wrap: anywhere; } #talk > * { margin: 0 0 12px; } #talk > :last-child { margin: 0; } #talk .you { width: fit-content; max-width: 85%; margin-left: auto; padding: 9px 14px; box-sizing: border-box; border-radius: 16px; background: #1e3a8a; white-space: pre-line; } #talk .soft { color: #b4b4c0; font-size: 14px; }
     #talk .says p, #talk .says ul { margin: 0 0 8px; padding: 0; color: #fff; font-size: 16px; line-height: 1.5; } #talk .says ul { padding-left: 20px; list-style: disc; } #talk .says ul + ul { border: 0; } #talk .says li { margin: 0 0 4px; } #talk .says b { display: inline; overflow: visible; white-space: normal; }
     #talk .says a { display: inline; min-height: 0; padding: 0; border-radius: 3px; color: #93c5fd; text-decoration: underline; } #talk .says a:hover, #talk .says a:focus { background: none; }
-    #talk .check { padding: 14px; border-radius: 14px; background: #2a2a36; } #talk .check p { margin: 0 0 12px; color: #fff; font-size: 16px; white-space: pre-line; } #talk .check div { display: flex; flex-wrap: wrap; gap: 8px; } #talk .check button { background: #3b3b4a; } #talk .check .blue { background: #2563eb; }
-    #talk .check small { margin: 0 0 4px; }
+    #talk .check { padding: 14px; border-radius: 14px; background: #2a2a36; } #talk .check p { margin: 0 0 12px; max-height: 24dvh; overflow-y: auto; overscroll-behavior: contain; color: #fff; font-size: 16px; white-space: pre-wrap; } #talk .check p + p { padding: 10px; border-radius: 10px; background: #1a1a22; } #talk .check small + p { font-weight: 600; } #talk .check small + p.long { font-weight: 400; } #talk .check button:disabled { opacity: .5; } #talk .check div { display: flex; flex-wrap: wrap; gap: 8px; } #talk .check button { background: #3b3b4a; } #talk .check .blue { background: #2563eb; }
+    #talk .check small { margin: 0 0 4px; } #talk [hidden] { display: none; }
     #shortcuts button { display: block; min-height: 44px; margin: 0 0 0 auto; padding: 0 18px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }`
   document.head.append(style)
   bar.id = "tabs"; bar.ariaLabel = "HomeOS"
@@ -166,7 +166,7 @@
     const a = make("a", text); a.href = u.href; a.onclick = e => { if (!e.ctrlKey && !e.metaKey && !e.shiftKey) finder.close() }; return a
   }
   function rich(text) {   // the few marks Claude may use. Everything goes in as text
-    const inline = s => s.split(/(\[[^\]\n]+\]\([^)\s]+\)|\*\*[^*\n]+\*\*)/).map(p => { const l = p.match(/^\[([^\]]+)\]\(([^)]+)\)$/); return l ? link(l[1], l[2]) : /^\*\*[^*]+\*\*$/.test(p) ? make("b", p.slice(2, -2)) : p })
+    const inline = s => s.split(/(\*\*(?:[^*\n]|\*(?!\*))+\*\*|\[(?:\\.|[^[\]\\\n]|\[[^[\]\n]*\])+\]\([^)\s]+\))/).map(p => { const l = p.match(/^\[(.+)\]\(([^)\s]+)\)$/); return l ? link(l[1].replace(/\\([[\]])/g, "$1").replaceAll("**", ""), l[2]) : /^\*\*.+\*\*$/.test(p) ? make("b", "", ...inline(p.slice(2, -2))) : p })
     const box = make("div"); let list = null
     for (const l of text.split("\n")) { if (/^\s*[-*] /.test(l)) { if (!list) box.append(list = make("ul")); list.append(make("li", "", ...inline(l.replace(/^\s*[-*] /, "")))) } else { list = null; if (l.trim()) box.append(make("p", "", ...inline(l))) } }
     return box
@@ -175,13 +175,18 @@
     finder.classList.toggle("talks", talking); hits.hidden = talking; talk.hidden = !talking; ask1.textContent = busy ? "Stop" : talking ? "Send" : "Ask"; ask1.hidden = !ASKS; what.placeholder = talking ? "Reply" : ASKS ? "Search or ask" : "Search everything"
     if (!talking) return talk.replaceChildren()
     told.textContent = ""; again.hidden = !!busy
+    const last = chat?.messages.at(-1); if (!busy && !more.length && last && (last.role === "user" || last.content.some(b => b.type === "tool_use"))) more = [Object.assign(make("div", "There is no answer yet."), {className: "soft"}), retry()]   // he left the page meanwhile
     talk.replaceChildren(...(chat?.log || []).map(([kind, text]) => { const e = kind === "says" ? rich(text) : make("div", text); e.className = {you: "you", says: "says"}[kind] || "soft"; return e }), ...more, again); talk.scrollTop = talk.scrollHeight
   }
+  const retry = () => { const b = make("button", "Try again"); b.type = "button"; b.onclick = () => question(true); return b }
   const think = text => { const e = make("div", text); e.className = "soft"; e.setAttribute("role", "status"); draw(e) }
   function consent(where, says, signal) {
     return new Promise((yes, no) => {
-      const box = make("div"), doit = make("button", "Yes, do it"), not = make("button", "No"); box.className = "check"; doit.className = "blue"; doit.type = not.type = "button"; box.setAttribute("role", "group"); box.ariaLabel = "Shall this be done?"
-      box.append(make("small", where), make("p", says), make("div", "", doit, not)); signal.addEventListener("abort", () => no(signal.reason), {once: true}); doit.onclick = () => yes(true); not.onclick = () => yes(false); draw(box); not.focus({preventScroll: true}); talk.scrollTop = talk.scrollHeight
+      const cut = says.indexOf("\n"), parts = (cut < 0 ? [says] : [says.slice(0, cut), says.slice(cut).replace(/^\n+/, "")]).map(t => make("p", t)), shown = performance.now(), read = new Set
+      const box = make("div"), hint = make("small", "Scroll to its end first."), doit = make("button", "Yes, do it"), not = make("button", "No"); box.className = "check"; doit.className = "blue"; doit.type = not.type = "button"; box.setAttribute("role", "group"); box.ariaLabel = "Shall this be done?"
+      box.append(make("small", where), ...parts, hint, make("div", "", doit, not)); parts[0].classList.toggle("long", parts[0].textContent.length > 300)
+      const look = () => { parts.forEach(p => { if (p.scrollHeight - p.clientHeight - p.scrollTop < 8) read.add(p); else p.tabIndex = 0 }); hint.hidden = read.size === parts.length; doit.disabled = !hint.hidden || performance.now() - shown < 700 }   // yes only to what he can have seen, and not by a second tap meant for the last question
+      parts.forEach(p => { p.onscroll = look }); setTimeout(look, 710); doit.disabled = true; signal.addEventListener("abort", () => no(signal.reason), {once: true}); doit.onclick = e => { if (e.detail < 2) yes(true) }; not.onclick = () => yes(false); draw(box); look(); not.focus({preventScroll: true}); box.scrollIntoView({block: box.offsetHeight > talk.clientHeight ? "start" : "nearest"})
     })
   }
   async function use(b, signal) {
@@ -209,9 +214,9 @@
     const calls = last.content.filter(b => b.type === "tool_use"); if (calls.length) chat.messages.push({role: "user", content: calls.map(b => chat.results[b.id] || {type: "tool_result", tool_use_id: b.id, content: [wire("Not done: the person stopped it.")], is_error: true})})
     chat.results = {}
   }
-  const WHY = {nokey: "There is no Claude key yet. Add it in Settings on Home.", key: "Claude didn't accept the key. Look at it in Settings on Home.", credit: "The Claude account has no credit left.", money: "The assistant has used its part of this month's money for Claude. The rest is kept for your newspaper.", busy: "Claude is busy. Try again in a minute.", long: "This chat is full. Start a new one.", unfinished: "Claude couldn't finish that. Try asking in another way."}
-  async function question(retry) {
-    const text = retry ? "" : what.value.trim(); if (busy || !text && !retry) return
+  const WHY = {nokey: "There is no Claude key yet. Add it in Settings on Home.", key: "Claude didn't accept the key. Look at it in Settings on Home.", credit: "The Claude account has no credit left.", money: "What is left of this month's money for Claude is kept for your newspaper.", refused: "This chat can't go on, perhaps because HomeOS was updated meanwhile. Start a new one.", busy: "Claude is busy. Try again in a minute.", long: "This chat is full. Start a new one.", unfinished: "Claude couldn't finish that. Try asking in another way."}
+  async function question(again_) {
+    const text = again_ ? "" : what.value.trim(); if (busy || !text && !again_) return
     stop?.abort(); clearTimeout(wait); enter = false; talking = true; const mine = busy = new AbortController(), signal = mine.signal
     think("Thinking…")
     try {
@@ -237,9 +242,9 @@
       }
       busy = null; save(); draw()
     } catch (e) {
-      busy = null; const stopped = signal.aborted, more = make("button", "Try again"); more.type = "button"; more.onclick = () => question(true)
+      busy = null; const stopped = signal.aborted
       if (!chat) { talking = false; draw(); told.textContent = stopped ? "" : "The assistant can't be reached right now. If you were logged out, reload the page."; return }
-      save(); const note = make("div", stopped ? "Stopped." : WHY[e.message] || "The assistant can't be reached right now. If you were logged out, reload the page."); note.className = "soft"; draw(note, ...stopped || ["nokey", "key", "credit", "money", "long"].includes(e.message) ? [] : [more])
+      save(); const note = make("div", stopped ? "Stopped." : WHY[e.message] || "The assistant can't be reached right now. If you were logged out, reload the page."); note.className = "soft"; draw(note, ...stopped || ["nokey", "key", "credit", "money", "long", "refused"].includes(e.message) ? [] : [retry()])
     }
     if (finder.open && !talk.contains(document.activeElement)) what.focus()
   }

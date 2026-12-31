@@ -162,7 +162,7 @@ def find(text):
 
 
 TOOLS = [mcp.tool("find", "Look in the photos", "The best 8 of the person's photos and videos with all of these words: country, date such as 5 July 2025 or July 2025, file name, description, camera, photo or video. "
-                  "It can't see what is in a picture, and knows no towns.", lambda words: mcp.linked(BASE, find(words)), {"words": mcp.text("A few words", maxLength=100)})]
+                  "It can't see what is in a picture, and knows no towns.", lambda words: mcp.linked(BASE, [{**f, "at": None} for f in find(words)]), {"words": mcp.text("A few words", maxLength=100)})]
 
 
 def warm():   # so that the first search needn't wait for the whole library
@@ -357,7 +357,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(code, b"" if got is None else got)
             return self.handled(use)
         if url.path == "/api/have":
-            return self.handled(lambda: self.reply(200, have(json.loads(body))))
+            return self.handled(lambda: self.reply(200, have(mcp.parsed(body))))
         if not m:
             return self.reply(404, {"error": "Not found"})
 

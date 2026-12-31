@@ -518,6 +518,7 @@ assert server.Store().history == s.history and s.lines == 4
         self.assertEqual(call("GET", "/blob/" + files()["files"][done["id"]]["sum"])[1].decode(), "Shopping list\n\n" + text.strip())
         after = files()
         self.assertEqual((answer()["resultType"], files(), len(after["files"])), ("input_required", after, 2))   # a yes counts once
+        self.assertTrue(asks("add_note", title="Gap", text="a\n  b\n\nc" + "\n \n" * 60 + "d\n")[0].endswith("text:\n\na\n  b\n\nc\n\nd"))   # nothing pushed out of sight
         says, answer = asks("add_note", title="Shopping", text="Bread")
         self.assertEqual(says, "Make a new note called “Shopping”? There is already a note with that name, and it stays as it is. This is its text:\n\nBread")
         more = [asks("add_note", title="Shopping", text=f"Bread {i}")[1] for i in range(4)]
