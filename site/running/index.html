@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HomeOS: what's running and what it costs</title>
+<meta name="description" content="What HomeOS is running today, where it runs, and what it costs each month.">
+<meta name="theme-color" content="#0e2f52">
+<link rel="stylesheet" href="../style.css">
+<style>
+.costs { width: 100%; border-collapse: collapse; margin: 12px 0; }
+.costs th, .costs td { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid currentColor; vertical-align: top; }
+.costs th:last-child, .costs td:last-child { text-align: right; padding-right: 0; white-space: nowrap; }
+.costs tfoot td { font-weight: 600; border-bottom: 0; }
+.costs th, .costs td { border-color: var(--line); }
+.top { display: flex; flex-direction: column; gap: 16px; padding: 40px var(--pad) 32px; }
+h1 { font-size: clamp(34px, 6vw, 60px); line-height: 1.02; }
+.total { font: 700 clamp(26px, 4vw, 38px)/1.1 var(--sg); color: var(--acc); }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="page"><div class="sheet">
+<header class="bar"><span>HOMEOS / RUNNING</span><nav aria-label="Site"><a href="../index.html">About</a> · <a href="../try/index.html">Demo</a> · <a href="https://andrewb.site">andrewb.site</a></nav></header>
+<main id="main">
+<div class="top">
+<p class="lbl">Checked 28 December 2026</p>
+<h1>What's running, and what it costs</h1>
+<p class="total">About €11 a month</p>
+<p>Including 20% VAT, once both Hetzner services are billing. These are list prices, not an invoice.</p>
+</div>
+<div class="depth">
+
+<section id="costs">
+<h2><small>A</small>Monthly costs</h2>
+<table class="costs">
+<thead><tr><th>What</th><th>For</th><th>Before VAT</th></tr></thead>
+<tbody>
+<tr><td>Hetzner CX23 server</td><td>2 CPUs, 4 GB memory, 40 GB disk</td><td>€5.49</td></tr>
+<tr><td>Its IPv4 address</td><td>Lets the server be reached for setup</td><td>€0.50</td></tr>
+<tr><td>Hetzner Storage Box, 1 TB</td><td>Backups, and photo originals later</td><td>€3.20</td></tr>
+<tr><td>Cloudflare</td><td>Login, web address and standby copy, on the free plan</td><td>€0.00</td></tr>
+<tr><td>GitHub</td><td>Code and this site</td><td>€0.00</td></tr>
+<tr><td>Cloud AI</td><td>Switched off, so nothing is spent</td><td>€0.00</td></tr>
+</tbody>
+<tfoot><tr><td colspan="2">Total before VAT</td><td>€9.19</td></tr><tr><td colspan="2">Total with 20% VAT</td><td>€11.03</td></tr></tfoot>
+</table>
+<p>Not counted: electricity for the home server, and the yearly cost of the andrewb.site domain.</p>
+</section>
+
+<section id="running">
+<h2><small>B</small>What's running where</h2>
+<ul class="svc">
+<li><strong>Cloud server</strong><span>New, secured and tested. It will run the photo app. Nothing is live on it yet.</span></li>
+<li><strong>Photo app</strong><span>A small viewer of its own, with Immich hidden behind it to store photos and make previews. A test copy runs on Andy's Mac.</span></li>
+<li><strong>Storage Box</strong><span>Not connected yet. It will hold encrypted nightly backups.</span></li>
+<li><strong>Cloud standby</strong><span>A small copy of HomeOS on Cloudflare that answers when the home server can't. Live, behind a login, with practice replies instead of real AI.</span></li>
+<li><strong>Home server</strong><span>For the house services described on the <a href="../index.html#services">About page</a>.</span></li>
+</ul>
+</section>
+
+<section id="next">
+<h2><small>C</small>Before real photos go on</h2>
+<ol class="list">
+<li>Put the photo app behind the Cloudflare login.</li>
+<li>Connect the Storage Box and finish a first backup.</li>
+<li>Restore that backup to prove it works.</li>
+</ol>
+</section>
+</div>
+</main>
+</div></div>
+</body>
+</html>
