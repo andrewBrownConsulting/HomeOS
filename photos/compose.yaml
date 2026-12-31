@@ -33,6 +33,23 @@ services:
     mem_limit: 2200m   # a 4K video needs about 1 GB for a moment; the rest of the time this sits well under half
     cpus: 1.5
 
+  # Sees what is in a photo, and whose face. The engine keeps the queue and sends it one photo at a time, so a full library
+  # only takes longer. It is capped, goes last when the processor is busy, and lets go of its models after five idle minutes.
+  # Keep its version the same as the engine's. Its models (2 GB on disk) are fetched when first needed.
+  eyes:
+    image: ghcr.io/immich-app/immich-machine-learning:v3.4.3
+    restart: unless-stopped
+    environment:
+      MACHINE_LEARNING_WORKERS: 1
+      MACHINE_LEARNING_REQUEST_THREADS: 1
+      MACHINE_LEARNING_MODEL_INTRA_OP_THREADS: 1
+      MACHINE_LEARNING_MODEL_INTER_OP_THREADS: 1
+      MACHINE_LEARNING_MODEL_TTL: 300
+    volumes: ["models:/cache"]
+    mem_limit: 1300m   # 700 MB does for searches, photos and faces at once, but preparing each model the first time failed with 900
+    cpus: 1
+    cpu_shares: 128
+
   db:
     image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23
     restart: unless-stopped
@@ -47,4 +64,4 @@ services:
     restart: unless-stopped
     healthcheck: { test: "redis-cli ping | grep -q PONG", interval: 5s }
 
-volumes: { state: , library: , db: }
+volumes: { state: , library: , db: , models: }   # models needs no backup: it is fetched again
