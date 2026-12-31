@@ -109,14 +109,14 @@ def read_app(name, private):
     app = load(folder + "/homeos.json")
     need(isinstance(app, dict), f"{name}: homeos.json must be an object")
     keys = {"name", "service", "port", "health", "database", "volumes", "files"}
-    need(keys <= set(app) <= keys | {"exclude", "claude"}, f"{name}: homeos.json needs exactly {', '.join(sorted(keys))} (and may have exclude and claude)")
+    need(keys <= set(app) <= keys | {"exclude", "claude", "asks"}, f"{name}: homeos.json needs exactly {', '.join(sorted(keys))} (and may have exclude, claude and asks)")
     need(type(app.setdefault("claude", False)) is bool, f"{name}: claude must be true or false")
     need(app["name"] == name, f"{name}: homeos.json calls itself {app['name']}")
     need(matches(FOLDER, app["service"]), f"{name}: service must name a compose service")
     need(type(app["port"]) is int and 0 < app["port"] < 65536, f"{name}: port must be a number")
     need(matches(r"/\S*", app["health"]), f"{name}: health must be a path")
     need(app["files"] is None or matches(FOLDER, app["files"]), f"{name}: files must be one plain folder name, or null")
-    for key in ("volumes", "exclude"):
+    for key in ("volumes", "exclude", "asks"):
         need(isinstance(app.setdefault(key, []), list) and all(isinstance(v, str) and v for v in app[key]), f"{name}: {key} must be a list of names")
     need(all(matches(FOLDER, v) for v in app["volumes"]), f"{name}: volumes must be a list of volume names")
     db = app["database"]
@@ -262,6 +262,13 @@ def build(app):
     passes = claude_passes(settings())
     if name in passes:   # what the Claude library looks for
         web["environment"].update(ANTHROPIC_BASE_URL="http://claude:4100", ANTHROPIC_API_KEY=passes[name])
+    for other in settings()["apps"]:   # an app it brings things to, by that one's ordinary door. Without that app it does without
+        if other["name"] in app["asks"] and other["name"] != name:
+            key = other["name"] + "-web"
+            web["networks"][key] = None
+            c["networks"][key] = {"name": other["project"] + "-web", "external": True}
+            word = other["name"].upper().replace("-", "_")
+            web["environment"].update({word + "_URL": f"http://{other['alias']}:{other['port']}{other.get('path', '')}", word + "_HOST": other["host"]})
     if name == "claude":
         web["environment"]["CLAUDE_APPS"] = json.dumps(passes)
         for user in passes:

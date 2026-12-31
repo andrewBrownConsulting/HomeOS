@@ -613,8 +613,140 @@ class Parts(unittest.TestCase):
         self.assertEqual([server.kind_of(d) for d in (JPEG, b"RIFF....WEBP", b"RIFF....WAVE", b"<svg>", b"GIF89a")], ["image/jpeg", "image/webp", None, None, None])
 
 
+class Beside(BaseHTTPRequestHandler):
+    """Plays the voice and the Podcasts app, both at once."""
+    asked, busy, error, says, reads = [], [], "", {}, 0
+
+    def reply(self, code, body, kind="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/sound":
+            return self.reply(200, b"\xff\xfbsound")
+        Beside.reads += 1
+        n = len(next(a[2] for a in reversed(Beside.asked) if a[0] == "/start"))
+        done = Beside.reads > 3
+        self.reply(200, {"busy": not done, "done": min(n, Beside.reads), "of": n, "error": Beside.error if done else "", "starts": [i * 10.0 for i in range(n)] if done else None})
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        path = self.path.split("?")[0]
+        if path == "/start" and Beside.busy:
+            return self.reply(503, {"wait": Beside.busy.pop()})
+        Beside.asked.append((path, self.headers, raw if path.endswith("/own") else json.loads(raw), self.path))
+        Beside.reads = 0 if path == "/start" else Beside.reads
+        self.reply(Beside.says.get(path, 200), {})
+
+    def log_message(self, *args):
+        pass
+
+
+def with_script(q):
+    if "podcast" in q["system"]:
+        return said({"title": "Bridges and tariffs", "parts": [{"name": f"Part {n}", "text": f'It is "part" {n}. ' + "Some plain words to hear now. " * 12} for n in range(5)]}, used=(5000, 2000))
+    return good(q)
+
+
+class Podcast(Running):
+    MONEY = 10
+
+    def start(self, **env):
+        Beside.asked, Beside.busy, Beside.error, Beside.says, Beside.reads, Claude.say = [], [], "", {}, 0, Claude.say if Claude.say is not good else with_script
+        self.env = {"VOICE_URL": f"http://127.0.0.1:{PORT + 6}", "SHELF_URL": f"http://127.0.0.1:{PORT + 6}/shelf", "SHELF_HOST": "shelf.example", "BEAT": "0.05", **env}
+        super().start(**self.env)
+
+    def reached(self, *states):
+        until(lambda: state()["podcast"]["state"] in (*states, "again", "failed"), 60)
+        self.assertIn(state()["podcast"]["state"], states)
+        return state()["podcast"]
+
+    def of(self, path):
+        return [a for a in Beside.asked if a[0] == path]
+
+    def scripts(self):
+        return [q for _, _, q in Claude.asked if q and "podcast" in q["system"]]
+
+    def test_an_episode(self):
+        self.assertEqual(self.reached("ready", "failed"), {"on": True, "state": "ready", "says": "", "working": False})
+        (_, _, spoken, _), = self.of("/start")
+        self.assertEqual((len(spoken), '"' in spoken[0]), (5, False))
+        (_, headers, sound, address), = self.of("/shelf/api/own")
+        about = json.loads(server.parse_qs(server.urlsplit(address).query)["about"][0])
+        self.assertEqual((sound, headers["Host"], headers["X-HomeOS"], about["title"], about["back"]), (b"\xff\xfbsound", "shelf.example", "1", "Bridges and tariffs", False))
+        self.assertEqual(about["chapters"][1], {"start": 10.0, "title": "Part 1"})
+        told = [a[2] for a in self.of("/shelf/api/own/state")]
+        self.assertIn("Writing", told[0]["text"])
+        self.assertTrue(any("Recording" in t["text"] and "%" in t["text"] for t in told))
+        self.assertEqual(told[-1], {"text": "", "working": False, "bad": False})
+        q, = self.scripts()
+        self.assertIn("Your bridge is here", asked_of(q))
+        self.stop(), self.start()
+        time.sleep(1)
+        self.assertEqual((len(self.scripts()), self.of("/start")), (1, []))   # once a day
+
+    def test_the_paper_comes_first(self):
+        """Its own money is never touched: what the month's other papers need stays."""
+        self.reached("ready")
+        now = datetime.now(server.LONDON)
+        self.claude.had(9.9), self.db("DELETE FROM settings WHERE name = 'episode'"), self.stop()
+        self.db("INSERT OR REPLACE INTO settings VALUES ('cost', '5')"), self.start()
+        if (now + timedelta(days=1)).month == now.month:
+            self.assertIn("kept for the paper", self.reached("failed")["says"])
+
+    def test_waiting_for_a_quiet_moment(self):
+        self.stop(), self.db("DELETE FROM settings WHERE name = 'episode'"), self.start()
+        Beside.busy[:] = ["memory", "backup"]
+        self.reached("ready")
+        self.assertTrue(any("quiet moment" in a[2]["text"] for a in self.of("/shelf/api/own/state")))
+
+    def test_the_voice_fails(self):
+        self.reached("ready"), self.stop(), self.db("DELETE FROM settings WHERE name = 'episode'"), self.start()
+        Beside.error = "stopped"
+        self.assertIn("the voice stopped", self.reached("again", "ready")["says"])
+        had = len(self.scripts())
+        for _ in range(2):   # as if ten minutes had passed
+            tries = json.loads(self.db("SELECT value FROM settings WHERE name = 'episode'")[0])["tries"]
+            self.db("UPDATE settings SET value = json_set(value, '$.next', 0) WHERE name = 'episode'")
+            until(lambda: json.loads(self.db("SELECT value FROM settings WHERE name = 'episode'")[0])["tries"] > tries)
+            self.reached("again", "failed")
+        self.assertEqual(self.reached("failed")["working"], False)
+        Beside.error = ""
+        self.assertEqual(post("/api/podcast", on=True)[0], 200)
+        until(lambda: state()["podcast"]["state"] != "failed")
+        self.reached("ready")
+        self.assertEqual(len(self.scripts()), had)   # the script was kept, and paid once
+
+    def test_a_script_that_is_no_use(self):
+        self.reached("ready"), self.stop(), self.db("DELETE FROM settings WHERE name = 'episode'")
+        Claude.say = lambda q: said({"title": "x", "parts": [{"name": "a", "text": "Go to https://example.com now."}]}) if "podcast" in q["system"] else good(q)
+        self.start()
+        self.assertIn("couldn't be used", self.reached("failed")["says"])
+        self.assertEqual(self.of("/start"), [])
+
+    def test_unfollowed_in_podcasts(self):
+        self.reached("ready"), self.stop(), self.db("DELETE FROM settings WHERE name = 'episode'"), self.start()
+        Beside.says["/shelf/api/own"] = 409
+        until(lambda: not state()["podcast"]["on"])
+        Beside.says.clear()
+        post("/api/podcast", on=True)
+        self.reached("ready")
+        self.assertIn("%22back%22%3A+true", self.of("/shelf/api/own")[-1][3])
+
+    def test_off_and_plain(self):
+        self.assertEqual(post("/api/podcast", on="yes")[0], 400)
+        self.reached("ready"), post("/api/podcast", on=False)
+        self.stop(), self.db("DELETE FROM settings WHERE name = 'episode'"), self.start(), time.sleep(1)
+        self.assertEqual((state()["podcast"]["state"], self.of("/start")), ("", []))
+        self.db("UPDATE editions SET kind = 'plain'"), post("/api/podcast", on=True)
+        self.assertIn("Claude couldn't write today's paper", self.reached("skipped")["says"])
+
+
 if __name__ == "__main__":
-    for port, who in ((PORT + 1, Papers), (PORT + 2, Claude)):
+    for port, who in ((PORT + 1, Papers), (PORT + 2, Claude), (PORT + 6, Beside)):
         s = ThreadingHTTPServer(("127.0.0.1", port), who)
         threading.Thread(target=s.serve_forever, daemon=True).start()
     unittest.main()

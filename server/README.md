@@ -41,7 +41,7 @@ What an app gets, and has to live with:
   `false` to leave the key to the browser. The same everywhere: Space or K play and pause, J back, L forward, F full screen, M mute, N next,
   P previous. Left and right seek only while a video is what he looks at. Nothing that deletes, sends or buys gets a key of its own.
 - `FILES_DIR` for its compose file, for example `volumes: ["${FILES_DIR:-./files}:/files"]`.
-- Its published ports are removed, and apps can't reach each other. A compose file that asks for more than an ordinary app needs is
+- Its published ports are removed, and apps can't reach each other, except as under `asks` below. A compose file that asks for more than an ordinary app needs is
   refused: `privileged`, `cap_add`, `devices`, the server's own network, folders, secrets or configs outside its own, or volumes and
   networks from elsewhere.
 - `/status/last-backup` in its web service: a file whose date is the app's last good backup. It isn't there before the first one.
@@ -55,6 +55,8 @@ What an app gets, and has to live with:
   Nothing there deletes, overwrites or sends. News asks Claude (`POST api/ask`), since it has the prompts, and leaves $2 of the month's money for the paper. Read JSON from a request with `mcp.parsed`: deep nesting would crash the app.
 - An app that uses Claude has `"claude": true` in its `homeos.json`. If the app called `claude` is here, it gets that one's address and a pass of its own as `ANTHROPIC_BASE_URL` and
   `ANTHROPIC_API_KEY`, never the key. See `claude/README.md`. The passes are in `private/made/claude-passes.json`.
+- An app that brings things to another one has `"asks": ["shelf"]` in its `homeos.json`. It joins that app's network and gets `SHELF_URL` and `SHELF_HOST`, the name to send as `Host`. It uses the same door as the site, so the other app decides what it takes.
+  Nothing stops the other app from trying our door in return, which answers only to our host name. News does this for its podcast. Keep it rare: every other pair of apps can't reach each other.
 - Files on the Storage Box always belong to root and can't change owner, so whatever writes them must run as root (reading them works for anyone). Databases,
   SQLite included, belong in a volume and never in `files`.
 - SQLite files in volumes are found and copied safely while in use. Any other kind of database must be made safe by the app.

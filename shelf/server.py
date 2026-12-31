@@ -226,7 +226,7 @@ def shelf():
                       "coming": i["id"] in coming, "episodes": episodes})
     return {"books": sorted(books, key=lambda b: -b["used"]), "shows": sorted(shows, key=lambda s: s["title"].lower()), "keep": S["keep"],
             "deleted": sorted(deleted, key=lambda d: -d["until"]), "adding": SCAN.is_set() or SCANNING.is_set(),
-            "waiting": len(S["waiting"]) + bool(S.get("trying")), "failed": S["failed"], "drive": drive()}
+            "making": own_state(), "waiting": len(S["waiting"]) + bool(S.get("trying")), "failed": S["failed"], "drive": drive()}
 
 
 def new():
@@ -420,6 +420,70 @@ def search(words):
              "art": "art/" + art(p)[1] if art(p) else None} for p in found if p.get("feedUrl")]
 
 
+# ---- The one show made here: the News app makes an episode of each day's paper, and brings it
+
+OWN = "Morning News"
+
+
+def own_show(back):
+    """Its show in the engine, made the first time. Once unfollowed it stays away, until it's switched on again in News."""
+    need_drive()
+    had = S.get("own")
+    if had and any(i["id"] == had for i in items("podcasts")) and (back or had not in S["bin"]):
+        bring_back(had)
+        return had
+    if had and not back:
+        raise Sorry(409, "It was unfollowed")
+    folder = f"{FILES}/podcasts/{OWN}"   # the engine takes the name from it. Other shows' folders end in a code, so none has this one
+    os.makedirs(folder, exist_ok=True)
+    shutil.copyfile("/news-cover.jpg", folder + "/cover.jpg")
+    show = engine("POST", "/api/podcasts", {"libraryId": S["podcasts"], "folderId": S["podcasts-folder"], "path": folder,
+        "media": {"metadata": {"title": OWN, "author": "HomeOS", "description": "Your own paper of the day, read aloud.", "language": "en", "type": "episodic"}}})
+    with LOCK:
+        S["own"] = show["id"]
+        save()
+    return show["id"]
+
+
+def own_episode(about, whole):
+    """Files an episode that the News app brought. The same day's twice is the same one, as when it didn't hear our answer."""
+    day, title = about["day"], plain(about["title"], 200)
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d", day) or not title or type(about["back"]) is not bool:
+        raise ValueError("no such episode")
+    marks = [{"start": float(c["start"]), "title": plain(c["title"], 200)} for c in about["chapters"][:100]]
+    if not all(math.isfinite(c["start"]) and c["start"] >= 0 for c in marks):
+        raise ValueError("no such chapters")
+    with open(whole, "rb") as f:
+        if not re.match(rb"ID3|\xff[\xe2-\xff]", f.read(4)):
+            raise Sorry(415, "That isn't an MP3")
+    item = own_show(about["back"])
+    show = engine("GET", f"/api/items/{item}?expanded=1")
+    path = f"{show['path']}/{day}.mp3"
+    mine = lambda s: next((e for e in s["media"]["episodes"] if e["audioFile"]["metadata"]["path"] == path), None)
+    if not mine(show) or not os.path.exists(path):
+        coming = f"{FILES}/.coming-{day}"
+        shutil.copyfile(whole, coming)
+        os.rename(coming, path)   # all at once, so the engine never sees half of it
+        engine("POST", f"/api/items/{item}/scan")
+        show = engine("GET", f"/api/items/{item}?expanded=1")
+    if not (e := mine(show)):
+        os.remove(path)   # or it would come back later, without its name
+        raise Sorry(502, "The engine didn't take the episode")
+    engine("PATCH", f"/api/podcasts/{item}/episode/{e['id']}", {"title": title, "description": plain(about["about"], 1000), "publishedAt": e.get("publishedAt") or int(time.time() * 1000), "chapters": marks})
+    S.pop("making", None)
+    DUE.add(item)
+    forget("podcasts")
+    WAKE.set()
+
+
+def own_state():
+    """How far today's episode is, as the News app last told us. If it stops telling, it stopped."""
+    now = S.get("making")
+    if not now or not now["text"] or S.get("own") in S["bin"] or now["at"] < time.time() - (4 * 3600 if now["working"] else 86400):
+        return None
+    return {k: now[k] for k in ("text", "working", "bad")}
+
+
 def clean(name):
     return re.sub(r"[^\w .,'()&!-]", " ", name).strip(" .")[:80].strip(" .") or "Untitled"
 
@@ -566,6 +630,11 @@ def look_after(item):
     DUE.discard(item)   # first, so a feed that brings the engine down gets one try an hour, not one after another
     if not show:
         return
+    if item == S.get("own"):   # it has no feed. One whose file is lost can't come back
+        for e in lost(show):
+            engine("DELETE", f"/api/podcasts/{item}/episode/{e['id']}")
+            show["media"]["episodes"].remove(e)
+        return clear(show, [])
     mend(show)
     latest = []
     try:
@@ -874,6 +943,19 @@ class Handler(BaseHTTPRequestHandler):
             if os.path.exists(whole):
                 os.remove(whole)
 
+    def own(self, q):
+        """An episode of the show made here, with what is known of it in the address."""
+        size, whole = int(self.headers.get("Content-Length") or 0), f"{PARTS}/{secrets.token_hex(16)}"
+        if not 0 < size <= 50 * 2**20:
+            raise Sorry(413, "Too big")
+        try:
+            self.receive(whole, 0)
+            own_episode(mcp.parsed(q["about"][0].encode()), whole)
+        finally:
+            if os.path.exists(whole):
+                os.remove(whole)
+        self.reply(200, {"ok": True})
+
     def small(self, most=2**16):
         size = int(self.headers.get("Content-Length") or 0)
         if not 0 <= size <= most:
@@ -917,6 +999,11 @@ class Handler(BaseHTTPRequestHandler):
             self.receive(piece(q), int(q["from"][0]))
         elif path == "/api/upload":
             return self.upload(q)
+        elif path == "/api/own":
+            return self.own(q)
+        elif path == "/api/own/state":
+            now = mcp.parsed(self.small())
+            S["making"] = {"text": plain(now["text"], 300), "working": now["working"] is True, "bad": now["bad"] is True, "at": time.time()}
         elif path == "/api/follow":
             follow(mcp.parsed(self.small())["feed"])
         elif path == "/api/opml":

@@ -1,4 +1,5 @@
 """HomeOS Paper: a daily newspaper for one reader, made from the papers' public feeds. Claude picks and writes it; without Claude it is made here from the feeds alone."""
+import contextlib
 import html
 import http.client
 import json
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -22,7 +24,7 @@ from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 import mcp
@@ -46,9 +48,13 @@ ASKS, AHEADS = 3, 20   # times a day "Write today's now" works, and times it wri
 SERVICE = os.environ.get("ANTHROPIC_BASE_URL") or ""   # the Claude service, see claude/README.md. It has the key and counts the money, and ANTHROPIC_API_KEY is only our pass there
 KNOWN, KNOWN_AT = {"set": bool(SERVICE), "since": 0, "spent": 0, "monthly": 5, "trouble": ""}, -9
 # model, tokens in an answer at most, seconds it may take
-JOBS = {"chat": ("claude-opus-5-6", 4000, 120), "ahead": ("claude-opus-5-6", 3000, 60), "sift": ("claude-haiku-5-5", 8000, 240), "write": ("claude-opus-5-6", 16000, 540)}
+JOBS = {"chat": ("claude-opus-5-6", 4000, 120), "ahead": ("claude-opus-5-6", 3000, 60), "podcast": ("claude-opus-5-6", 8000, 240), "sift": ("claude-haiku-5-5", 8000, 240), "write": ("claude-opus-5-6", 16000, 540)}
 SIFT_BYTES = 180_000   # stays below 100,000 tokens, where Haiku's price is five times as much
 WAITS = [float(w) for w in os.environ.get("WAITS", "300 900").split()]   # before asking again, only when it cost nothing
+
+# The podcast: the voice is our own, in voice/. The Podcasts app is another one, which server/homeos lets us reach, and answers only to its own host name
+VOICE, SHELF, SHELF_HOST = (os.environ.get(k) or "" for k in ("VOICE_URL", "SHELF_URL", "SHELF_HOST"))
+BEAT, TRIES, PATIENCE = float(os.environ.get("BEAT", 5)), 3, 3 * 3600   # seconds between two looks at the voice, tries a day, and seconds it waits for a quiet moment
 
 # Each paper: its name, the hosts its articles are on, and its sections: name, address of the feed. The first is its front page.
 PAPERS = {
@@ -973,6 +979,185 @@ def keep_making():
                 NOW.clear()
 
 
+# ---- The podcast
+
+TALK = threading.Event()   # "Try again"
+
+
+class Trouble(Exception):
+    """Why there is no episode, and whether trying again by itself makes sense."""
+
+
+def episode():
+    """Today's episode: how far it is. It's kept, script and all, so that a restart doesn't pay Claude twice."""
+    e = setting("episode", {})
+    return e if e.get("day") == f"{datetime.now(LONDON):%F}" else {}
+
+
+def podcast_on():
+    return bool(VOICE and SHELF) and setting("podcast", True)
+
+
+def ask_shelf(path, data, kind="application/json", seconds=30):
+    r = urllib.request.Request(SHELF + path, data, {"Content-Type": kind, "X-HomeOS": "1", **({"Host": SHELF_HOST} if SHELF_HOST else {})})
+    with urllib.request.urlopen(r, timeout=seconds) as answer:
+        return json.load(answer)
+
+
+def ask_voice(path, body=None, seconds=30):
+    with urllib.request.urlopen(urllib.request.Request(VOICE + path, None if body is None else json.dumps(body).encode()), timeout=seconds) as r:
+        return r.read()
+
+
+WORKING = {"writing": "Writing today's episode", "waiting": "Today's episode is waiting for a quiet moment on the server", "recording": "Recording today's episode", "sending": "Putting today's episode in Podcasts"}
+NO_PODCAST = {"nokey": "this server has no key for Claude", "money": "what's left of this month's money for Claude is kept for the paper", "key": "the key for Claude was refused", "credit": "the Claude account has no credit left", "plain": "Claude couldn't write today's paper", "busy": "Claude was too busy", "away": "Claude couldn't be reached", "refused": "Claude's service refused the request", "unfinished": "Claude didn't finish the script",
+              "nonsense": "Claude's script couldn't be used", "voice": "the voice stopped", "crowded": "the server stayed too busy", "shelf": "Podcasts didn't take it"}
+
+
+def episode_says(e):
+    """The state in words, the same in News and in Podcasts."""
+    if e.get("state") in WORKING:
+        return WORKING[e["state"]] + (f", {e['part']}% done" if e["state"] == "recording" and e.get("part") else "") + "…"
+    if e.get("state") in ("again", "failed", "skipped"):
+        why = NO_PODCAST.get(e.get("why"), "something went wrong")
+        return f"There's no episode today, because {why}." if e["state"] != "again" else f"Today's episode didn't work, because {why}. It tries again at {datetime.fromtimestamp(e['next'], LONDON):%H:%M}."
+    return ""
+
+
+def note_episode(**new):
+    """Keeps how far today's episode is, and tells Podcasts, where it shows too."""
+    e = {**episode(), "day": f"{datetime.now(LONDON):%F}", **new}
+    set_("episode", e)
+    with contextlib.suppress(OSError, ValueError):
+        ask_shelf("/api/own/state", json.dumps({"text": episode_says(e), "working": e["state"] in WORKING, "bad": e["state"] in ("again", "failed", "skipped")}).encode(), seconds=5)
+    return e
+
+
+def leave_for_papers():
+    """Dollars that this month's other papers will need. An episode never takes those."""
+    now = datetime.now(LONDON)
+    days = (now.replace(day=28) + timedelta(days=4)).replace(day=1).date() - now.date()
+    return round(max(0, days.days - 1) * setting("cost", .15) * 1.1, 2)
+
+
+def script(paper, day):
+    """What the voice will say: a title, and parts with a name and a text."""
+    if not service()["set"]:
+        raise Trouble("nokey", False)
+    told = [f"{s['section']}: {s['headline']} | {s['text']} | from {', '.join(dict.fromkeys(x['paper'] for x in s['sources']))}" for s in paper["stories"]] + [f"In brief: {b['text']} | from {', '.join(dict.fromkeys(x['paper'] for x in b['sources']))}" for b in paper["briefs"]]
+    got = paid("podcast", leave=leave_for_papers(), text=f"The paper of {date.fromisoformat(day):%A %-d %B %Y}:\n\n" + "\n\n".join(told))
+    if "answer" not in got:
+        raise Trouble(got["error"], got["error"] in ("busy", "away") and bool(got.get("free")))
+    a = got["answer"]
+    parts = [{"name": plain(html.escape(p["name"]), 60), "text": plain(html.escape(re.sub(r'["“”*_#<>\[\]]', "", p["text"])), 3000)} for p in a["parts"][:20]]
+    parts, words_ = [p for p in parts if p["name"] and p["text"]], sum(len(p["text"].split()) for p in parts)
+    if len(parts) < 3 or not 200 < words_ < 1300 or any(re.search(r"https?:|www\.", p["text"]) for p in parts):
+        raise Trouble("nonsense", False)
+    return {"title": plain(html.escape(a["title"]), 120) or "Your morning news", "parts": parts}
+
+
+def record(e):
+    """The sound, and where each part starts."""
+    until = time.time() + PATIENCE
+    while True:
+        try:
+            ask_voice("/start", [p["text"] for p in e["script"]["parts"]])
+            break
+        except urllib.error.HTTPError as x:
+            if x.code != 503:
+                raise
+            if time.time() > until:
+                raise Trouble("crowded", False) from None
+            if episode().get("state") != "waiting":
+                note_episode(state="waiting")
+            time.sleep(BEAT * 6)
+    note_episode(state="recording", part=0)
+    while True:
+        time.sleep(BEAT)
+        now = json.loads(ask_voice("/state"))
+        if not now["busy"]:
+            break
+        part = 10 * (now["done"] * 10 // max(1, now["of"]))
+        if part != episode().get("part"):
+            note_episode(state="recording", part=part)
+    if now["error"] or len(now["starts"] or ()) != len(e["script"]["parts"]):
+        raise Trouble("voice", True)
+    return ask_voice("/sound", seconds=60), now["starts"]
+
+
+def talk():
+    """Makes today's episode, from the paper that is there, and puts it in Podcasts."""
+    day = f"{datetime.now(LONDON):%F}"
+    e = episode()
+    tries = e.get("tries", 0) + 1
+    try:
+        if not e.get("script"):
+            note_episode(state="writing", tries=tries, why="")
+            e = note_episode(state="writing", script=script(json.loads(db("SELECT paper FROM editions WHERE day = ?", day)[0]["paper"]), day))
+        else:
+            note_episode(state="waiting", tries=tries, why="")
+        try:
+            sound, starts = record(e)
+        except (OSError, ValueError) as x:
+            print("voice:", repr(x), flush=True)
+            raise Trouble("voice", True) from None
+        note_episode(state="sending")
+        said = e["script"]
+        about = {"day": day, "title": said["title"], "about": "Your paper of today, read aloud. AI wrote and read it, so check anything important in the paper itself. The voice is Anna, from Kyutai's Pocket TTS (CC BY 4.0).",
+                 "chapters": [{"start": s, "title": p["name"]} for s, p in zip(starts, said["parts"])], "back": bool(setting("podcast_back", False))}
+        try:
+            ask_shelf("/api/own?" + urlencode({"about": json.dumps(about)}), sound, "audio/mpeg", 180)
+        except urllib.error.HTTPError as x:
+            if x.code != 409:
+                raise
+            set_("podcast", False)   # it was unfollowed there, which says it all
+            return set_("episode", {"day": day, "state": "off"})
+        set_("podcast_back", False)
+        note_episode(state="ready", script=None, at=time.time())
+    except Trouble as x:
+        why, again = x.args
+        note_episode(why=why, **({"state": "again", "next": time.time() + 600} if again and tries < TRIES else {"state": "failed"}))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as x:
+        print("podcast:", repr(x), flush=True)
+        late = isinstance(x, OSError)   # Podcasts didn't answer. Otherwise the script had the wrong shape
+        note_episode(why="shelf" if late else "nonsense", **({"state": "again", "next": time.time() + 600} if late and tries < TRIES else {"state": "failed"}))
+
+
+def talk_due():
+    """Once a day, as soon as Claude's paper is there. One that was cut off by a restart goes on."""
+    if MAKING or not podcast_on():
+        return False
+    e, paper = episode(), db("SELECT kind FROM editions WHERE day = ?", f"{datetime.now(LONDON):%F}")
+    if not paper:
+        return False
+    if paper[0]["kind"] != "claude":
+        if e.get("state") != "skipped":
+            note_episode(state="skipped", why="plain")
+        return False
+    state = e.get("state")
+    return not state or state in WORKING or state == "skipped" or state == "again" and time.time() > e["next"] or state == "failed" and TALK.is_set()
+
+
+def keep_talking():
+    while True:
+        try:
+            TALK.wait(min(PACE * 10, 20))
+            if talk_due():
+                if TALK.is_set() and episode().get("state") == "failed":
+                    set_("episode", {**episode(), "tries": 0})
+                TALK.clear()
+                talk()
+            TALK.clear()
+        except Exception as e:   # tomorrow's must still come
+            print("podcast:", repr(e), flush=True)
+            time.sleep(BEAT)
+
+
+def podcast_state():
+    e = episode()
+    return {"on": podcast_on(), "state": e.get("state", ""), "says": episode_says(e), "working": e.get("state") in WORKING} if VOICE and SHELF else None
+
+
 # ---- For the page
 
 def write_now():
@@ -991,7 +1176,7 @@ def state():
     day, off, asked = f"{datetime.now(LONDON):%F}", set(setting("off", [])), setting("asked", {})
     feeds = {f["key"]: f for f in db("SELECT * FROM feeds")}
     return {"me": setting("me", NOBODY), "time": setting("time", "05:30"), "today": day, "making": MAKING or ("Starting" if NOW.is_set() else ""), "failed": FAILED,
-            "left": ASKS - (asked["times"] if asked.get("day") == day else 0),
+            "podcast": podcast_state(), "left": ASKS - (asked["times"] if asked.get("day") == day else 0),
             "claude": {"spent": round(service()["spent"], 2), "monthly": service()["monthly"], "cost": round(setting("cost", .15), 2)} if service()["set"] else None,
             "editions": [{**e, "lead": e["lead"]} for e in db("SELECT day, at, kind, json_extract(paper, '$.stories[0].headline') AS lead FROM editions ORDER BY day DESC")],
             "papers": [{"id": p, "name": name, "on": p not in off, "sections": [{"id": f"{p}/{s}", "name": label, "on": f"{p}/{s}" not in off, "trouble": feeds.get(f"{p}/{s}", {}).get("fails", 0) > 2} for s, (label, _) in sections.items()]} for p, (name, _, sections) in PAPERS.items()]}
@@ -1145,6 +1330,16 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", q["time"]):
                 raise ValueError("no such time")
             set_("time", q["time"])
+        elif path == "/api/podcast":   # on, off, or try today's again
+            if type(q["on"]) is not bool:
+                raise ValueError("on or off")
+            if q["on"] and not setting("podcast", True):   # also when it was unfollowed in Podcasts: then this brings it back
+                set_("podcast_back", True)
+                if episode().get("state") == "off":
+                    set_("episode", {})
+            set_("podcast", q["on"])
+            if q["on"]:
+                TALK.set()
         elif path == "/api/write":
             write_now()
         else:
@@ -1161,6 +1356,8 @@ if __name__ == "__main__":
     while not db("SELECT count(*) AS n FROM feeds")[0]["n"] >= len(FEEDS):
         time.sleep(.05)
     threading.Thread(target=keep_making, daemon=True).start()
+    if VOICE and SHELF:
+        threading.Thread(target=keep_talking, daemon=True).start()
     print("HomeOS Paper:", f"https://{PUBLIC}" if PUBLIC else "http://localhost:3800", flush=True)
     ThreadingHTTPServer.request_queue_size = 64   # a page of pictures asks for many at once
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", 3800))), Handler).serve_forever()

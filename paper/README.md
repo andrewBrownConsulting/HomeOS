@@ -28,7 +28,16 @@ Without a Claude key it's a plain paper: the papers' own headlines and first wor
   calendar. It's written once for each change, at most 20 times a day, for about a cent, from the same month's money.
 - **Kept**: 60 days of papers, 3 days of news items, all in the volume.
 
+- **The podcast**: once Claude's paper of the day is there, Opus rewrites it as a spoken script of about 700 words, `voice/` reads it aloud, and the episode goes to the Podcasts app as the
+  show "Morning News", with chapters. It needs that app beside it (`SHELF_URL`, which `server/homeos` fills in, as `homeos.json` says `"asks": ["shelf"]`). How far it is, or why there is none, shows under
+  "About me" and in Podcasts. The switch is there too; unfollowing the show turns it off. Its time is the paper's.
+- **The voice** is Anna, from Kyutai's Pocket TTS 4.0.1 (MIT; the model and the voice are CC BY 4.0, so every episode's notes name them), on the server itself: no internet, no account. An episode takes one core about
+  five minutes and 1 GB of memory. So it waits until 1.4 GB is free on the whole server, and doesn't start during the nightly backup. After three hours of waiting it gives up for the day. `paper` needs `1500M` in `settings.json`.
+  A part read far too fast or too slowly, as when words go missing, is read again. What fails is tried three times, ten minutes apart, with the same script, so Claude is paid once.
+
 ## What it costs
+
+The podcast's script is about 5 cents more, by estimate. It is only asked for if this month's other papers can still be paid for after it (`leave_for_papers()`).
 
 About 15 cents a paper, by estimate and not yet by a real bill: under 1 cent for Haiku (some 30,000 tokens in), 5 for Opus to read (about 13,000) and 10 for it to write (about 5,000, thinking
 included). "Write today's now" costs the same again, and works three times a day at most.

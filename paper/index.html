@@ -74,6 +74,7 @@
     </form>
     <section aria-labelledby="papersname"><h2 id="papersname">Papers</h2><p class="soft">A change counts from the next paper on.</p><div id="papers"></div></section>
     <section aria-labelledby="whenname"><h2 id="whenname">When</h2><label class="big" for="time">Start making the paper at</label><p class="soft" id="timehelp">London time. It takes a few minutes. If the server was off, it's made when it is back.</p><input type="time" id="time" aria-describedby="timehelp" required></section>
+    <section aria-labelledby="podname" id="podcast" hidden><h2 id="podname">Podcast</h2><div class="checks" style="padding-left: 0"><label><input type="checkbox" id="podon">Make a podcast of each morning's paper</label></div><p class="soft">It's made as soon as the paper is written, which takes about ten minutes more, and shows up in Podcasts. For another time, change when the paper starts, above.</p><p id="podsays" role="status"></p><div class="line"><button type="button" id="podagain" hidden>Try again</button></div></section>
     <section aria-labelledby="claudename"><h2 id="claudename">Claude</h2><p id="claude"></p></section>
   </div>
 </main>
@@ -248,9 +249,14 @@ async function load(focus) {
     $("reads").textContent = c ? "Claude reads it, with the news, each time it makes the paper." : "It stays on this server."
     $("claude").textContent = c ? `Claude Haiku picks the stories and Claude Opus writes them. The last paper cost about ${money(c.cost)}. This month ${money(c.spent)} of ${money(c.monthly)} is used, and it never goes past that: then the paper is a plain one.` : "There's no key for Claude on this server, so the paper is a plain one: the papers' own headlines and first words, picked by what you wrote above."
     if (!c && $("tabs")) $("claude").append(" ", el("a", {href: "/#settings", textContent: "Add your key in Settings"}), ".")
+    const p = now.podcast; $("podcast").hidden = !p
+    if (p) {
+      $("podon").checked = p.on; $("podagain").hidden = p.state !== "failed" || !p.on; $("podsays").className = p.says && !p.working ? "bad" : ""
+      const says = p.says || (p.state === "ready" ? "Today's episode is in Podcasts." : p.on ? "The next episode comes with the next paper." : ""); if ($("podsays").textContent !== says) $("podsays").textContent = says
+    }
     await show(focus)
   } catch (e) { $("away").textContent = e.message; $("away").hidden = false }
-  pollTimer = setTimeout(load, now?.making || !now?.editions.length ? 3000 : 300000)
+  pollTimer = setTimeout(load, now?.making || now?.podcast?.working || !now?.editions.length ? 3000 : 300000)
 }
 
 // ---- About me
@@ -284,6 +290,8 @@ $("who").onsubmit = e => { e.preventDefault(); attempt(async () => {
   say("Saved. It counts from the next paper on.")
 }) }
 $("time").onchange = () => $("time").value && attempt(async () => { await api("time", {time: $("time").value}); say("Saved.") })
+$("podon").onchange = () => attempt(async () => { try { await api("podcast", {on: $("podon").checked}); say("Saved.") } finally { await load() } })
+$("podagain").onclick = () => attempt(async () => { await api("podcast", {on: true}); say("Trying again."); setTimeout(load, 2000) })
 $("write").onclick = () => $("sure").showModal()
 $("no").onclick = () => $("sure").close()
 $("yes").onclick = () => { $("sure").close(); attempt(async () => { await api("write", {}); await load(); scrollTo(0, 0) }) }

@@ -198,6 +198,17 @@ ok "only opens on this machine" "$(code -H 'Host: evil.example' $U/) $(code -H '
 ok "the engine can't be reached from outside" "$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$(docker compose ps -q shelf-engine)")" "{}"
 ok "the reader page is sealed" "$(curl -s -D - -o /dev/null $U/reader | grep -c "sandbox allow-scripts; script-src 'sha256-[^;]*; style-src 'unsafe-inline'; img-src blob:; font-src blob:; frame-ancestors 'self'")" 1
 
+# The show made here, whose episodes the News app brings.
+own() { curl -s -m 60 -X POST -H 'X-HomeOS: 1' --data-binary "@$1" "$U/api/own?about=$(python3 -c 'import json, sys, urllib.parse as u
+print(u.quote(json.dumps({"day": sys.argv[1], "title": f"The {sys.argv[1]} news", "about": "Read <b>aloud</b>", "back": sys.argv[2] == "true", "chapters": [{"start": 0, "title": "Hello"}, {"start": 30, "title": "Weather"}]})))' "$2" "${3:-false}")"; }
+own "$T/bad.epub" 2027-01-01 >/dev/null
+ok "an episode made here is there, with its name and chapters" "$(own "$T/feeds/1.mp3" 2027-01-01)$(own "$T/feeds/1.mp3" 2027-01-01) $(look '[(e["title"], round(e["long"]), e["about"]) for e in show("Morning News")["episodes"]], show("Morning News")["cover"]') $(curl -s "$U/api/chapters/$(look '"%s/%s" % (show("Morning News")["id"], show("Morning News")["episodes"][0]["id"])')")" '{"ok": true}{"ok": true} ([('"'The 2027-01-01 news', 60, 'Read aloud')], True) "'[{"at": 0, "name": "Hello"}, {"at": 30, "name": "Weather"}]'
+for d in 2 3 4; do own "$T/feeds/$d.mp3" 2027-01-0$d >/dev/null; sleep 1; done
+ok "its old ones go too" "$(soon '[e["title"][12:14] for e in show("Morning News")["episodes"]]' "['04', '03', '02']")" "['04', '03', '02']"
+do_ own/state '{"text":"Recording","working":true,"bad":false}' >/dev/null; x=$(look 's["making"]["text"]'); W=$(look 'show("Morning News")["id"]'); do_ delete/$W '' >/dev/null
+ok "unfollowed, it stays away until it's asked back" "$x $(look 's["making"]') $(own "$T/feeds/5.mp3" 2027-01-05) $(own "$T/feeds/5.mp3" 2027-01-05 true) $(look '"Morning News" in [x["title"] for x in s["shows"]]')" 'Recording None {"error": "It was unfollowed"} {"ok": true} True'
+do_ delete/$W '' >/dev/null; x=
+
 # A 60 MB book in two pieces, the second one sent twice, as after a dropped connection.
 python3 -c 'import os,sys,zipfile;z=zipfile.ZipFile(sys.argv[1]+"/second.epub","a");z.writestr("OEBPS/big.bin",os.urandom(60*10**6));z.close()' "$T"
 P=11111111-2222-4333-8444-555555555555

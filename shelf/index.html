@@ -88,6 +88,7 @@
   <section id="books"><div id="bookgrid"></div><div class="carry" id="booksgone"></div></section>
   <section id="podcasts" hidden>
     <p class="soft" id="waiting" role="status" hidden></p>
+    <p class="soft" id="making" role="status" hidden></p>
     <p class="warn" id="failed" hidden><span></span><button id="seen">OK</button></p>
     <nav class="views" id="views" aria-label="Podcasts"><button id="viewlatest">Latest</button><button id="viewshows">Your shows</button></nav>
     <div id="latest"><div class="carry" id="carry"></div><div class="carry" id="fresh"></div></div>
@@ -199,6 +200,7 @@ function fill() {
   $("bookgrid").replaceChildren(...(shelf.adding ? [el("p", { className: "soft", role: "status", textContent: "Putting new books on the shelf…" })] : []),
     shelf.books.length ? grid : shelf.adding ? "" : empty("No books yet", "Drop EPUB books here, or choose some.", "Choose books", () => $("pick").click()));
   $("waiting").hidden = !shelf.waiting; $("waiting").textContent = `Adding your podcasts: ${shelf.waiting} to go…`;
+  $("making").hidden = !shelf.making; if ($("making").textContent !== (shelf.making?.text || "")) $("making").textContent = shelf.making?.text || ""; $("making").className = shelf.making?.bad ? "warn" : "soft";
   $("failed").hidden = !shelf.failed.length; $("failed").firstChild.textContent = "Couldn't add " + shelf.failed.join("; ") + " ";
   const part = shelf.shows.flatMap(s => s.episodes.filter(e => e.at && !e.done).map(e => [s, e])).sort((a, b) => b[1].used - a[1].used);
   const fresh = shelf.shows.flatMap(s => s.episodes.filter(e => !e.at && !e.done).map(e => [s, e])).sort((a, b) => (b[1].when || 0) - (a[1].when || 0));
@@ -223,6 +225,7 @@ async function load() {
     shelf = got;
     if (!same) draw();
     if (shelf.adding || shelf.waiting || shelf.shows.some(s => s.coming)) loadTimer = setTimeout(load, 3000);
+    else if (shelf.making?.working) loadTimer = setTimeout(load, 10000);
     return true;
   } catch (e) { note(e.message, { action: "Try again", run: () => { $("note").hidden = true; load(); }, stay: true }); }
 }

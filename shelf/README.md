@@ -38,6 +38,9 @@ frame gets the keys instead: it turns pages itself and sends only `close`, `bigg
 **Why our server clears old episodes, and streams files itself.** The engine's own "keep only" setting would delete a
 part-played episode. It also tells files apart by inode number, and a network drive gives those out afresh each time.
 
+**Morning News** is the one show that is made here: the News app brings an episode of each day's paper (`own_episode()`). It has no feed, so an episode whose file is lost doesn't come back. The rest is
+as for any show: how many are kept, places, chapters. Unfollowed, it stays away until it's switched on again in News.
+
 **Chapters** come from the episode's file, else a chapters file its feed points to, else a list of times in its notes. Times
 in notes count only if there are at least two, each on its own line, all rising and within the episode.
 
@@ -57,6 +60,7 @@ Everything the page does is plain HTTP, so an app can do the same, behind the sa
 | `GET /cover/ID` | A book's or show's picture, if its `cover` is true |
 | `POST /api/place/BOOK` | Saves a place in a book: `{"place": "3:1520", "done": 0.4, "time": 1790000000000}` |
 | `POST /api/place/SHOW/EPISODE` | Saves a place in an episode: `{"at": 754.2, "long": 3600, "time": 1790000000000}` |
+| `POST /api/own?about=JSON` | For the News app: an MP3 for its show, with `day`, `title`, `about`, `chapters` (`start`, `title`) and `back` (bring the show back if it was unfollowed; else that is a 409). `POST /api/own/state` with `text`, `working` and `bad` says how far today's is, and comes back as `making` in `/api/shelf`. |
 | `POST /api/delete/ID`, `POST /api/restore/ID` | Deletes a book or unfollows a show, and undoes it. `deleted` says until when it can be undone. |
 
 - `place` is the chapter, counted from 0 in the book's reading order, then the letter in that chapter's text. `done` is how

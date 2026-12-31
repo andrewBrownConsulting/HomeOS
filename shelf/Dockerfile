@@ -6,5 +6,5 @@ ADD --checksum=sha256:5117f4a2a645aeb307bf3b829c575ad58135cc97e75291e594532ab5b5
 RUN cd /lib && for p in epub jszip; do mkdir $p && tar xzf $p.tgz -C $p --strip-components=1 && rm $p.tgz; done \
  && mv epub/dist/epub.min.js epub.js && mv jszip/dist/jszip.min.js jszip.js \
  && mv epub/license epub.license && mv jszip/LICENSE.markdown jszip.license && rm -r epub jszip
-COPY server.py mcp.py index.html reader.html /
+COPY server.py mcp.py index.html reader.html news-cover.jpg /
 CMD ["python", "-u", "/server.py"]

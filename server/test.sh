@@ -123,6 +123,9 @@ except OSError: print(\"no way there\")'"; }
 ok "the app that uses it gets there with its pass, the other doesn't" "$(about alpha) $(about beta)" "False no way there"
 ok "no app gets to where the key is saved" "$(web alpha claude claude.example.com 4000) $(web alpha claude homeos-claude 4000) $(web beta homeos-claude claude.example.com 4000)" "403 403 no way there"
 ok "the apps still can't reach each other" "$(web alpha homeos-beta beta.example.com) $(web beta homeos-alpha alpha.example.com)" "no way there no way there"
+sed 's/}$/, "asks": ["beta"]}/' test/alpha/homeos.json > "$T/server/test/alpha/homeos.json"; R=$(setup)
+ok "an app that brings things to another gets there by its ordinary door" "$(web alpha homeos-beta beta.example.com) $(web alpha homeos-beta evil.example) $(on "docker exec homeos-alpha-web-1 printenv BETA_URL BETA_HOST" | xargs)" "200 403 http://homeos-beta:8000 beta.example.com"
+sed 's/}$/, "claude": true}/' test/alpha/homeos.json > "$T/server/test/alpha/homeos.json"; R=$(setup)
 PASSES=$(on "cat /root/homeos/server/private/made/claude-passes.json"); A=$(ids alpha) C=$(ids claude)
 R=$(setup); ok "the pass stays, and nothing restarts" "$(on "cat /root/homeos/server/private/made/claude-passes.json") $(ids alpha) $(ids claude)" "$PASSES $A $C"
 ok "and only root can read it" "$(on "stat -c '%u %a' /root/homeos/server/private/made/claude-passes.json")" "0 600"

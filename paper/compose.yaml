@@ -6,9 +6,25 @@ services:
     image: homeos-paper
     restart: unless-stopped
     ports: ["127.0.0.1:${PORT:-3800}:3800"]
+    # SHELF_URL is where the Podcasts app is, for the news podcast; server/homeos fills it in too. Without it there is no podcast
     # CLAUDE_URL is where HomeOS's Claude service is (see claude/), and CLAUDE_PASS our pass there. server/homeos fills them in. Without them the paper is made from the feeds alone
-    environment: { BASE_PATH: "${BASE_PATH:-}", ANTHROPIC_BASE_URL: "${CLAUDE_URL:-}", ANTHROPIC_API_KEY: "${CLAUDE_PASS:-}" }
+    environment: { BASE_PATH: "${BASE_PATH:-}", ANTHROPIC_BASE_URL: "${CLAUDE_URL:-}", ANTHROPIC_API_KEY: "${CLAUDE_PASS:-}", VOICE_URL: "http://voice:3900", SHELF_URL: "${SHELF_URL:-}", SHELF_HOST: "${SHELF_HOST:-}" }
     volumes: ["data:/data"]
+    networks: [default, voice]
     mem_limit: 256m
+
+  # Reads the news podcast aloud. No way to the internet, and nothing here is worth keeping. It idles near 15 MB; recording takes about 1 GB for five minutes
+  voice:
+    build: voice
+    image: homeos-paper-voice
+    restart: unless-stopped
+    networks: [voice]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 1300m
+    cpus: 1
+    cpu_shares: 256   # everything else goes first
+
+networks: { default: , voice: { internal: true } }
 
 volumes: { data: }
