@@ -32,6 +32,7 @@ YouTube videos picked for you: from the channels you follow, what you write abou
 - **Comments** are under each video, fetched by the server when you scroll to them, the best first. A time in one, such as 3:21, goes there.
 - **Search** at the top looks through all of YouTube, when you ask and not before. Channels that match come first, each with a Follow button.
 - **The search on every page** asks `GET api/find?q=`: only videos and channels that are here already, by title, channel and Claude's words, never YouTube. `#play/ID` opens a video, `#channel/ID` a channel with its videos.
+- **The assistant on every page** uses `POST mcp` (`mcp.py`, `TOOLS` in `server.py`): it finds what is here, says what there is to watch and which channels are followed, and can follow a channel that is already known, after a yes.
 - **Shortcuts** go through the shared tab bar's `window.keys`, and `?` lists them; without the bar there are none. A click on the video gives the
   keyboard to YouTube's player, so the page takes it back, except from who went in with Tab. YouTube's own buttons, menus and bar still work.
 - **Everything kept** is in one SQLite file in the volume.

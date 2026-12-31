@@ -90,6 +90,9 @@ ok "search: 5 July before 15 and 25 July" "$(hits '5 july 2024')" "many0.png|man
 curl -s -m 20 -X POST -H 'X-HomeOS: 1' $U/api/delete/$F >/dev/null; ok "search: not what is in the bin" "$(find canon) $(code $U/api/photo/$F) $(code $U/api/photo/$P)" "[] 404 404"
 curl -s -m 20 -X POST -H 'X-HomeOS: 1' $U/api/restore/$F >/dev/null; ok "search: and back from it" "$(hits canon open) $(code $U/api/photo/$F)" "#$F 200"
 ok "search: what it finds can be seen" "$(code "$U/$(find canon | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["picture"])')")" 200
+tool() { curl -s -m 20 -X POST ${3:+-H "$3"} -H 'MCP-Protocol-Version: 2026-07-28' -H "Mcp-Method: $1" -H 'Mcp-Name: find' -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":{\"name\":\"find\",\"arguments\":{\"words\":\"$2\"},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}" $U/mcp; }
+ok "the assistant can look, and gets whole addresses" "$(tool tools/list '' 'X-HomeOS: 1' | grep -c '"readOnlyHint": true') $(tool tools/call holiday 'X-HomeOS: 1' | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]; i=json.loads(r["content"][0]["text"])[0]; print(i["kind"], i["open"].split("#")[0])')" "1 Photo ${BASE_PATH:-}/"
+ok "but only from the site" "$(tool tools/list '' | grep -c 'Not available')" 1
 ok "search: only on this machine" "$(code -H 'Host: evil.example' "$U/api/find?q=canon") $(code -H 'Host: evil.example' $U/api/photo/$F)" "403 403"
 if node -e 'require(process.env.PLAYWRIGHT || "playwright")' 2>/dev/null; then node test-page.js $U/ $F $A $V || bad=1; else echo "The page was NOT checked: node or Playwright is missing"; fi
 ok "other sites can't change anything" "$(code -X POST $U/api/delete/$A)" 403

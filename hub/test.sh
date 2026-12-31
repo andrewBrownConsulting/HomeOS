@@ -15,8 +15,8 @@ code() { curl -s -m 10 -H "$H" -o /dev/null -w '%{http_code}' "$@"; }
 get() { curl -s -m 10 -H "$H" $U/api/hub | python3 -c "import json,sys;s=json.load(sys.stdin);print($1)"; }
 ok "the page opens" "$(code $U/)" 200
 ok "every other app is listed, with its address" "$(get '[(a["name"], a["at"]) for a in s["apps"]]')" "[('photos', 'https://pics.example.com/'), ('shelf', '/shelf/'), ('keep', '/notes/'), ('agenda', '/agenda/'), ('chess', '/chess/')]"
-ok "the tabs are this site's own apps" "$(curl -s -H "$H" $U/tabs.js | grep -o 'TABS = .*]], ')" 'TABS = [["Home", "/"], ["What'"'"'s new", "/#whats-new"], ["Books", "/shelf/#books"], ["Podcasts", "/shelf/#podcasts"], ["Notes", "/notes/#"], ["Files", "/notes/#Files/"], ["Calendar", "/agenda/#calendar"], ["Contacts", "/agenda/#contacts"], ["Chess", "/chess/"]], '
-ok "the search asks this site's apps that can answer" "$(curl -s -H "$H" $U/tabs.js | grep -o 'FINDS = .*\], root')" 'FINDS = ["/shelf/", "/notes/", "/agenda/"], ASKS = "", TOOLS = [], root'
+ok "the tabs are this site's own apps" "$(curl -s -H "$H" $U/tabs.js | grep -o 'TABS = .*]], FINDS' | sed 's/FINDS$//')" 'TABS = [["Home", "/"], ["What'"'"'s new", "/#whats-new"], ["Books", "/shelf/#books"], ["Podcasts", "/shelf/#podcasts"], ["Notes", "/notes/#"], ["Files", "/notes/#Files/"], ["Calendar", "/agenda/#calendar"], ["Contacts", "/agenda/#contacts"], ["Chess", "/chess/"]], '
+ok "the search asks this site's apps that can answer" "$(curl -s -H "$H" $U/tabs.js | grep -o 'FINDS = .*\], root')" 'FINDS = ["/shelf/", "/notes/", "/agenda/"], ASKS = "", TOOLS = [["/shelf/", "Books and Podcasts"], ["/notes/", "Notes and Files"], ["/agenda/", "Calendar and Contacts"]], root'
 ok "backed up, and not yet" "$(get '[bool(a["backup"]) for a in s["apps"]]')" "[False, False, True, False, False]"
 ok "memory and disk make sense" "$(get 'all(0 < s[k]["used"] < s[k]["total"] for k in ("memory", "disk"))')" True
 ok "another address is refused" "$(H='Host: evil.example'; code $U/; code $U/api/hub; code $U/tabs.js)" 403403403

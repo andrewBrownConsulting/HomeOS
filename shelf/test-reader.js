@@ -193,7 +193,7 @@ const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
   // Shortcuts, with the shared site's own script
   if (!new URL(url).pathname.slice(1) || !fs.existsSync(hub)) console.log("NOT RUN  shortcuts: they need BASE_PATH and ../hub/tabs.js");
   else {
-    const page = await visit(desk, 0, fs.readFileSync(hub, "utf8")), key = async (...all) => { for (const k of all) { await page.keyboard.press(k); await page.waitForTimeout(300); } };
+    const page = await visit(desk, 0, fs.readFileSync(hub, "utf8").replace("/* finds */ []", '["/shelf/"]')), key = async (...all) => { for (const k of all) { await page.keyboard.press(k); await page.waitForTimeout(300); } };
     const sound = () => page.evaluate(() => [audio.paused, audio.muted, audio.playbackRate, Math.round(audio.currentTime)]), box = () => page.evaluate(() => [$("box").open, size, document.activeElement.name || document.activeElement.tagName]);
     frame = await openBook(page, "A Plain Book"); await page.evaluate(() => { window.told = []; addEventListener("message", e => told.push(...Object.keys(e.data))); });
     const turned = async (...all) => { const was = await frame.evaluate(() => page); await key(...all); return await frame.evaluate(() => page) - was; };

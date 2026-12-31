@@ -12,7 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TABS = {"photos": [("Photos", "")], "shelf": [("Books", "#books"), ("Podcasts", "#podcasts")], "music": [("Music", "")], "watch": [("Videos", "")], "paper": [("News", "")], "keep": [("Notes", "#"), ("Files", "#Files/")],
         "agenda": [("Calendar", "#calendar"), ("Contacts", "#contacts")]}
 FINDS = {"photos", "shelf", "music", "watch", "paper", "keep", "agenda"}   # the apps that answer the search box on every page
-TOOLS = {"paper"}   # the apps that let the assistant do things, over MCP
+TOOLS = {"photos", "shelf", "music", "watch", "paper", "keep", "agenda"}   # the apps that let the assistant do things, over MCP
 FEEDS = {"paper", "watch", "shelf"}   # the apps with new things to show, as in index.html
 RULES = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 

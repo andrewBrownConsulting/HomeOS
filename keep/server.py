@@ -550,7 +550,7 @@ class Handler(BaseHTTPRequestHandler):
     def get(self, path, q):
         if path == "/":
             with open(PAGE, "rb") as f:
-                return self.reply(200, f.read().replace(b"<!-- tabs -->", TABS), "text/html; charset=utf-8", **{"Content-Security-Policy": f"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' {self.headers['Host'] + '/tabs.js' if BASE else ''}; connect-src 'self'; frame-ancestors 'none'"})
+                return self.reply(200, f.read().replace(b"<!-- tabs -->", TABS), "text/html; charset=utf-8", **{"Content-Security-Policy": f"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' {self.headers['Host'] + '/tabs.js' if BASE else ''}; connect-src 'self'; img-src 'self'; frame-ancestors 'none'"})
         if path == "/api/files":
             return self.reply(200, STORE.files(q.get("under", "")))
         if path == "/api/find":

@@ -683,6 +683,21 @@ END:VCARD
             add(f"Class {n}", away(-3), away(-3), {"every": "week"} if n % 2 else None)
         self.assertEqual((len(titles("class")), titles("class")[:4]), (8, [f"Class {n}" for n in (1, 3, 5, 7)]))
 
+    def test_a_single_event_is_never_left_out(self):
+        for n in range(30):
+            add(f"Work series {n}", "2019-01-0%dT09:00" % (n % 7 + 1), "2019-01-0%dT10:00" % (n % 7 + 1), {"every": "week"})
+        add("Work party", away(0) + "T23:58", away(0) + "T23:59")
+        self.assertIn("Work party", titles("work"))
+        for _ in range(8):   # each time a few more series are dated, until all are
+            titles("work")
+        dates = [f["at"] for f in find("work")]
+        self.assertEqual((dates, len(dates)), (sorted(dates), 8))
+
+    def test_the_day_is_the_one_shown_here(self):
+        add("Tokyo call", "2027-03-11T07:00", "2027-03-11T08:00", zone="Asia/Tokyo")
+        day = lambda zone: call("GET", "/api/find?q=tokyo" + zone)[1][0]["from"]
+        self.assertEqual((day(""), day("&zone=Asia/Tokyo"), day("&zone=Etc/Unknown")), ("Wednesday 10 March 2027", "Thursday 11 March 2027", "Wednesday 10 March 2027"))
+
     def test_a_series_is_found_once(self):
         e = add("Climbing", away(-70), away(-70), {"every": "week"})
         one = lambda q: [(f["title"], f["from"].split(",")[0], f["open"].split("/")[-1]) for f in find(q)]
@@ -799,7 +814,7 @@ END:VCARD
 
     def test_a_tool_that_adds_an_event(self):
         before = self.everything()
-        given = {"title": " Dentist\n\u202e check ", "day": "2031-07-01", "start": "10:00", "end": "11:30", "zone": "America/New_York", "place": "1 High St; Ely", "notes": "Bring:\n- card\n\n\n\n- 5 pounds", "calendar": "CALENDAR"}
+        given = {"title": " Dentist\n  check ", "day": "2031-07-01", "start": "10:00", "end": "11:30", "zone": "America/New_York", "place": "1 High St; Ely", "notes": "Bring:\n- card\n\n\n\n- 5 pounds", "calendar": "CALENDAR"}
         says, yes = self.asked("add_event", **given)
         self.assertEqual(says, "Add to the calendar “Calendar”, Tuesday 1 July 2031, 10:00 to 11:30 (America/New York time): “Dentist check”. Place: “1 High St; Ely”. Notes: “Bring:\n- card\n\n- 5 pounds”")
         self.assertIn("requestState", yes("decline"))

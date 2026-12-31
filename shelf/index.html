@@ -301,7 +301,7 @@ addEventListener("message", e => {
   else if (m.close) $("box").close();
   else if (m.bigger) resize(10);
   else if (m.smaller) resize(-10);
-  else if (m.help) document.querySelector("#tabs button")?.click();
+  else if (m.help) document.querySelector("#tabs .keys")?.click();
   else if (Array.isArray(m.contents)) {
     open.contents = m.contents.slice(0, 2000).map(c => ({ label: String(c.label), link: String(c.link), chapter: Number(c.chapter) }));
     $("contents").replaceChildren(...(open.contents.length ? open.contents.map((c, i) => new Option(c.label, i)) : [new Option("Contents")]));

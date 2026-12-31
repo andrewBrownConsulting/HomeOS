@@ -15,10 +15,12 @@ import xml.etree.ElementTree as ET
 from base64 import b64encode
 from hashlib import sha256
 from collections import Counter, OrderedDict, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
+
+import mcp
 
 DATA = os.environ.get("DATA", "/data")
 BASE = os.environ.get("BASE_PATH", "")   # such as "/videos", when it shares its site with other apps
@@ -1014,6 +1016,68 @@ def look_for(words):
     return {**got, "videos": [{**v, "liked": marks.get(v["id"], {}).get("liked", 0), "watched": marks.get(v["id"], {}).get("watched", 0)} for v in got["videos"]]}
 
 
+# ---- For the assistant on every page, by mcp.py
+
+def fitting(found, most):
+    """As many of these as fit in so many bytes, and how many were left out."""
+    kept = []
+    for f in found:
+        most -= len(json.dumps(f, ensure_ascii=False).encode()) + 2
+        if most < 0:
+            break
+        kept.append(f)
+    return kept, len(found) - len(kept)
+
+
+def find_known(words):
+    return [{**f, **({"id": f["open"].split("#channel/")[1]} if f["kind"] == "Channel" else {})} for f in mcp.linked(BASE, find(words))]
+
+
+def to_watch():
+    s, most = state(12), 10
+    videos = s["going"][:most] + s["best"]
+    about = {v["id"]: v["about"] for v in db(f"SELECT id, about FROM videos WHERE id IN ({','.join('?' * len(videos))})", *(v["id"] for v in videos))}
+    clock = lambda seconds: str(timedelta(seconds=int(seconds)))
+    def show(v, **more):
+        what = (v["what"] or about.get(v["id"]) or "")[:150]
+        return {"title": v["title"], "channel": v["name"], **more, **({"about": what} if what else {}), "open": f"{BASE}/#play/{v['id']}"}
+    middle, _ = fitting([show(v, stopped_at=clock(v["place"]), length=clock(v["length"])) for v in s["going"][:most]], 3500)
+    best, _ = fitting([show(v, **({"length": "a YouTube Short"} if v["short"] else {})) for v in s["best"]], 4000)
+    return {"in_the_middle": middle, "suggested": best, "left_out": {"in_the_middle": len(s["going"]) - len(middle), "suggested": "more on the page" if s["more"]["best"] or len(best) < len(s["best"]) else 0},
+            **({"note": "The first videos are still on their way."} if s["loading"] else {})}
+
+
+def following():
+    channels = db("SELECT id, name FROM channels WHERE followed ORDER BY name COLLATE NOCASE")
+    kept, left = fitting([{"name": c["name"], "open": f"{BASE}/#channel/{c['id']}"} for c in channels], 7500)
+    if left:   # then only their names, which find turns into addresses: rather all channels than all fields
+        kept, left = fitting([c["name"] for c in channels], 7500)
+    return {"count": len(channels), "channels": kept, "left_out": left}
+
+
+def follow_channel(id):
+    def check():
+        found = db("SELECT name, followed FROM channels WHERE id = ? AND (followed OR starter OR good) AND name != ''", id)
+        if not found:
+            raise mcp.Wrong("Videos doesn't know a channel with that id. Use an id that find gives. Other channels can be added on the page, under Channels.")
+        if found[0]["followed"]:
+            raise mcp.Wrong(f"{found[0]['name']} is followed already.")
+        if db("SELECT count(*) AS n FROM channels WHERE followed")[0]["n"] >= FOLLOWS:
+            raise mcp.Wrong(f"That's {FOLLOWS} channels, the most it can follow.")
+        return found[0]["name"]
+    def do():
+        check()
+        got = follow(id)
+        return {"following": got["name"], "open": f"{BASE}/#channel/{got['id']}", **({"note": "Its videos come when YouTube gives them."} if "waiting" in got else {})}
+    return mcp.Change(f"Follow the YouTube channel “{check()}” in Videos. Its new videos will be listed under Newest, and suggested more often under For you.", do)
+
+
+TOOLS = [mcp.tool("find", "Look in Videos", "Finds videos and channels that the app already has, 8 at most. It doesn't search YouTube. All the words must be in the title, channel or summary. Channels have an id, for follow_channel.", find_known, {"words": mcp.text("A few words", maxLength=100)}),
+         mcp.tool("to_watch", "What to watch", "Videos begun but not finished, the last one first, and about 12 suggested now, the best first. Times are h:mm:ss. The length is only known of those begun.", to_watch),
+         mcp.tool("following", "Channels followed", "The YouTube channels the person follows, by name. If there are very many, only their names.", following),
+         mcp.tool("follow_channel", "Follow a channel", "Follows a YouTube channel that the app already knows.", follow_channel, {"id": mcp.text("The channel's id, from find", maxLength=24)}, changes=True)]
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 120
@@ -1101,7 +1165,11 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 <= size <= 2**16:
             self.close_connection = True
             return self.reply(413, {"error": "Too big"})
-        path, q = urlsplit(self.path).path, json.loads(self.rfile.read(size) or b"{}")
+        path, raw = urlsplit(self.path).path, self.rfile.read(size)
+        if path == "/mcp":
+            code, body = mcp.answer("videos", TOOLS, self.headers, raw, (Refused,))
+            return self.reply(code, b"" if body is None else body)
+        q = json.loads(raw or b"{}")
         if path == "/api/follow":
             return self.reply(200, follow(str(q["what"])[:500]))
         if path == "/api/search":   # not in the address, so that it stays out of any log

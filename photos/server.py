@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import mcp
+
 ENGINE, STATE = os.environ.get("ENGINE", "immich:2283"), "/state/engine.json"
 PUBLIC = os.environ.get("PUBLIC_HOST")  # set only on the server, where the tunnel refuses anyone without a Cloudflare login
 BASE = os.environ.get("BASE_PATH", "")   # such as "/photos", when it shares its site with other apps
@@ -157,6 +159,10 @@ def find(text):
         return not title.startswith(q), " " + q not in title, sum(" " + p not in " " + words for p in parts), -at, hit[0]
     return [{"title": title, "from": of, "kind": "Video" if video else "Photo", "at": at, "picture": "thumb/" + id_, "open": "#" + id_}
             for id_, (_, at, title, of, video) in heapq.nsmallest(8, (i for i in look() if all(p in i[1][0] for p in parts)), key=best)]
+
+
+TOOLS = [mcp.tool("find", "Look in the photos", "The best 8 of the person's photos and videos with all of these words: country, date such as 5 July 2025 or July 2025, file name, description, camera, photo or video. "
+                  "It can't see what is in a picture, and knows no towns.", lambda words: mcp.linked(BASE, find(words)), {"words": mcp.text("A few words", maxLength=100)})]
 
 
 def warm():   # so that the first search needn't wait for the whole library
@@ -345,6 +351,11 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/upload":
             return self.handled(lambda: self.upload(parse_qs(url.query)))
         body = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 2**16))
+        if url.path == "/mcp":
+            def use():
+                code, got = mcp.answer("photos", TOOLS, self.headers, body)
+                self.reply(code, b"" if got is None else got)
+            return self.handled(use)
         if url.path == "/api/have":
             return self.handled(lambda: self.reply(200, have(json.loads(body))))
         if not m:

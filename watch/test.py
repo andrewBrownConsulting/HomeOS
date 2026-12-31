@@ -80,7 +80,7 @@ def call(method, path, body=None, headers=None):
     r = c.getresponse()
     data = r.read()
     c.close()
-    return r.status, json.loads(data) if r.headers["Content-Type"] == "application/json" else data, r.headers
+    return r.status, json.loads(data) if data and r.headers["Content-Type"] == "application/json" else data, r.headers
 
 
 post = lambda path, **body: call("POST", path, body)[:2]
@@ -350,6 +350,92 @@ class Running(unittest.TestCase):
         self.assertEqual(call("GET", "/api/channel/" + b, headers={"Host": "evil.example"})[0], 403)
         self.stop(), self.start(PUBLIC_HOST="watch.example")
         self.assertEqual([call("GET", "/api/find?q=wool", headers={"Host": h})[0] for h in ("watch.example", "localhost")], [200, 403])
+
+    def rpc(self, method, headers=None, able=None, **params):
+        params["_meta"] = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {"elicitation": {}} if able is None else able}
+        return call("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+                    {"X-HomeOS": "1", "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method, **({"Mcp-Name": params["name"]} if "name" in params else {})} if headers is None else headers)[:2]
+
+    def use(self, name, given=None, **more):
+        """What a tool gives, or the sentence that says why not."""
+        r = self.rpc("tools/call", name=name, arguments=given or {}, **more)[1]["result"]
+        return r if r["resultType"] == "input_required" else r["content"][0]["text"] if r["isError"] else json.loads(r["content"][0]["text"])
+
+    def test_tools_that_look(self):
+        a, b, use = chan("a"), chan("b"), self.use
+        until(lambda: not state()["loading"])
+        self.assertEqual(use("following"), {"count": 0, "channels": [], "left_out": 0})
+        SAY["/www.youtube.com/feeds/videos.xml?channel_id=" + a] = 200, "text/xml", feed(a, "Café Zoë", [(vid(i), f"Knitting part {i}", "All about wool. " * 30, i + 1, i == 5) for i in range(9)])
+        SAY["/www.youtube.com/feeds/videos.xml?channel_id=" + b] = 200, "text/xml", feed(b, "Second", [(vid("b", i), f"Boats {i} " + "é" * 180, "ü" * 400, i + 1, False) for i in range(30)])
+        follow(a), follow(b)
+        post("/api/place", video=vid(2), place=754, length=4000), post("/api/mark", video=vid(3), liked=-1)
+        kept = lambda: [self.db(f"SELECT count(*) FROM {t}")[0] for t in ("channels", "marks", "places", "settings", "transcripts")]
+        asked, before = len(ASKED), kept()
+        listed = self.rpc("tools/list")[1]["result"]["tools"]
+        self.assertEqual([(t["name"], t["annotations"]["readOnlyHint"]) for t in listed], [("find", True), ("to_watch", True), ("following", True), ("follow_channel", False)])
+        found = use("find", {"words": "zoe"})
+        self.assertEqual((found[0], len(found)), ({"title": "Café Zoë", "kind": "Channel", "from": "You follow it", "open": f"{BASE}/#channel/{a}", "id": a}, 8))
+        self.assertEqual((found[1]["open"], set(found[1])), (f"{BASE}/#play/{vid(0)}", {"title", "kind", "from", "when", "open"}))
+        self.assertEqual(use("find", {"words": "nothing like it"}), [])
+        got = use("to_watch")
+        self.assertEqual(got["in_the_middle"], [{"title": "Knitting part 2", "channel": "Café Zoë", "stopped_at": "0:12:34", "length": "1:06:40", "about": ("All about wool. " * 30)[:150], "open": f"{BASE}/#play/{vid(2)}"}])
+        shown = {v["open"][-11:] for v in got["suggested"]}
+        self.assertTrue(shown and shown <= {v["id"] for v in state(12)["best"]} and not shown & {vid(2), vid(3)}, got)
+        self.assertEqual(got["left_out"], {"in_the_middle": 0, "suggested": "more on the page"})
+        self.assertEqual(use("following"), {"count": 2, "channels": [{"name": "Café Zoë", "open": f"{BASE}/#channel/{a}"}, {"name": "Second", "open": f"{BASE}/#channel/{b}"}], "left_out": 0})
+        for name, given, says in (("find", {}, "Missing: words."), ("find", {"words": 1}, "type string"), ("find", {"words": "x" * 101}, "too long"), ("to_watch", {"count": 5}, "There is no 'count'"), ("following", {"x": 1}, "There is no 'x'")):
+            self.assertIn(says, use(name, given))
+        self.assertEqual((self.rpc("tools/call", name="unfollow", arguments={})[0], self.rpc("tools/list", {})[0], self.rpc("tools/list", {"X-HomeOS": "1", "Host": "evil.example"})[0]), (400, 403, 403))
+        self.assertEqual((call("POST", "/mcp", {"jsonrpc": "2.0", "method": "notifications/x"})[:2], post("/mcp", x="x" * 70000)[0]), ((202, b""), 413))
+        self.assertEqual((len(ASKED), kept()), (asked, before))   # nothing asked, nothing changed
+        for i in range(12):
+            post("/api/place", video=vid("b", i), place=60, length=600)
+        size = lambda x: len(json.dumps(x, ensure_ascii=False).encode())
+        got = use("to_watch")
+        self.assertEqual(len(got["in_the_middle"]) + got["left_out"]["in_the_middle"], 13)
+        self.assertLess(size(got), 8192)
+        with contextlib.closing(sqlite3.connect(self.dir.name + "/watch.db", timeout=10)) as c:
+            c.executemany("INSERT INTO channels (id, name, followed, good, due) VALUES (?, ?, 1, 1, 1e12)", [(chan(f"many {i}"), f"Channel number {i}") for i in range(290)])
+            c.commit()
+        got = use("following")
+        self.assertEqual((got["count"], len(got["channels"]), got["left_out"], got["channels"][0]), (292, 292, 0, "Café Zoë"))
+        self.assertLess(size(got), 8192)
+        self.db("UPDATE channels SET name = name || ' ' || hex(zeroblob(40)) WHERE name LIKE 'Channel number%'")
+        got = use("following")
+        self.assertEqual(len(got["channels"]) + got["left_out"], 292)
+        self.assertTrue(got["left_out"] and size(got) < 8192)
+
+    def test_the_tool_that_follows(self):
+        use, (id_, name) = self.use, next((i, c["name"]) for i, c in server.STARTERS.items() if c["name"] == "J. Kenji López-Alt")
+        until(lambda: not state()["loading"])
+        followed = lambda: self.db("SELECT id FROM channels WHERE followed")
+        given = {"id": next(f for f in use("find", {"words": "lopez-alt"}) if f["kind"] == "Channel")["id"]}
+        self.assertEqual(given, {"id": id_})
+        asked = len(ASKED)
+        for bad in (chan("stranger"), "@some.one", "", "' OR 1=1 --"):
+            self.assertIn("doesn't know a channel", use("follow_channel", {"id": bad}))
+        self.assertIn("Missing", use("follow_channel"))
+        self.assertIn("too long", use("follow_channel", {"id": "https://www.youtube.com/@some.one"}))
+        self.assertEqual(self.rpc("tools/call", able={}, name="follow_channel", arguments=given)[0], 400)   # a client that can't ask him
+        r = use("follow_channel", given)
+        self.assertEqual(r["inputRequests"]["yes"]["params"]["message"], f"Follow the YouTube channel “{name}” in Videos. Its new videos will be listed under Newest, and suggested more often under For you.")
+        yes = lambda r, action="accept": {"requestState": r["requestState"], "inputResponses": {"yes": {"action": action}}}
+        self.assertEqual((use("follow_channel", given, **yes(r, "decline"))["resultType"], followed()), ("input_required", []))
+        other = next(i for i in server.STARTERS if i != id_)
+        self.assertEqual((use("follow_channel", {"id": other}, **yes(r))["resultType"], followed()), ("input_required", []))   # a yes is only to what was asked
+        self.assertEqual((use("follow_channel", given, **yes(r)), followed()), ({"following": name, "open": f"{BASE}/#channel/{id_}"}, [id_]))
+        for again in (yes(r), {}):
+            self.assertEqual(use("follow_channel", given, **again), f"{name} is followed already.")
+        post("/api/unfollow", id=id_)
+        self.assertEqual((use("follow_channel", given, **yes(r))["resultType"], followed()), ("input_required", []))   # that yes was used
+        r = use("follow_channel", given)
+        post("/api/follow", what=id_)   # meanwhile, on the page
+        self.assertEqual((use("follow_channel", given, **yes(r)), followed()), (f"{name} is followed already.", [id_]))
+        self.assertEqual(len(ASKED), asked)   # all of it was here already
+        with contextlib.closing(sqlite3.connect(self.dir.name + "/watch.db", timeout=10)) as c:
+            c.executemany("INSERT INTO channels (id, name, followed, good, due) VALUES (?, ?, 1, 1, 1e12)", [(chan(f"many {i}"), f"Many {i}") for i in range(server.FOLLOWS)])
+            c.commit()
+        self.assertIn("the most it can follow", use("follow_channel", {"id": other}))
 
     def test_carrying_on(self):
         follow(chan("a"))

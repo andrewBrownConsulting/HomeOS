@@ -112,7 +112,7 @@ def nearest(text, versions, now, last):
             if ahead := plain_ones(query.between(*(datetime.fromtimestamp(min(last, now), UTC) + n * DAY for n in (-days, 1)))):
                 break
         found += ahead
-    found = [{"title": str(e.get("SUMMARY", "")), "place": str(e.get("LOCATION", "")), "at": at(e) if series else None, "day": wall(e["DTSTART"].dt).date(),
+    found = [{"title": str(e.get("SUMMARY", "")), "place": str(e.get("LOCATION", "")), "at": at(e) if series else None, "day": wall(e["DTSTART"].dt).date(), "zoned": bool(getattr(e["DTSTART"].dt, "tzinfo", None)),
               "start": moment(e["DTSTART"].dt), "end": moment(ends(e))} for e in found]
     return min((e for e in found if e["end"] >= now), key=lambda e: e["start"], default=None) or max(found, key=lambda e: e["start"], default=None)
 

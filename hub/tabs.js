@@ -9,7 +9,7 @@
     #tabs a:hover { color: #fff; }
     #tabs a[aria-current] { color: #fff; box-shadow: inset 0 -3px #3b82f6; }
     #tabs :focus-visible { outline: 3px solid #93c5fd; outline-offset: -4px; } #tabs :focus { scroll-margin: 0; }
-    #tabs span { position: sticky; right: 0; flex: none; display: flex; margin: 0 0 0 auto; background: #16161d; }
+    #tabs span { position: sticky; right: calc(-1 * max(10px, env(safe-area-inset-left))); padding-right: max(10px, env(safe-area-inset-left)); flex: none; display: flex; margin: 0 0 0 auto; background: #16161d; }
     #tabs button { display: grid; place-items: center; width: 44px; height: 51px; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: #16161d; color: #b4b4c0; font: inherit; cursor: pointer; }
     #tabs button:hover { color: #fff; } #tabs svg { width: 21px; height: 21px; margin: 0; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; } @media not (any-pointer: fine) { #tabs .keys { display: none; } }
     :where(:focus-visible) { outline: 3px solid #93c5fd; outline-offset: 2px; } :where(:focus) { scroll-margin: 8px; }
@@ -136,7 +136,7 @@
     const soon = setTimeout(draw, 500)
     await Promise.all(FINDS.map(async at => {
       try {
-        const r = await fetch(at + "api/find?q=" + encodeURIComponent(text), {signal: AbortSignal.any([mine.signal, AbortSignal.timeout(10000)])})
+        const r = await fetch(at + "api/find?" + new URLSearchParams({q: text, zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"}), {signal: AbortSignal.any([mine.signal, AbortSignal.timeout(10000)])})
         if (r.redirected || !r.ok) throw 0
         const list = await r.json(); if (list.length) ready.push([at, list])
       } catch { silent.push(at) }
@@ -249,7 +249,7 @@
   function seek() { if (finder.open) return what.select(); document.body.append(finder); finder.showModal(); if (!busy) draw(); what.focus(); what.select(); if (what.value) find() }
   finder.id = "finder"; finder.ariaLabel = "Search everything"; what.type = "text"; what.enterKeyHint = "search"; what.autocomplete = "off"; what.spellcheck = false; what.maxLength = ASKS ? 2000 : 100; what.ariaLabel = "Search everything"; told.setAttribute("role", "status")
   what.setAttribute("autocapitalize", "off"); close.type = glass.type = "button"; close.onclick = () => finder.close(); finder.append(make("header", "", what, ask1, close), told, hits, talk); draw()
-  what.oninput = () => { enter = false; clearTimeout(wait); wait = setTimeout(find, 200) }; finder.onclose = () => { stop?.abort(); clearTimeout(wait) }
+  what.oninput = () => { enter = false; clearTimeout(wait); wait = setTimeout(find, 200) }; finder.onclose = () => { stop?.abort(); clearTimeout(wait); enter = false }
   finder.onclick = e => { const r = at(finder); if (e.target === finder && (e.clientY > r.bottom || e.clientY < r.top || e.clientX < r.left || e.clientX > r.right)) finder.close() }
   finder.onkeydown = e => {   // the app must not act on keys meant for this
     e.stopPropagation(); if (e.isComposing) return

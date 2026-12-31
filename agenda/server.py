@@ -12,7 +12,7 @@ import threading
 import time
 import unicodedata
 from contextlib import contextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from xml.sax.saxutils import escape
@@ -362,9 +362,19 @@ def persons():
 NEAREST = {}   # {(calendar, file, ETag, the versions that match): when that is next}
 
 
-def find(text):
+def find(text, zone="Europe/London"):
+    try:
+        zone = ZoneInfo(zone)
+    except (ValueError, KeyError, OSError):   # a browser may not say, or make one up
+        zone = ZoneInfo("Europe/London")
+
+    def hit(e, name, file):
+        over, day = e["end"] < now, datetime.fromtimestamp(e["start"], zone).date() if e["zoned"] else e["day"]   # the day as the page shows it here
+        return ((not simple(e["title"]).startswith(q), over, 1, -e["start"] if over else e["start"]),
+                {"title": e["title"] or "No title", "from": f"{day:%A} {day.day} {day:%B} {day.year}" + (", " + " ".join(e["place"].split())[:100] if e["place"].strip() else ""),
+                 "kind": "Event", "at": int(e["start"]), "picture": None, "open": "/".join(["#calendar", quote(name, safe=""), quote(file, safe="")] + ([e["at"]] if e["at"] else []))})
     q = simple(text.strip()[:100])
-    parts, now, found, maybe, best = q.split(), time.time(), [], [], lambda hit: hit[0]
+    parts, now, found, once, series, best = q.split(), time.time(), [], [], [], lambda hit: hit[0]
     if not parts:
         return []
     fits = lambda words: all(p in words for p in parts)
@@ -377,21 +387,36 @@ def find(text):
                                  "picture": f"photo?book={quote(name, safe='')}&name={quote(file, safe='')}&v={quote(i['etag'], safe='')}" if i["photo"] else None, "open": f"#contacts/{quote(name, safe='')}/{quote(file, safe='')}"}))
             elif which := tuple(n for n, w in enumerate(i["words"] if i["repeats"] else i["words"][:1]) if fits(w)):
                 over = i["to"] < now
-                maybe.append(((not i["words"][which[0]].startswith(q), over, 1, -i["to"] if over else max(i["from"], now) if i["repeats"] else i["from"]), name, file, i, which))
-    for rank, name, file, i, which in sorted(maybe, key=best):   # each by the best it can be, so the rest needn't be read once 8 are better
+                (series if i["repeats"] else once).append(((not i["words"][which[0]].startswith(q), over, 1, -i["to"] if over else max(i["from"], now) if i["repeats"] else i["from"]), name, file, i, which))
+    left = 8
+    for _, name, file, i, which in sorted(once, key=best):   # these are ranked by when they really are, so 8 are enough
+        if left and (e := nearest(name, file, i, which, now)):
+            left -= 1
+            found.append(hit(e, name, file))
+    fresh = []
+    for s in series:   # those dated before cost nothing, so they are never left out
+        _, name, file, i, which = s
+        if dated(name, file, i, which, now):
+            found += [hit(e, name, file)] if (e := nearest(name, file, i, which, now)) else []
+        else:
+            fresh.append(s)
+    for rank, name, file, i, which in sorted(fresh, key=best):   # each by the best it can be, so the rest needn't be read once 8 are better
         found = sorted(found, key=best)[:8]
         if len(found) == 8 and (found[7][0] <= rank or time.time() > now + 0.3):   # or it takes too long. The next letter finds these remembered
             break
         if e := nearest(name, file, i, which, now):
-            over = e["end"] < now
-            found.append(((not simple(e["title"]).startswith(q), over, 1, -e["start"] if over else e["start"]), {"title": e["title"] or "No title", "from": f"{e['day']:%A} {e['day'].day} {e['day']:%B} {e['day'].year}" + (", " + " ".join(e["place"].split())[:100] if e["place"].strip() else ""),
-                         "kind": "Event", "at": int(e["start"]), "picture": None, "open": "/".join(["#calendar", quote(name, safe=""), quote(file, safe="")] + ([e["at"]] if e["at"] else []))}))
-    return [hit for _, hit in sorted(found, key=best)[:8]]
+            found.append(hit(e, name, file))
+    return [h for _, h in sorted(found, key=best)[:8]]
+
+
+def dated(name, file, i, which, now):
+    e = NEAREST.get((name, file, i["etag"], which), 0)
+    return e != 0 and not (e and e["end"] < now <= i["to"])
 
 
 def nearest(name, file, i, which, now):
     id_ = (name, file, i["etag"], which)
-    if id_ not in NEAREST or NEAREST[id_] and NEAREST[id_]["end"] < now <= i["to"]:
+    if not dated(name, file, i, which, now):
         try:
             text = text_of(name, file)[0]
             got = text and events.nearest(text, which, now, i["to"])
@@ -595,7 +620,7 @@ def in_words(day):
 
 
 def tool_find(words):
-    hits = [{**i, "title": cut(i["title"]), "from": cut(i["from"]), "at": None} for i in find(words)]   # "from" has an event's day by its own clock
+    hits = [{**i, "title": cut(i["title"]), "from": cut(i["from"]), "at": None} for i in find(words)]   # "from" has an event's day
     return [{**shown, **({"id": i["open"].removeprefix("#contacts/")} if i["kind"] == "Contact" else {})} for i, shown in zip(hits, mcp.linked(BASE, hits))]
 
 
@@ -827,7 +852,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/events":
             return self.reply(200, month(q))
         if url.path == "/api/find":
-            return self.reply(200, find(q.get("q", "")))
+            return self.reply(200, find(q.get("q", ""), q.get("zone") or "Europe/London"))
         if url.path == "/api/event":
             text, etag = got(q["calendar"], q["name"], "calendar")
             return self.reply(200, {"etag": etag, **events.Event(text).read(q.get("at"))})
