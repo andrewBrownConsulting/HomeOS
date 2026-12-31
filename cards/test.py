@@ -1,5 +1,5 @@
-"""Runs the real server on a throwaway folder. python3 test.py (3.14 or later, with fsrs), and with BASE_PATH=/cards.
-To run its two parts at the same time: python3 test.py Test, and with another TEST_PORT python3 test.py Page.
+"""Runs the real server on a throwaway folder. python3 test.py (3.14 or later, with fsrs and anthropic), and with BASE_PATH=/cards.
+To run its parts at the same time: python3 test.py Test, and with other TEST_PORTs Making and Page.
 The page is checked in a real browser if node and Playwright are there (PLAYWRIGHT=its folder; SHOTS=a folder for pictures of it)."""
 import http.client
 import json
@@ -9,9 +9,11 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE, PORT, BASE = Path(__file__).parent, int(os.environ.get("TEST_PORT", 37300)), os.environ.get("BASE_PATH", "")
@@ -29,17 +31,72 @@ def call(method, path, body=None, headers=None, raw=False):
     return r.status, json.loads(data) if data and r.headers["Content-Type"] == "application/json" else data
 
 
+class Claude(BaseHTTPRequestHandler):
+    """Plays the Claude API for the real library in claude.py, so it costs nothing."""
+    asked, say, models = [], None, (200, {"data": [], "has_more": False, "first_id": None, "last_id": None})
+
+    def out(self, code, kind, data):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):   # which models there are, asked to check a key
+        self.out(Claude.models[0], "application/json", json.dumps(Claude.models[1]).encode())
+
+    def do_POST(self):
+        q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        Claude.asked.append((dict(self.headers), q))
+        code, body = Claude.say(q)
+        if not code:
+            return self.wfile.write(b"")   # hangs up without an answer
+        self.out(code, *(("text/event-stream", stream(body)) if code == 200 else ("application/json", json.dumps(body).encode())))
+
+    def log_message(self, *args):
+        pass
+
+
+def stream(m):
+    events = [{"type": "message_start", "message": {**m, "content": [], "stop_reason": None, "usage": {"input_tokens": 10, "output_tokens": 1}}}]
+    for i, b in enumerate(m["content"]):
+        empty = {"text": {"text": ""}, "server_tool_use": {"input": {}}}.get(b["type"], {})
+        events.append({"type": "content_block_start", "index": i, "content_block": {**b, **empty}})
+        if b["type"] == "text":
+            events.append({"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": b["text"]}})
+        if b["type"] == "server_tool_use":
+            events.append({"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": json.dumps(b["input"])}})
+        events.append({"type": "content_block_stop", "index": i})
+    events += [{"type": "message_delta", "delta": {"stop_reason": m["stop_reason"], "stop_sequence": None}, "usage": m["usage"]}, {"type": "message_stop"}]
+    return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+
+
+def said(*cards, name="Casablanca", problem="", stop="end_turn", search=True):
+    looked = [{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "Casablanca film"}},
+              {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": [{"type": "web_search_result", "url": u, "title": t, "encrypted_content": "x", "page_age": None} for u, t in (("https://en.example.org/Casablanca", "Casablanca (film)"), ("javascript:alert(1)", "Bad"))]}]
+    return 200, {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-6", "stop_reason": stop, "stop_sequence": None,
+                 "usage": {"input_tokens": 50000, "output_tokens": 5000, "server_tool_use": {"web_search_requests": 1, "web_fetch_requests": 0}},
+                 "content": [*(looked if search else []), *([] if stop == "pause_turn" else [{"type": "text", "text": json.dumps({"problem": problem, "name": name, "cards": [{"front": f, "back": b} for f, b in cards]})}])]}
+
+
+ONE = .2 + .1 + .01   # dollars for said()
+
+
 class Server(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
+        Claude.asked, Claude.say = [], lambda q: said(("Who directed Casablanca?", "Michael Curtiz"), ("Who played Rick?", "Humphrey Bogart"))
+        self.claude = ThreadingHTTPServer(("127.0.0.1", 0), Claude)
+        threading.Thread(target=self.claude.serve_forever, daemon=True).start()
         self.start()
 
     def tearDown(self):
         self.stop()
+        self.claude.shutdown(), self.claude.server_close()
         self.dir.cleanup()
 
     def start(self, **env):
-        env = {**os.environ, "DATA": self.dir.name, "LISTEN": str(PORT), "SPARE": "0", "BASE_PATH": BASE, "PUBLIC_HOST": "", **env}
+        env = {**os.environ, "DATA": self.dir.name, "LISTEN": str(PORT), "SPARE": "0", "BASE_PATH": BASE, "PUBLIC_HOST": "", "ANTHROPIC_API_KEY": "", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{self.claude.server_port}", "CLAUDE_MONTHLY": "", **env}
         self.server = subprocess.Popen([sys.executable, str(HERE / "server.py")], env=env, stdout=subprocess.DEVNULL)
         for _ in range(100):
             try:
@@ -234,7 +291,7 @@ class Test(Server):
             got = self.bring(name, data)
             self.assertEqual(got["state"], "failed")
             self.assertIn(why, got["said"])
-        self.assertEqual([p["state"] for p in self.ask("decks")["parts"]], ["ok", "bad", "ok"])
+        self.assertEqual([p["state"] for p in self.ask("decks")["parts"]], ["ok", "bad", "ok", "ok"])
         self.do("begin", 415, name="a.exe", size=1, modified=1)
 
     def test_import_goes_on(self):
@@ -284,13 +341,127 @@ class Test(Server):
     def test_full_disk(self):
         self.stop(), self.start(SPARE=str(2**60))
         self.do("begin", 507, name="a.txt", size=1, modified=1)
-        self.assertEqual(self.ask("decks")["parts"][2]["state"], "bad")
+        self.assertEqual(self.ask("decks")["parts"][3]["state"], "bad")
+
+
+class Making(Server):
+    def made(self, topic="the film Casablanca", many=20, id=None):
+        id = id or self.do("make", topic=topic, many=many)["id"]
+        for _ in range(150):
+            m = next(m for m in self.ask("decks")["making"] if m["id"] == id)
+            if m["state"] in ("done", "failed"):
+                return m
+            time.sleep(.1)
+        self.fail("never made")
+
+    def claude_part(self):
+        p = next(p for p in self.ask("decks")["parts"] if p["name"] == "Claude")
+        return p["state"], p["text"]
+
+    def test_make_a_deck(self):
+        self.do("make", 409, topic="Casablanca", many=20)   # no key yet
+        self.assertEqual(self.claude_part(), ("ok", "Makes decks for you once it has a key, in HomeOS Settings"))
+        self.stop(), self.start(ANTHROPIC_API_KEY="test-key")
+        for b in ({"topic": " ", "many": 20}, {"topic": "x", "many": 4}, {"topic": "x", "many": 101}, {"topic": "x", "many": "20"}, {"topic": "x" * 501, "many": 20}, {"topic": 1, "many": 20}, {}):
+            self.do("make", 400, **b)
+        Claude.say = lambda q: said(("Who directed <Casablanca> & when?", "Michael Curtiz"), ("Who played Rick?", "Humphrey\nBogart"), ("who played rick?", "Twice"), ("Empty?", " "))
+        m = self.made()
+        self.assertEqual((m["state"], m["said"]), ("done", f"2 cards in Casablanca. It cost ${ONE:.2f}"))
+        got = self.ask("cards", deck=m["deck"])
+        self.assertEqual([(c["front"], c["back"]) for c in got["cards"]], [("Who played Rick?", "Humphrey Bogart"), ("Who directed &lt;Casablanca&gt; &amp; when?", "Michael Curtiz")])
+        self.assertEqual(got["sources"], [["https://en.example.org/Casablanca", "Casablanca (film)"]])   # only real web addresses
+        self.assertEqual(self.ask("next", deck=m["deck"])["card"]["title"], "Who directed <Casablanca> & when?")
+        headers, q = Claude.asked[0]
+        self.assertIn("test-key", " ".join(headers.values()))
+        self.assertIn("What they want to learn: the film Casablanca\nCards: 20\n", q["messages"][0]["content"])
+        self.assertEqual((q["model"], q["tools"][0]["max_uses"], q["output_config"]["format"]["type"]), ("claude-opus-5-6", 4, "json_schema"))
+        self.assertEqual(self.claude_part(), ("ok", f"Ready to make decks. ${ONE:.2f} of $5.00 used this month"))
+        self.assertEqual(self.sql("SELECT name FROM deck WHERE id = ?", self.made()["deck"]), [("Casablanca (2)",)])   # never into another deck
+        self.do(f"make/{m['id']}/again", 409)
+        self.do(f"make/{m['id']}/forget")
+        self.assertEqual(len(self.ask("decks")["making"]), 1)
+
+    def test_making_goes_wrong(self):
+        self.stop(), self.start(ANTHROPIC_API_KEY="test-key")
+        error = lambda code, kind: (code, {"type": "error", "error": {"type": kind, "message": "no"}})
+        spent = 0
+        for say, words, cost in ((error(401, "authentication_error"), "refused the key", 0), (error(402, "billing_error"), "no credit", 0), (error(529, "overloaded_error"), "too busy", 0), (error(400, "invalid_request_error"), "couldn't take", 0),
+                                 (said(problem="Which Paris do you mean?"), "Which Paris", ONE), (said(("a", "b"), stop="max_tokens"), "didn't finish", ONE), (said(("a", "b"), stop="refusal"), "won't make", ONE), ((0, None), "was lost", 1.5)):
+            Claude.say = lambda q: say
+            m = self.made(words)
+            spent += cost
+            self.assertEqual((m["state"], words in m["said"], self.ask("decks")["decks"]), ("failed", True, []), m)
+            self.assertAlmostEqual(json.loads(self.sql("SELECT value FROM setting")[0][0])[1], spent, 5, words)
+            self.assertEqual(self.claude_part()[0], "bad")
+            if words != "was lost":
+                self.do(f"make/{m['id']}/forget")
+        Claude.say = lambda q: said(("a", "b"))
+        self.do(f"make/{m['id']}/again")
+        self.assertEqual(self.made(id=m["id"])["state"], "done")
+        self.assertEqual(self.claude_part()[0], "ok")
+
+    def test_a_long_turn(self):
+        self.stop(), self.start(ANTHROPIC_API_KEY="test-key")
+        Claude.say = lambda q: said(stop="pause_turn") if len(q["messages"]) == 1 else said(("a", "b"), search=False)
+        self.assertEqual(self.made()["state"], "done")
+        self.assertEqual([[m["role"] for m in q["messages"]] for _, q in Claude.asked], [["user"], ["user", "assistant"]])
+
+    def test_never_past_the_months_money(self):
+        self.stop(), self.start(ANTHROPIC_API_KEY="test-key", CLAUDE_MONTHLY="1.7")
+        self.assertEqual(self.made()["state"], "done")
+        self.assertIn("used up", self.do("make", 409, topic="x", many=20)["error"])
+        self.assertEqual(len(Claude.asked), 1)
+        self.sql("UPDATE setting SET value = '[\"2020-01\", 1.6]'")   # a new month
+        self.assertEqual(self.made("x")["state"], "done")
+
+    def test_stopped_while_making(self):
+        self.stop(), self.start(ANTHROPIC_API_KEY="test-key")
+        held = threading.Event()
+        Claude.say = lambda q: held.wait(20) and said(("a", "b"))
+        id, waiting = self.do("make", topic="x", many=20)["id"], self.do("make", topic="y", many=20)["id"]
+        self.assertEqual(self.do("make", topic="y", many=20)["id"], waiting)   # a double click
+        for _ in range(100):
+            if Claude.asked:
+                break
+            time.sleep(.1)
+        self.assertEqual(self.claude_part(), ("busy", "Making a deck about x. Thinking about it"))
+        self.do(f"make/{id}/forget", 409), self.do(f"make/{waiting}/forget")
+        self.stop(), self.start(ANTHROPIC_API_KEY="test-key"), held.set(), time.sleep(.5)
+        self.assertEqual([(m["state"], "restarted" in m["said"]) for m in self.ask("decks")["making"]], [("failed", True)])
+        self.assertEqual((len(Claude.asked), self.ask("decks")["claude"]["spent"]), (1, 1.5))   # not again by itself, and counted in full
+
+    def test_a_key_from_the_page(self):
+        good, kept = "sk-ant-api03-" + "a" * 40, Path(self.dir.name, "claude.key")
+        self.assertEqual(call("GET", "/api/key"), (200, {"set": False, "own": False, "spent": 0, "monthly": 5, "trouble": ""}))
+        for bad in ("nonsense", "sk-ant-short", good + " x", good + "\n\nx"):
+            self.do("key", 422, key=bad)
+        self.do("key", 400)
+        self.assertEqual(call("POST", "/api/key", {"key": good}, {})[0], 403)
+        fine = Claude.models
+        for code, want in ((401, 422), (500, 503)):
+            Claude.models = code, {"type": "error", "error": {"type": "x", "message": "no"}}
+            self.do("key", want, key=good)
+        Claude.models = fine
+        got = self.do("key", key=f" {good} ")
+        self.assertEqual((got["set"], got["own"], good in json.dumps([got, self.ask("decks")]), kept.stat().st_mode & 0o777), (True, True, False, 0o600))
+        self.stop(), self.start()
+        self.assertEqual(self.made()["state"], "done")   # also after a restart
+        self.assertEqual((self.do("key", key="")["set"], kept.exists()), (False, False))
+
+    def test_a_database_from_before(self):
+        self.add(("a", "b"))
+        self.stop()
+        self.sql("ALTER TABLE deck DROP COLUMN sources"), self.sql("DROP TABLE making"), self.sql("DROP TABLE setting")
+        self.start()
+        self.assertEqual((len(self.ask("decks")["decks"]), self.ask("cards", deck=1)["sources"]), (1, []))
 
 
 class Page(Server):
     def test_page(self):
         if subprocess.run(["node", "-e", "require(process.env.PLAYWRIGHT || 'playwright')"], capture_output=True).returncode:
             self.skipTest("node or Playwright is missing")
+        self.stop(), self.start(ANTHROPIC_API_KEY="test-key")
+        Claude.say = lambda q: time.sleep(2) or said(("Who directed Casablanca?", "Michael Curtiz"), ("Who played Rick?", "Humphrey Bogart"))
         r = subprocess.run(["node", str(HERE / "test-page.js"), f"http://localhost:{PORT}{BASE}/", str(HERE / "test-files")])
         self.assertEqual(r.returncode, 0)
 

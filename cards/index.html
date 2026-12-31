@@ -25,7 +25,8 @@
   progress { flex: 0 0 100%; height: 8px; border: 0; border-radius: 4px; overflow: hidden; background: #2a2a36; appearance: none; -webkit-appearance: none; accent-color: #3b82f6; }
   progress::-webkit-progress-bar { background: #2a2a36; } progress::-webkit-progress-value { background: #3b82f6; } progress::-moz-progress-bar { background: #3b82f6; }
   .empty { display: grid; place-items: center; align-content: center; min-height: 50vh; text-align: center; color: #b4b4c0; } .empty b { font-size: 22px; color: #fff; }
-  summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: #b4b4c0; } #gone, #lost { margin-top: 32px; }
+  summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: #b4b4c0; } #gone, #lost, #from { margin-top: 32px; } #from + #lost { margin-top: 0; } #pages a, #wishabout a { color: #93c5fd; } #pages a { display: flex; align-items: center; min-height: 44px; overflow-wrap: anywhere; }
+  textarea { width: 100%; font: inherit; font-size: 18px; padding: 12px 14px; border: 1px solid #6b6b7b; border-radius: 12px; background: #16161d; color: #fff; resize: vertical; }
   .bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 16px; } #seek { flex: 1 1 200px; }
   .off b { color: #b4b4c0; }
   /* Studying */
@@ -41,26 +42,27 @@
   .write { min-height: 84px; max-height: 34dvh; overflow: auto; padding: 12px 14px; border: 1px solid #6b6b7b; border-radius: 12px; background: #16161d; font-size: 18px; overflow-wrap: anywhere; } .write img { max-height: 180px; }
   .tick { display: flex; align-items: center; gap: 10px; min-height: 44px; color: #fff; font-size: 16px; } .tick input { width: 22px; height: 22px; min-height: 0; accent-color: #3b82f6; }
   .end { display: flex; flex-wrap: wrap; gap: 8px; } .end .main { margin-left: auto; }
-  #wrong { color: #fca5a5; margin: 0 0 12px; } #parts li { display: grid; grid-template-columns: 20px 1fr; gap: 0 12px; margin-bottom: 12px; } #parts span:last-child { grid-column: 2; overflow-wrap: anywhere; }
+  #wrong, .wrong { color: #fca5a5; margin: 0 0 12px; } #parts li { display: grid; grid-template-columns: 20px 1fr; gap: 0 12px; margin-bottom: 12px; } #parts span:last-child { grid-column: 2; overflow-wrap: anywhere; }
   #note { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 6; width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 14px; background: #2a2a36; box-shadow: 0 8px 30px #0009; }
-  @media (max-width: 620px) { .tabs #home-title { display: none; } header .button, header button { padding: 0 14px; } .end .main { margin-left: 0; flex: 1 0 100%; order: -1; } }
+  @media (max-width: 620px) { .home h1 { flex: 1 0 100%; } .home header button:not(#state) { flex: 1 0 auto; } .tabs #home-title { display: none; } header .button, header button { padding: 0 14px; } .end .main { margin-left: 0; flex: 1 0 100%; order: -1; } }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <!-- tabs -->
-<header><button id="back" hidden>Back</button><h1 id="title">Flash Cards</h1><button id="undo" hidden>Undo</button><button id="fix" hidden>Edit</button><button id="import">Import</button><button class="main" id="add">Add cards</button><button id="state" aria-haspopup="dialog"><span class="mark">…</span><span role="status">Checking status</span></button></header>
+<header><button id="back" hidden>Back</button><h1 id="title">Flash Cards</h1><button id="undo" hidden>Undo</button><button id="fix" hidden>Edit</button><button id="import">Import</button><button id="wish">Make a deck</button><button class="main" id="add">Add cards</button><button id="state" aria-haspopup="dialog"><span class="mark">…</span><span role="status">Checking status</span></button></header>
 <input type="file" id="pick" multiple accept=".apkg,.colpkg,.txt,.csv,.tsv" hidden><input type="file" id="media" accept="image/*,audio/*" hidden>
 <main>
   <section id="home" hidden>
-    <ul id="way" aria-label="Imports"></ul>
-    <div class="empty" id="none" hidden><div><b>No cards yet</b><p>Write a question and its answer. Each card then comes back just before you'd forget it.</p><button class="main" id="first">Make your first card</button></div></div>
+    <ul id="way" aria-label="On its way"></ul>
+    <div class="empty" id="none" hidden><div><b>No cards yet</b><p>Write a question and its answer. Each card then comes back just before you'd forget it.</p><button class="main" id="first">Write your first card</button> <button id="firstwish">Have a deck made</button></div></div>
     <ul id="decks" aria-label="Decks"></ul>
     <details id="gone" hidden><summary>Deleted decks</summary><ul id="bin"></ul></details>
   </section>
   <section id="deck" hidden>
     <div class="bar"><button class="main" id="go">Study</button><button id="settings">Deck settings</button><input type="search" id="seek" placeholder="Search this deck" aria-label="Search this deck"></div>
     <p class="soft" id="many"></p><ul id="cards"></ul><button id="more" hidden>Show more</button>
+    <details id="from" hidden><summary></summary><ul id="pages"></ul></details>
     <details id="lost" hidden><summary>Deleted cards</summary><ul id="lostlist"></ul></details>
   </section>
   <section id="study" hidden><div id="left" class="soft"></div><div id="card" aria-live="polite"><div id="front" class="side"></div><div id="answer" class="side" hidden></div></div>
@@ -75,6 +77,11 @@
   <label class="tick" id="bothrow"><input type="checkbox" id="both">Also make a card that asks it backwards</label>
   <p id="wrong" role="alert" hidden></p>
   <div class="end"><button id="cancel">Close</button><button id="attach">Picture or sound</button><button id="pause" hidden></button><button id="remove" hidden>Delete</button><button class="main" id="save">Add</button></div></dialog>
+<dialog id="wishbox" aria-labelledby="wishhead"><h2 id="wishhead">Make a deck</h2>
+  <div class="field"><label for="topic">What do you want to learn?</label><textarea id="topic" rows="3" maxlength="500" placeholder="The film Casablanca, without how it ends"></textarea></div>
+  <div class="field"><label for="size">Cards</label><select id="size"><option>20<option selected>50<option>100</select></div>
+  <p class="soft" id="wishabout"></p><p class="wrong" id="wishwrong" role="alert" hidden></p>
+  <div class="end"><button id="wishclose">Close</button><button class="main" id="wishgo">Make it</button></div></dialog>
 <dialog id="deckbox" aria-labelledby="deckhead"><h2 id="deckhead">Deck settings</h2>
   <div class="field"><label for="dname">Name</label><input id="dname" maxlength="200"></div><div class="field"><label for="dmost">New cards a day</label><input id="dmost" type="number" min="0" max="9999" inputmode="numeric"></div>
   <div class="end"><button id="dcancel">Close</button><button id="dremove">Delete deck</button><button class="main" id="dsave">Save</button></div></dialog>
@@ -82,7 +89,7 @@
 <script>
 const $ = id => document.getElementById(id), el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
 const PIECE = 16 * 2 ** 20, HOUR = 3600000   // Cloudflare refuses anything over 100 MB in one go
-let decks = [], gone = [], imports = [], parts = [], days = 30, late = false, view = "", at = 0, now = null, timer, noteTimer, wakeTimer, listed = [], fresh = 0
+let decks = [], gone = [], imports = [], making = [], claude = null, parts = [], days = 30, late = false, view = "", at = 0, now = null, timer, noteTimer, wakeTimer, listed = [], fresh = 0
 const pause = ms => new Promise(r => setTimeout(r, ms)), many = (n, w) => `${n.toLocaleString("en")} ${w}${n === 1 ? "" : "s"}`
 function note(text) { ([...document.querySelectorAll("dialog[open]")].at(-1) || document.body).append($("note")); $("note").textContent = text; $("note").hidden = false; clearTimeout(noteTimer); noteTimer = setTimeout(() => $("note").hidden = true, 6000) }
 function day() {   // from 4 in the morning to the next, as in Anki, so that a late evening still counts as today
@@ -106,8 +113,8 @@ const act = async (path, body = {}) => { try { await api(path, body); return tru
 const VIEWS = ["home", "deck", "study", "done"]
 function look(name) {
   view = name; for (const v of VIEWS) $(v).hidden = v !== name
-  const home = name === "home", studying = name === "study"
-  $("back").hidden = home; $("import").hidden = !home; $("add").hidden = studying; $("fix").hidden = !studying
+  document.body.classList.toggle("home", name === "home"); const home = name === "home", studying = name === "study"
+  $("back").hidden = home; $("import").hidden = $("wish").hidden = !home; $("add").hidden = studying; $("fix").hidden = !studying
   if (!studying && name !== "done") $("undo").hidden = true
   $("title").textContent = home ? "Flash Cards" : at ? decks.find(d => d.id === at)?.name || "Deck" : "All decks"
 }
@@ -147,6 +154,11 @@ function draw() {
     list.push(i.state === "done" || i.state === "failed" ? row("i" + i.id, i.name, i.said, {bad: i.state === "failed", buttons: [remove]})
       : row("i" + i.id, i.name, stopped ? `Stopped at ${share}. Choose the same file again to carry on` : i.state === "coming" ? `${share} uploaded, from another page` : i.state === "waiting" ? "Uploaded. Waiting to be read" : `Making the cards, ${share}`, {bad: stopped, done: i.state === "waiting" ? null : i.done, buttons: stopped ? [remove] : []}))
   }
+  for (const m of making) {
+    const stop = [m.state === "waiting" ? "Cancel" : "Dismiss", async () => { await act(`make/${m.id}/forget`); load() }]
+    list.push(row("m" + m.id, m.topic, m.state === "waiting" ? "Waiting its turn" : m.state === "working" ? `Claude is making this deck. ${m.doing}` : m.said, {bad: m.state === "failed",
+      buttons: m.state === "working" ? [] : m.state === "failed" ? [["Try again", async () => { await act(`make/${m.id}/again`); load() }], stop] : m.state === "done" && decks.some(d => d.id === m.deck) ? [["Open", () => go("#deck/" + m.deck)], stop] : [stop]}))
+  }
   $("way").replaceChildren(...list)
   $("none").hidden = !late || decks.length > 0 || list.length > 0
   $("gone").hidden = !gone.length
@@ -176,7 +188,7 @@ function headline() {
 }
 async function load() {
   clearTimeout(timer)
-  try { ({decks, gone, imports, parts, days} = await api("decks" + asked())); late = true }
+  try { ({decks, gone, imports, making, claude, parts, days} = await api("decks" + asked())); late = true }
   catch (e) { parts = [{name: "Flash Cards", state: "bad", text: e.out ? e.message : "Can't be reached. Trying again"}] }
   draw()
   if (!document.hidden) timer = setTimeout(load, parts.some(p => p.state !== "ok") || $("states").open ? 3000 : 60000)
@@ -234,6 +246,8 @@ async function list(more) {
     const when = c => c.off ? "Paused" : !c.state ? "New" : c.due * 1000 < Date.now() ? "Due now" : "Due " + new Date(c.due * 1000).toLocaleDateString([], {day: "numeric", month: "short", ...c.due - Date.now() / 1000 > 300 * 86400 && {year: "numeric"}})
     const words = html => new DOMParser().parseFromString(html.replace(/<(br|\/div|\/p|\/li)>/g, " "), "text/html").body.textContent.trim() || (html.includes("<img") ? "Picture" : "Sound")
     $("cards").replaceChildren(...listed.map(c => el("li", {className: "row" + (c.off ? " off" : "")}, el("button", {className: "open", onclick: () => editor(c)}, el("b", {textContent: c.title}), el("span", {className: "soft", textContent: words(c.back).slice(0, 200)})), el("span", {className: "soft", textContent: when(c)}))))
+    $("from").hidden = !got.sources.length; $("from").querySelector("summary").textContent = `Made by Claude, from ${many(got.sources.length, "web page")}`
+    $("pages").replaceChildren(...got.sources.map(([href, title]) => el("li", {}, el("a", {href, target: "_blank", rel: "noopener noreferrer", textContent: `${title || href} (${new URL(href).hostname.replace(/^www\./, "")})`}))))
     $("lost").hidden = !got.gone.length
     $("lostlist").replaceChildren(...got.gone.map(c => el("li", {className: "row"}, el("div", {}, el("b", {textContent: c.title})), el("button", {textContent: "Put back", onclick: async () => { await act(`card/${c.id}/restore`); list(); load() }}))))
     ready()
@@ -246,6 +260,22 @@ $("settings").onclick = () => { const d = decks.find(d => d.id === at); if (d) {
 $("dcancel").onclick = () => $("deckbox").close()
 $("dsave").onclick = async () => { if (await act("deck/" + at, {name: $("dname").value, most: Math.round(+$("dmost").value)})) { $("deckbox").close(); await load(); list() } }
 $("dremove").onclick = async () => { if (confirm(`Delete this deck and its cards? You can put it back for ${days} days.`) && await act(`deck/${at}/delete`)) { $("deckbox").close(); go("") } }
+
+// ---- A deck made by Claude
+const wishWrong = text => { $("wishwrong").textContent = text || ""; $("wishwrong").hidden = !text }
+function wishing() {
+  wishWrong(); const used = claude && `$${claude.spent.toFixed(2)} of $${claude.monthly.toFixed(2)} used this month`
+  $("wishabout").replaceChildren(...claude?.set ? [`Claude looks it up on the web, then writes the cards. That takes a few minutes, and you can leave this page. ${used}.`] : ["Claude needs a key first, the same one as for News and Videos. ", el("a", {href: "/#settings", textContent: "Add it in Settings"})])
+  $("wishgo").disabled = !claude?.set; $("wishbox").showModal(); $("topic").focus()
+}
+$("wish").onclick = $("firstwish").onclick = wishing; $("wishclose").onclick = () => $("wishbox").close()
+$("wishgo").onclick = async () => {
+  if (!$("topic").value.trim()) { wishWrong("Say what the deck should be about"); return $("topic").focus() }
+  $("wishgo").disabled = true
+  try { await api("make", {topic: $("topic").value, many: +$("size").value}); $("topic").value = ""; $("wishbox").close(); load() } catch (e) { wishWrong(e.message) }
+  $("wishgo").disabled = false
+}
+$("topic").oninput = () => wishWrong(); $("topic").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!$("wishgo").disabled) $("wishgo").click() } }
 
 // ---- Writing cards
 let editing = null, was = "", box = null, added = 0
@@ -330,6 +360,7 @@ window.keys?.([
   {key: "r", does: "Hear the sound again", run: () => play($("answer").hidden ? $("front") : $("answer")), when: () => studying() && $("card").querySelector("audio")},
   {key: "z", does: "Undo the last answer", run: () => $("undo").click(), when: () => !$("undo").hidden && !document.querySelector("dialog[open]")},
   {key: "e", does: "Edit this card", run: () => $("fix").click(), when: studying},
+  {key: "d", does: "Make a deck", run: wishing, when: () => view === "home" && !document.querySelector("dialog[open]")},
   {key: "a", does: "Add cards", run: () => editor(), when: () => !studying() && !document.querySelector("dialog[open]")}])
 load().then(reach)
 </script>

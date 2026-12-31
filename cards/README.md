@@ -3,7 +3,7 @@
 Learn anything, as in Anki: write cards, and each one comes back just before you'd forget it.
 
 - Start here: `docker compose up -d`, then http://localhost:3700
-- Test: `python3 test.py`, and with `BASE_PATH=/cards`. It needs Python 3.14 or later with `fsrs`, and node with Playwright for the page
+- Test: `python3 test.py`, and with `BASE_PATH=/cards`. It needs Python 3.14 or later with `fsrs` and `anthropic`, and node with Playwright for the page
 - `homeos.json` describes the app to the shared server; it needs `PUBLIC_HOST` there, and the login in front
 
 ## How it works
@@ -13,7 +13,9 @@ Learn anything, as in Anki: write cards, and each one comes back just before you
 - **A day** begins at 4 in the morning where you are, so a late evening still counts as today. 20 new cards a day for each deck, unless you change it.
 - **Studying** shows cards you're still learning first, then those to review, then new ones. The last answers of today can be undone.
 - **Cards** hold text, pictures and sounds. "Backwards" makes a second card of its own: changing one doesn't change the other.
-- **The status line** always shows what is left today, what is being imported and what is wrong. Click it for imports, space and backup.
+- **Make a deck** asks Claude (`claude.py`) for one about whatever you type. It looks the subject up first, and the deck keeps links to the pages it found, so you can check.
+  It needs a key, saved on the front page's Settings. It has its own $5 a month (`CLAUDE_MONTHLY`), apart from News and Videos, and a deck begins only while $1.50 of it is left.
+- **The status line** always shows what is left today, what is being imported or made and what is wrong. Click it for imports, Claude, space and backup.
 - **Deleted** decks and cards can be put back for 30 days.
 - **Everything is in one volume**, the pictures and sounds too, and in the nightly backup. 3 GB of the server's disk is always left free.
 - **Search on every page** asks `GET api/find?q=`, and `#card/ID` opens a card.

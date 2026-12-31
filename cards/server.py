@@ -1,6 +1,7 @@
 """HomeOS Flash Cards: decks to learn from. FSRS, the method Anki uses, decides when each card comes back."""
 import base64
 import hashlib
+import html
 import json
 import math
 import os
@@ -8,6 +9,8 @@ import random
 import re
 import shutil
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -31,6 +34,12 @@ AHEAD = 20 * 60   # a card you are still learning may come this much early, when
 NEW, LEARNING, REVIEW, AGAIN = 0, 1, 2, 3   # 1 to 3 as in FSRS
 FILE = r"[0-9a-f]{64}\.[a-z0-9]{3,4}"
 
+GIVEN, KEY_FILE = os.environ.get("ANTHROPIC_API_KEY", ""), DATA + "/claude.key"
+MONTHLY = float(os.environ.get("CLAUDE_MONTHLY") or 5)   # dollars it may spend on making decks in a calendar month. The other apps have their own
+MODEL, IN, OUT, SEARCH = "claude-opus-5-6", 4e-6, 20e-6, .01   # dollars for one token in, one out, and one search
+SEARCHES, MOST, SECONDS, RESERVE = 4, 24000, 600, 1.5   # RESERVE: dollars set aside while a deck is made, more than one should ever cost
+HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude.py")
+
 SCHEDULER = Scheduler()   # aims at remembering 9 of 10
 EXACT = Scheduler(enable_fuzzing=False)
 
@@ -45,6 +54,7 @@ for folder in (MEDIA, PARTS):
 DB = sqlite3.connect(f"{DATA}/cards.db", check_same_thread=False, isolation_level=None)
 DB.row_factory = sqlite3.Row
 LOCK, WAKE, BUSY, NOW = threading.RLock(), threading.Event(), set(), {}   # NOW: how far each import is
+MAKE, DOING, TROUBLE = threading.Event(), "", ""   # DOING: what Claude is doing for the deck being made. TROUBLE: what is wrong with the key or the money
 DB.executescript("""
 PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS deck (id INTEGER PRIMARY KEY, name TEXT NOT NULL, most INTEGER NOT NULL, gone REAL);
@@ -57,7 +67,11 @@ CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY, card INTEGER NOT NULL RE
 CREATE INDEX IF NOT EXISTS log_at ON log (at);
 CREATE INDEX IF NOT EXISTS log_card ON log (card);
 CREATE TABLE IF NOT EXISTS import (id TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, modified INTEGER NOT NULL, got INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, said TEXT, touched REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS making (id INTEGER PRIMARY KEY, topic TEXT NOT NULL, many INTEGER NOT NULL, state TEXT NOT NULL, said TEXT, deck INTEGER, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """)
+if "sources" not in [c["name"] for c in DB.execute("PRAGMA table_info(deck)")]:   # the pages a deck made by Claude was looked up on
+    DB.execute("ALTER TABLE deck ADD COLUMN sources TEXT")
 HERE = "card.gone IS NULL AND card.off = 0 AND card.deck IN (SELECT id FROM deck WHERE gone IS NULL)"
 STUDY = ("state", "step", "s", "d", "due", "last", "reps", "lapses")   # what an answer changes, and undo brings back
 
@@ -179,7 +193,8 @@ def shown(c):
 def cards(deck, q, skip):
     words = folded(q[:200]).split()
     where = "deck = ? AND gone IS NULL" + " AND instr(words, ?)" * len(words)
-    return {"cards": [shown(c) for c in rows(f"SELECT * FROM card WHERE {where} ORDER BY id DESC LIMIT 100 OFFSET ?", deck, *words, skip)],
+    sources = rows("SELECT sources FROM deck WHERE id = ?", deck)
+    return {"sources": json.loads(sources[0]["sources"] or "[]") if sources else [], "cards": [shown(c) for c in rows(f"SELECT * FROM card WHERE {where} ORDER BY id DESC LIMIT 100 OFFSET ?", deck, *words, skip)],
             "count": rows(f"SELECT count(*) n FROM card WHERE {where}", deck, *words)[0]["n"],
             "gone": [shown(c) for c in rows("SELECT * FROM card WHERE deck = ? AND gone IS NOT NULL ORDER BY gone DESC LIMIT 100", deck)]}
 
@@ -416,12 +431,205 @@ def bring(i):
     return ", ".join(s for s in (f"{many(added)} added" if added else "", f"{many(updated)} brought up to date" if updated else "", f"{many(skipped)} left out, as they can't be shown here" if skipped else "") if s)
 
 
+# --- Decks made by Claude, one after the other, in a thread of their own so that a long one doesn't hold up an import --------
+
+def spent():
+    """This month's dollars."""
+    found, month = rows("SELECT value FROM setting WHERE name = 'spent'"), f"{datetime.now(timezone.utc):%Y-%m}"
+    then, dollars = json.loads(found[0]["value"]) if found else (month, 0)
+    return dollars if then == month else 0
+
+
+def spend(dollars):
+    with LOCK:
+        DB.execute("INSERT OR REPLACE INTO setting VALUES ('spent', ?)", (json.dumps([f"{datetime.now(timezone.utc):%Y-%m}", max(spent() + dollars, 0)]),))
+
+
+def use_key():
+    """The key saved on the front page's Settings, or else the one this was started with. claude.py finds it in its environment."""
+    try:
+        with open(KEY_FILE) as f:
+            os.environ["ANTHROPIC_API_KEY"] = f.read()
+    except FileNotFoundError:
+        os.environ["ANTHROPIC_API_KEY"] = GIVEN
+
+
+def has_key():
+    return bool(os.environ["ANTHROPIC_API_KEY"])
+
+
+def key():
+    """All that ever leaves here about it. Never the key, nor a part of it."""
+    return {"set": has_key(), "own": os.path.exists(KEY_FILE), "spent": round(spent(), 2), "monthly": MONTHLY, "trouble": TROUBLE if has_key() else ""}
+
+
+def set_key(new):
+    """Keeps a key once Claude has accepted it, which costs nothing. An empty one takes the saved one away."""
+    global TROUBLE
+    if new and not re.fullmatch(r"sk-ant-[A-Za-z0-9_-]{20,300}", new):
+        raise Sorry(422, "That isn't a whole Claude key. It starts with sk-ant- and has no spaces.")
+    if new:
+        try:
+            p = subprocess.run([sys.executable, HELPER], input='{"job": "check"}', capture_output=True, text=True, timeout=60, env={**os.environ, "ANTHROPIC_API_KEY": new})
+            wrong = json.loads(p.stdout).get("error")
+        except (subprocess.TimeoutExpired, ValueError):
+            wrong = "broken"
+        if wrong == "key":
+            raise Sorry(422, "Claude refused that key. Check that you copied all of it, and that it wasn't deleted.")
+        if wrong:
+            raise Sorry(503, "Claude can't check the key right now, so it wasn't saved. Try again in a minute.")
+    with LOCK:
+        if new:
+            with open(os.open(KEY_FILE + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                f.write(new)
+            os.replace(KEY_FILE + ".part", KEY_FILE)
+        elif os.path.exists(KEY_FILE):
+            os.remove(KEY_FILE)
+        use_key()
+        TROUBLE = ""
+    return key()
+
+
+def enough():
+    """Never past the month's money: a deck begins only if the most it could cost is still there."""
+    if not has_key():
+        raise Sorry(409, "Claude needs a key first. Add one in HomeOS Settings")
+    if spent() + RESERVE > MONTHLY:
+        raise Sorry(409, f"This month's money for making decks is used up (${spent():.2f} of ${MONTHLY:.2f}, and a new deck needs ${RESERVE:.2f} left). It starts again next month")
+
+
+def wish(b):
+    topic, many = " ".join(side(b, "topic").split()), b["many"]
+    if not topic:
+        raise Sorry(400, "Say what the deck should be about")
+    if len(topic) > 500:
+        raise Sorry(400, "Say it in 500 letters or fewer")
+    if type(many) is not int or not 5 <= many <= 100:
+        raise Sorry(400, "A deck can have 5 to 100 cards")
+    enough()
+    with LOCK:
+        if rows("SELECT count(*) n FROM making WHERE state IN ('waiting', 'working')")[0]["n"] >= 5:
+            raise Sorry(409, "Five decks are on their way already. Wait for one to be done")
+        same = rows("SELECT id FROM making WHERE topic = ? AND many = ? AND state IN ('waiting', 'working')", topic, many)   # a double click
+        id = same[0]["id"] if same else DB.execute("INSERT INTO making (topic, many, state, at) VALUES (?, ?, 'waiting', ?)", (topic, many, time.time())).lastrowid
+    MAKE.set()
+    return {"id": id}
+
+
+def again(id):
+    with LOCK:
+        if one("making", id, "deck")["state"] != "failed":
+            raise Sorry(409, "That deck is being made already")
+        enough()
+        change("making", id, state="waiting", said=None, at=time.time())
+    MAKE.set()
+
+
+def dismiss(id):
+    with LOCK:
+        if one("making", id, "deck")["state"] == "working":
+            raise Sorry(409, "That is being made right now")
+        DB.execute("DELETE FROM making WHERE id = ?", (id,))
+
+
+WRONG = {"key": "Claude refused the key. Save a new one in HomeOS Settings", "credit": "The Claude account has no credit left", "busy": "Claude is too busy right now. Try again in a few minutes",
+         "away": "The connection to Claude was lost. Try again", "declined": "Claude won't make a deck about this", "unfinished": "Claude didn't finish the deck. Try again, or ask for fewer cards",
+         "refused": "Claude couldn't take this. Try again later"}
+
+
+def ask_claude(text):
+    """The last line claude.py says. What it cost is counted, whatever comes of it."""
+    global DOING, TROUBLE
+    with_, got = os.environ["ANTHROPIC_API_KEY"], {}
+    spend(RESERVE)   # first, so that a crash can't spend more than it counts
+    p = subprocess.Popen([sys.executable, HELPER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    late = threading.Timer(SECONDS, p.kill)
+    late.start()
+    try:
+        with p:
+            p.stdin.write(json.dumps({"job": "make", "text": text, "model": MODEL, "most": MOST, "searches": SEARCHES, "seconds": SECONDS}))
+            p.stdin.close()
+            for line in p.stdout:
+                got = json.loads(line)
+                DOING = got.get("doing", DOING)
+    except (OSError, ValueError):
+        got = {}
+    finally:
+        late.cancel()
+    if "deck" not in got and "error" not in got:   # it was stopped
+        got = {"error": "unfinished", "free": False}
+    u = got.get("used")
+    cost = u["in"] * IN + u["out"] * OUT + u["searches"] * SEARCH if u else 0 if got.get("free") else RESERVE
+    spend(cost - RESERVE)
+    print(f"claude: ${cost:.3f}", u or "", got.get("error", ""), got.get("code", ""), flush=True)
+    if with_ == os.environ["ANTHROPIC_API_KEY"]:   # what went wrong with the old key says nothing about the new one
+        TROUBLE = got.get("error", "") if got.get("error") in ("key", "credit") else ""
+    return got, cost
+
+
+def made(m):
+    """Makes one deck, and says how it went."""
+    got, cost = ask_claude(f"What they want to learn: {m['topic']}\nCards: {m['many']}\nToday is {datetime.now(timezone.utc):%-d %B %Y}.")
+    if "error" in got:
+        raise Sorry(502, WRONG.get(got["error"], WRONG["refused"]))
+    seen, new, plain = set(), [], lambda text: html.escape(" ".join(str(text).split()), quote=False)
+    for c in got["deck"]["cards"][:m["many"]]:
+        card = written(plain(c["front"]), plain(c["back"]), ours)
+        if card["front"] and card["back"] and card["front"].casefold() not in seen:
+            seen.add(card["front"].casefold())
+            new.append(card)
+    if not new:
+        raise Sorry(502, " ".join(got["deck"]["problem"].split())[:300] or WRONG["unfinished"])
+    with together():
+        name = wanted = " ".join(got["deck"]["name"].split())[:100] or m["topic"][:100]
+        n = 1
+        while rows("SELECT 1 FROM deck WHERE name = ? AND gone IS NULL", name):   # never into a deck that is there already
+            n += 1
+            name = f"{wanted} ({n})"
+        deck = deck_named(name)
+        pages = [[url, title] for url, title in got["sources"] if re.match(r"https?://", url)]
+        change("deck", deck, sources=json.dumps(pages[:50]))
+        for card in new:
+            insert(deck, card)
+        many = f"{len(new)} card{'s' * (len(new) != 1)}"
+        change("making", m["id"], state="done", deck=deck, at=time.time(), said=f"{many} in {name}. It cost ${cost:.2f}")
+
+
+def make():
+    global DOING
+    with LOCK:   # not again by itself, as the first time was charged
+        DB.execute("UPDATE making SET state = 'failed', said = 'The server restarted while Claude was at it. Try again' WHERE state = 'working'")
+    while True:
+        m = next(iter(rows("SELECT * FROM making WHERE state = 'waiting' ORDER BY at LIMIT 1")), None)
+        if not m:
+            MAKE.wait(3600)
+            MAKE.clear()
+            continue
+        DOING = "Thinking about it"
+        with LOCK:
+            begun = DB.execute("UPDATE making SET state = 'working', at = ? WHERE id = ? AND state = 'waiting'", (time.time(), m["id"])).rowcount
+        if not begun:   # it was cancelled just now
+            continue
+        try:
+            enough()
+            made(m)
+        except Sorry as e:
+            change("making", m["id"], state="failed", said=e.why, at=time.time())
+        except Exception as e:   # one deck must not stop the next
+            print("making failed:", type(e).__name__, e, flush=True)
+            change("making", m["id"], state="failed", said="The deck couldn't be saved. Try again", at=time.time())
+
+
+use_key()
+
+
 def tidy():
     """What was deleted long ago goes for good, and so do the pictures and sounds that no card has any more."""
     old = time.time() - BIN_DAYS * 86400
     with together():
         DB.execute("DELETE FROM deck WHERE gone < ?", (old,))
         DB.execute("DELETE FROM card WHERE gone < ?", (old,))
+        DB.execute("DELETE FROM making WHERE state = 'done' AND at < ?", (time.time() - 7 * 86400,))
         stale = [i["id"] for i in rows("SELECT id FROM import WHERE state != 'waiting' AND touched < ?", time.time() - 7 * 86400)]
     for id in stale:
         try:
@@ -470,7 +678,7 @@ def work():
 
 # --- What the page shows --------------------------------------------------------------------------------------------------
 
-def state(decks, imports, done, again):
+def state(decks, imports, making, done, again):
     parts = []
     say = lambda name, state, text: parts.append({"name": name, "state": state, "text": text})
     left = {k: sum(d[k] for d in decks) for k in ("due", "learning", "new")}
@@ -489,6 +697,16 @@ def state(decks, imports, done, again):
         say("Imports", "bad" if stopped else "busy", f"{i['name']}, " + ("stopped. Choose the same file again to carry on" if stopped else f"{math.floor(100 * i['done'])}% {'uploaded' if i['state'] == 'coming' else 'read'}"))
     else:
         say("Imports", "ok", "Nothing on its way")
+    broken, going = [m for m in making if m["state"] == "failed"], [m for m in making if m["state"] in ("waiting", "working")]
+    money = f"${spent():.2f} of ${MONTHLY:.2f} used this month"
+    if broken:
+        say("Claude", "bad", f"{broken[0]['topic']}: {broken[0]['said']}")
+    elif going:
+        say("Claude", "busy", f"Making a deck about {going[0]['topic']}. {going[0]['doing'] or 'Starting'}")
+    elif TROUBLE and has_key():
+        say("Claude", "bad", WRONG[TROUBLE])
+    else:
+        say("Claude", "ok", f"Ready to make decks. {money}" if has_key() else "Makes decks for you once it has a key, in HomeOS Settings")
     space = max(free() - SPARE, 0)
     say("Space", "bad" if space < 2**29 else "ok", f"{space / 1e9:.1f} GB free for cards, pictures and sounds" + (". Nearly full" if space < 2**29 else ""))
     if PUBLIC:
@@ -505,10 +723,11 @@ def overview(b):
     decks = [*counts(start, end).values()]
     imports = [{"id": i["id"], "name": i["name"], "state": i["state"], "said": i["said"], "size": i["size"], "got": i["got"], "going": i["id"] in BUSY or time.time() - i["touched"] < 90,
                 "done": i["got"] / i["size"] if i["state"] == "coming" else NOW.get(i["id"], 0)} for i in rows("SELECT * FROM import ORDER BY touched")]
+    making = [{**m, "doing": DOING if m["state"] == "working" else ""} for m in rows("SELECT * FROM making ORDER BY state = 'waiting', at")]
     done = rows("SELECT count(*) n FROM log WHERE at >= ?", start)[0]["n"]
     again = rows(f"SELECT min(due) due FROM card WHERE {HERE} AND state != 0 AND due >= ?", end)[0]["due"]
     return {"decks": decks, "gone": rows("SELECT id, name, gone, (SELECT count(*) FROM card WHERE deck = deck.id AND card.gone IS NULL) total FROM deck WHERE gone IS NOT NULL ORDER BY gone DESC"),
-            "imports": imports, "parts": state(decks, imports, done, again), "days": BIN_DAYS}
+            "imports": imports, "making": making, "claude": key(), "parts": state(decks, imports, making, done, again), "days": BIN_DAYS}
 
 
 # --- The web side ---------------------------------------------------------------------------------------------------------
@@ -612,6 +831,14 @@ class Handler(BaseHTTPRequestHandler):
             return undo(b)
         if path == "/api/card":
             return save(b)
+        if path == "/api/make":
+            return wish(b)
+        if path == "/api/key":
+            return set_key(side(b, "key").strip())
+        m = re.fullmatch(r"/api/make/(\d{1,15})/(again|forget)", path)
+        if m:
+            (again if m[2] == "again" else dismiss)(int(m[1]))
+            return {"ok": True}
         if path == "/api/deck":
             return {"id": deck_named(b["name"])}
         m = re.fullmatch(r"/api/forget/([0-9a-f]{16})", path)
@@ -699,6 +926,8 @@ class Handler(BaseHTTPRequestHandler):
             self.handled(lambda: self.reply(200, turn(int(q["deck"]), q)))
         elif url.path == "/api/cards":
             self.handled(lambda: self.reply(200, cards(int(q["deck"]), q.get("q", ""), max(int(q.get("skip", 0)), 0))))
+        elif url.path == "/api/key":
+            self.reply(200, key())
         elif url.path == "/api/find":
             self.handled(lambda: self.reply(200, find(q.get("q", ""))))
         elif card:
@@ -719,5 +948,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=work, daemon=True).start()
+    threading.Thread(target=make, daemon=True).start()
     print("HomeOS Flash Cards:", f"https://{PUBLIC}" if PUBLIC else "http://localhost:3700", flush=True)
     ThreadingHTTPServer(("", int(os.environ.get("LISTEN", 3700))), Handler).serve_forever()

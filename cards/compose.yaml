@@ -6,11 +6,13 @@ services:
     image: homeos-cards
     restart: unless-stopped
     ports: ["127.0.0.1:${PORT:-3700}:3700"]
-    environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}", BASE_PATH: "${BASE_PATH:-}" }   # set only on the server, behind the Cloudflare login
+    # PUBLIC_HOST and BASE_PATH are set only on the server, behind the Cloudflare login. CLAUDE_KEY is a key from the Claude Console, to have decks made; it can also be saved
+    # on the front page's Settings. CLAUDE_MONTHLY is the most it may spend in a month, in dollars
+    environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}", BASE_PATH: "${BASE_PATH:-}", ANTHROPIC_API_KEY: "${CLAUDE_KEY:-}", CLAUDE_MONTHLY: "${CLAUDE_MONTHLY:-5}" }
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     volumes: ["data:/data"]   # the cards, your progress, and their pictures and sounds
     cpus: 1   # an import must not slow the other apps down
-    mem_limit: 200m
+    mem_limit: 300m
 
 volumes: { data: }
