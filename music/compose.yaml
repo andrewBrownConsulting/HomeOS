@@ -1,0 +1,40 @@
+# Home Music on a small cloud server: plays its library, no downloads. See README.md.
+# On the shared server these lines in music.env turn on adding music and leave signing in to the site:
+#   UPLOADS=on
+#   MUSIC_READ_ONLY=false
+#   APP_USER=0:0
+#   LOGIN=site
+services:
+  music:
+    build: .
+    restart: unless-stopped
+    user: "${APP_USER:-1000:1000}" # 0:0 for a Storage Box, where only root can write
+    # Root here is still held back: no new rights, and only the one that lets it write to any folder it's given
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [AUDIT_WRITE, CHOWN, FOWNER, FSETID, KILL, MKNOD, NET_BIND_SERVICE, NET_RAW, SETFCAP, SETGID, SETPCAP, SETUID, SYS_CHROOT]
+    mem_limit: 768m
+    environment:
+      HOME: /data
+      DOWNLOADS: "off"
+      PUBLIC_HOST: ${PUBLIC_HOST:?set PUBLIC_HOST to the hostname people open}
+      BASE_PATH: ${BASE_PATH:-} # e.g. /music, when it shares the hostname with other apps
+      UPLOADS: ${UPLOADS:-off} # on: music can be added and removed on the page. Needs MUSIC_READ_ONLY=false
+      LOGIN: ${LOGIN:-} # site: no sign-in of its own. Only behind a tunnel that checks who visits
+      USERNAME: ${USERNAME:-} # these two are needed without LOGIN=site
+      PASSWORD: ${PASSWORD:-}
+      LISTENBRAINZ_USER: ${LISTENBRAINZ_USER:-}
+      LISTENBRAINZ_TOKEN: ${LISTENBRAINZ_TOKEN:-}
+      ND_ADDRESS: 127.0.0.1 # Navidrome is only for the app, not for other containers
+      ND_ENABLEARTWORKPRECACHE: "false" # read covers from the drive when they're looked at, not all at once
+    volumes:
+      - music-data:/data
+      # rslave: the app sees the drive come back after a dropped connection
+      - { type: bind, source: "${FILES_DIR:-/srv/music}", target: /music, read_only: "${MUSIC_READ_ONLY:-true}", bind: { propagation: rslave } }
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "-o", "/dev/null", "http://127.0.0.1:8090/api/health"]
+      interval: 60s
+      timeout: 10s
+      start_period: 60s
+
+volumes:
+  music-data:

@@ -1,0 +1,9 @@
+{
+  "name": "music",
+  "service": "music",
+  "port": 8090,
+  "health": "/api/health",
+  "database": null,
+  "volumes": ["music-data"],
+  "files": "music"
+}
