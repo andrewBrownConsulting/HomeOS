@@ -60,7 +60,7 @@ class Mcp(unittest.TestCase):
 
     def test_looking(self):
         self.assertEqual(said(use("look", words="é", most=2)), (False, '["é", "é"]'))
-        for given in ({}, {"words": 1}, {"words": "x" * 21}, {"words": "a", "most": True}, {"words": "a", "most": 0}, {"words": "a", "extra": 1}, {"words": "\ud800"}, {"words": "\0"}):
+        for given in ({}, {"words": 1}, {"words": "x" * 21}, {"words": "a", "most": True}, {"words": "a", "most": 0}, {"words": "a", "extra": 1}, {"words": "\ud800"}, {"words": "a\u202eb"}, {"words": "\0"}):
             self.assertTrue(use("look", **given)["isError"], given)
         for names in ([], ["a"] * 3, [1], "a"):
             self.assertTrue(use("many", names=names)["isError"], names)
@@ -81,6 +81,9 @@ class Mcp(unittest.TestCase):
         self.assertEqual((use("add", old, title="Tea")["resultType"], DONE), ("input_required", ["Tea"]))
         code, a = ask("tools/call", {"name": "add", "arguments": {"title": "Tea"}}, able={})
         self.assertEqual((code, a["error"]["code"], a["error"]["data"], DONE), (400, -32021, {"requiredCapabilities": {"elicitation": {}}}, ["Tea"]))
+
+    def test_nothing_hidden_in_the_question(self):
+        self.assertEqual((mcp.Change("a\u202e\u200bb 👩\u200d💻", None).says, use("look", words="👩\u200d💻")["isError"]), ("ab 👩\u200d💻", False))
 
     def test_sentences_for_the_assistant(self):
         self.assertEqual((said(use("add", title="bad")), said(use("add", title="own"))), ((True, "Not that one."), (True, "The app says no.")))

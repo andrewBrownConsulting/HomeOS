@@ -7,6 +7,7 @@ Notes you can edit on the phone or the web, plus a safe copy of the phone's file
 - If a note changes on the phone and the web at the same time, both are kept
 - On a shared site it has shortcuts: N starts a note, E writes in the open one, Escape leaves the text, Backspace goes up a folder. `?` lists them all
 - `GET /api/find?q=` is for the site's search: at most 8 present notes (title and text) and files (name and folder). It leaves out notes over 1 MB, and the oldest ones once the texts take 32 MB of memory. `#Notes/<name>` and `#Files/<path>` open one
+- `POST /mcp` is for the site's assistant (`mcp.py`): it finds and reads notes, lists what changed last, and after a yes from you makes a note or adds to the end of one
 - An emptied or restored server never makes the phone delete its notes
 - `homeos.json` describes the app to the shared server; it needs `PUBLIC_HOST` there, and the login in front
 

@@ -10,6 +10,7 @@ import json
 import os
 import threading
 import time
+import unicodedata
 from urllib.parse import urlsplit
 
 VERSION, META = "2026-07-28", "io.modelcontextprotocol/"
@@ -23,7 +24,7 @@ class Wrong(Exception):
 
 class Change:
     def __init__(self, says, do):
-        self.says, self.do = says, do
+        self.says, self.do = plain(says), do
 
 
 class Broken(Exception):
@@ -71,7 +72,7 @@ def checked(shape, given):
         for v in value if type(value) is list else [value]:
             if type(value) is list and type(v) is not str:
                 raise Wrong(f"{name} must hold only strings.")
-            if type(v) is str and (len(v) > of.get("items", of).get("maxLength", 300) or any(0xD800 <= ord(c) < 0xE000 or c < " " and c not in "\n\t" for c in v)):
+            if type(v) is str and (len(v) > of.get("items", of).get("maxLength", 300) or plain(v) != v or any(0xD800 <= ord(c) < 0xE000 or c < " " and c not in "\n\t" for c in v)):
                 raise Wrong(f"{name} is too long, or has characters that can't be used.")
         if type(value) is list and not 0 < len(value) <= of["maxItems"]:
             raise Wrong(f"{name} must have 1 to {of['maxItems']} entries.")
@@ -80,6 +81,11 @@ def checked(shape, given):
         if type(value) is int and not of.get("minimum", -10**9) <= value <= of.get("maximum", 10**9):
             raise Wrong(f"{name} is out of range.")
     return given
+
+
+def plain(says):
+    """Without what can't be seen or turns the reading direction: the sentence must show what will really happen. It leaves what joins emoji."""
+    return "".join(c for c in says if unicodedata.category(c) != "Cf" or c in "\u200c\u200d")
 
 
 def signed(what, until, once):

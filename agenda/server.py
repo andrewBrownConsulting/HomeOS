@@ -10,6 +10,7 @@ import secrets
 import sys
 import threading
 import time
+import unicodedata
 from contextlib import contextmanager
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +19,7 @@ from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
 import events
+import mcp
 import people
 import radicale.item
 from lines import one, plain, simple
@@ -554,6 +556,161 @@ def import_(to, data):
     return counts
 
 
+# For the assistant. What it wants to add is asked in one sentence: the days and times come first, as the texts after them can say anything.
+
+ROOM = 7500   # bytes of events in one answer
+
+
+def address(*parts):
+    return f"{BASE}/#" + "/".join(quote(p, safe="") for p in parts if p)
+
+
+def cut(text, most=200):
+    return text if len(text) <= most else text[:most - 1] + "…"
+
+
+def clean(text, lines=False):
+    """A text as it is asked and then saved: without characters that can't be seen or turn others round, and without gaps that push the rest out of sight."""
+    text = "".join(c for c in text or "" if c in "\n\t\u200c\u200d" or unicodedata.category(c) not in ("Cc", "Cf"))
+    return re.sub(r" ?\n ?(\n ?)*", lambda m: "\n" * min(m[0].count("\n"), 2), re.sub(r"[^\S\n]+", " ", text)).strip() if lines else " ".join(text.split())
+
+
+def a_day(text):
+    try:
+        if re.fullmatch("(1[89]|2[01])[0-9]{2}-[0-9]{2}-[0-9]{2}", text):
+            return date.fromisoformat(text)
+    except ValueError:
+        pass
+    raise mcp.Wrong(f"There is no day {text!r}. Write it as YYYY-MM-DD, from 1800 to 2199.")
+
+
+def a_zone(name):
+    if name not in events.ZONES:
+        raise mcp.Wrong("Give the time zone by its IANA name, such as Europe/London.")
+    return name
+
+
+def in_words(day):
+    return f"{day:%A} {day.day} {day:%B} {day.year}"
+
+
+def tool_find(words):
+    hits = [{**i, "title": cut(i["title"]), "from": cut(i["from"]), "at": None} for i in find(words)]   # "from" has an event's day by its own clock
+    return [{**shown, **({"id": i["open"].removeprefix("#contacts/")} if i["kind"] == "Contact" else {})} for i, shown in zip(hits, mcp.linked(BASE, hits))]
+
+
+def tool_events(**q):
+    first, last = a_day(q["from"]), a_day(q["to"])
+    if not 0 <= (last - first).days < 62:
+        raise mcp.Wrong("Ask for 1 to 62 days, with the first day in from and the last in to.")
+    got = month({"from": q["from"], "to": (last + timedelta(1)).isoformat(), "zone": a_zone(q["zone"])})
+    names, found, said = {c["id"]: cut(c["title"], 100) for c in got["calendars"]}, [], []
+    for e in got["events"]:
+        end = (date.fromisoformat(e["end"]) - timedelta(1)).isoformat() if e["allday"] else e["end"]
+        found.append({"title": cut(e["title"]) or "No title", "calendar": names.get(e["calendar"], "Birthdays"), "all_day": e["allday"], "start": e["start"], "end": max(end, e["start"]), **({"place": cut(clean(e["place"]), 100)} if e["place"].strip() else {}),
+                      **({"cancelled": True} if e["off"] else {}), "open": address("calendar", e["calendar"], e["name"], e["at"]) if e["calendar"] else address("contacts", e["book"], e["name"])})
+    size = lambda e: len(json.dumps(e, ensure_ascii=False).encode()) + 2
+    if sum(map(size, found)) > ROOM:
+        if any([e.pop("place", None) for e in found]):
+            said.append("The places are left out, to save room.")
+        room = ROOM
+        for n, e in enumerate(found):
+            room -= size(e)
+            if room < 0:
+                said.append(f"{len(found) - n} more events are left out, the first of them on {e['start'][:10]}. Ask for fewer days.")
+                del found[n:]
+                break
+    if got["broken"]:
+        said.append(f"{len(got['broken'])} events can't be read.")
+    return {"events": found, **({"left_out": " ".join(said)} if said else {})}
+
+
+def tool_contact(id):
+    book, _, file = id.partition("/")
+    book, file = unquote(book), unquote(file)
+    if file not in ALL.get(known(book, "book"), {}).get("items", {}):
+        raise mcp.Wrong("There is no such contact. Take the id from find.")
+    p, most = people.full(got(book, file, "book")[0]), 8
+    rows = lambda k, name: [{**({"kind": cut(r["label"], 60)} if r["label"] else {}), name: cut(", ".join(clean(v) for v in r["value"].values() if v.strip()) if k == "addresses" else r["value"])} for r in p[k][:most]]
+    out = {"name": cut(p["title"]), "company": cut(p["company"]), "job": cut(p["job"]), "phones": rows("phones", "number"), "emails": rows("emails", "email"), "addresses": rows("addresses", "address"),
+           "birthday": p["birthday"] and "-".join(f"{n:02}" for n in p["birthday"] if n), "left_out": f"Only the first {most} of each are here." if any(len(p[k]) > most for k in people.ROWS) else ""}
+    return {**{k: v for k, v in out.items() if v}, "open": address("contacts", book, file)}
+
+
+def the_calendar(name):
+    every = [(n, c["title"]) for n, c in list(ALL.items()) if c["kind"] == "calendar"]
+    fits = [c for c in every if simple(c[1]) == simple(name)] if name else every[:1]
+    if not every:
+        raise mcp.Wrong("There is no calendar. The person can make one on the page.")
+    if len(fits) != 1:
+        raise mcp.Wrong(f"There {'are ' + str(len(fits)) + ' calendars' if fits else 'is no calendar'} with that name. There is: " + cut(", ".join(t for _, t in every), 1000))
+    return fits[0]
+
+
+def tool_add_event(title, day, start="", end="", zone="", last_day="", place="", notes="", calendar=""):
+    title, place, notes, first, last = clean(title), clean(place), clean(notes, True), a_day(day), a_day(last_day or day)
+    if not title:
+        raise mcp.Wrong("Give it a title.")
+    if start or end:
+        if not all(re.fullmatch("([01][0-9]|2[0-3]):[0-5][0-9]", t) for t in (start, end)):
+            raise mcp.Wrong("Give both start and end as HH:MM, or neither for all day.")
+        a_zone(zone)
+    if (last, end) < (first, start):
+        raise mcp.Wrong("It ends before it starts.")
+    id_, home = the_calendar(clean(calendar))
+    if start:
+        when = f"{in_words(first)}, {start} to {end}" if first == last else f"from {in_words(first)}, {start}, to {in_words(last)}, {end}"
+        when += f" ({zone.replace('_', ' ')} time)"
+    else:
+        when = f"{in_words(first)}, all day" if first == last else f"all day from {in_words(first)} to {in_words(last)}"
+    time_ = {"allday": not start, "start": f"{first}T{start}" if start else str(first), "end": f"{last}T{end}" if start else str(last), "zone": zone if start else ""}
+
+    def do():
+        made = save_event({"calendar": id_, "changes": {"title": title, "place": place, "notes": notes, "time": time_}})
+        return {"added": title, "when": when, "calendar": home, "open": address("calendar", id_, made["name"])}
+    return mcp.Change(f"Add to the calendar “{home}”, {when}: “{title}”." + (f" Place: “{place}”." if place else "") + (f" Notes: “{notes}”" if notes else ""), do)
+
+
+def tool_add_contact(name, phone="", email="", company="", birthday="", notes=""):
+    name, phone, email, company, notes = clean(name), clean(phone), clean(email), clean(company), clean(notes, True)
+    book, home = next(((n, c["title"]) for n, c in list(ALL.items()) if c["kind"] == "book"), (None, None))
+    if not book:
+        raise mcp.Wrong("There is no address book. The person can bring one back on the page.")
+    if not name:
+        raise mcp.Wrong("Give a name.")
+    if phone and len(re.findall("[0-9]", phone)) < 3:
+        raise mcp.Wrong("That is not a phone number.")
+    if email and not re.fullmatch(r"[^\s@]+@[^\s@]+", email):
+        raise mcp.Wrong("That is not an email address.")
+    born = a_day(birthday if len(birthday) != 5 else "2000-" + birthday) if birthday else None   # 2000 had a 29 February
+    first, _, last = name.rpartition(" ")
+    names = {} if name == company else {"first": first, "last": last} if first else {"first": name}
+    new = {**names, **{k: v for k, v in (("company", company), ("notes", notes)) if v}, **({"phones": [{"label": "", "value": phone}]} if phone else {}), **({"emails": [{"label": "", "value": email}]} if email else {}),
+           **({"birthday": [born.year if len(birthday) != 5 else None, born.month, born.day]} if born else {})}
+    there = any(simple(c["title"]) == simple(name) for col in list(ALL.values()) if col["kind"] == "book" for c in col["items"].values())
+    parts = [f"{label} “{v}”" for label, v in (("first name", names.get("first")), ("last name", names.get("last")), ("company", company), ("phone", phone), ("email", email)) if v]
+    parts += [f"birthday {born.day} {born:%B}" + (f" {born.year}" if len(birthday) != 5 else "")] if born else []
+
+    def do():
+        made = save_person({"book": book, "changes": new})
+        return {"added": name, "id": f"{quote(book, safe='')}/{made['name']}", "open": address("contacts", book, made["name"])}
+    return mcp.Change(f"Add a new contact to “{home}”" + (f", where there is already one called “{name}”" if there else "") + f": {', '.join(parts)}." + (f" Notes: “{notes}”" if notes else ""), do)
+
+
+DAY_TEXT, ZONE_TEXT = mcp.text("YYYY-MM-DD", maxLength=10), mcp.text("IANA name, such as Europe/London", maxLength=60)
+TOOLS = [mcp.tool("find", "Look in the calendar and contacts", "Finds at most 8 events and contacts. All the words must be in an event's title, place or notes, or in a person's name, company, email or phone. An event's day is in from (of a repeating one the next), "
+                  "its times are in events. A contact's id is for contact.", tool_find, {"words": mcp.text("A few words, or a phone number", maxLength=100)}),
+         mcp.tool("events", "Look at some days", "All events and birthdays from one day to another, both included, at most 62 days. start and end are in the given zone, as YYYY-MM-DDTHH:MM, or as YYYY-MM-DD if all day, with end the last day.",
+                  tool_events, {"from": DAY_TEXT, "to": DAY_TEXT, "zone": ZONE_TEXT}),
+         mcp.tool("contact", "Look at a contact", "One person's company, job, phones, emails, addresses and birthday (YYYY-MM-DD, or MM-DD if the year isn't known).", tool_contact, {"id": mcp.text("The id that find gives", maxLength=1000)}),
+         mcp.tool("add_event", "Add an event", "Adds one event that doesn't repeat, without a reminder. Give start, end and zone, or none of them for all day.", tool_add_event, {"title": mcp.text("Title", maxLength=200), "day": DAY_TEXT},
+                  {"start": mcp.text("HH:MM", maxLength=5), "end": mcp.text("HH:MM", maxLength=5), "zone": ZONE_TEXT, "last_day": mcp.text("YYYY-MM-DD, if it ends on another day", maxLength=10), "place": mcp.text("Place"), "notes": mcp.text("Notes", maxLength=2000),
+                   "calendar": mcp.text("A calendar's name, or the first one is used", maxLength=100)}, True),
+         mcp.tool("add_contact", "Add a contact", "Adds one person. For a business, give the same as name and company.", tool_add_contact, {"name": mcp.text("First and last name", maxLength=200)},
+                  {"phone": mcp.text("Phone number", maxLength=60), "email": mcp.text("Email address", maxLength=200), "company": mcp.text("Company", maxLength=200), "birthday": mcp.text("YYYY-MM-DD, or MM-DD without the year", maxLength=10),
+                   "notes": mcp.text("Notes", maxLength=2000)}, True)]
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 120
@@ -700,6 +857,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("X-HomeOS") != "1":
             self.close_connection = True
             return self.reply(403, {"error": "Not available at this address"})
+        if url.path == "/mcp":
+            code, body = mcp.answer("calendar", TOOLS, self.headers, self.body(2**16), (Refused,))
+            return self.reply(code, b"" if body is None else body)
         if url.path == "/api/import":
             data = self.body(IMPORT)
             return self.reply(200, import_(parse_qs(url.query)["to"][0], data))

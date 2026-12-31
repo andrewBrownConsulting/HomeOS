@@ -164,6 +164,24 @@ ok "at most 8, and only 100 characters count" "$(found 'len(f)' episode) $(find 
 do_ delete/$A '' >/dev/null; do_ delete/$G '' >/dev/null
 ok "what is deleted isn't found, until it is put back" "$(find plain)$(find "test garden") $(do_ restore/$A '') $(do_ restore/$G '') $(find plain) $(find "test garden")" " 200 200 A Plain Book The Test Garden"
 
+# mcp method 'params' [header] : asks as the assistant does, and gives the status and the reply. tool 'expression' name 'arguments' : reads what a
+# tool gives, as t, in Python, or the sentence if it refuses.
+mcp() { curl -s -m 20 -w '\n%{http_code}' -X POST -H "${3:-X-HomeOS: 1}" -H 'MCP-Protocol-Version: 2026-07-28' -H "Mcp-Method: $1" -H "Mcp-Name: $(python3 -c 'import json,sys;print(json.loads(sys.argv[1]).get("name",""))' "$2")" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$(python3 -c 'import json,sys;print(json.dumps({**json.loads(sys.argv[1]),"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}))' "$2")}" $U/mcp; }
+tool() { mcp tools/call "{\"name\":\"$2\",\"arguments\":$3}" | python3 -c 'import json,sys;r=json.loads(sys.stdin.readline())["result"];x=r["content"][0]["text"];t=x if r["isError"] else json.loads(x);print(eval(sys.argv[1]))' "$1"; }
+before=$(look '{**s, "adding": 0}') O=${BASE_PATH:-}/#
+ok "the assistant's tools, which only look" "$(mcp tools/list '{}' | python3 -c 'import json,sys;print([(t["name"], t["annotations"]["readOnlyHint"]) for t in json.loads(sys.stdin.readline())["result"]["tools"]])')" "[('find', True), ('books', True), ('podcasts', True)]"
+ok "it finds a book" "$(tool '[{**x, "when": len(x["when"])} for x in t]' find '{"words":"plain book"}')" "[{'title': 'A Plain Book', 'kind': 'Book', 'from': 'HomeOS Tests', 'when': 10, 'open': '${O}books/read/$A'}]"
+ok "it sees the books, and how far he is" "$(tool 'sorted((b["title"], b["author"], b["read"]) for b in t["books"]), "books_left_out" in t' books '{}') $(tool 't' books '{"words":"PLAIN tests"}')" "([('A Hostile Book', 'HomeOS Tests', '10%'), ('A Plain Book', 'HomeOS Tests', '40%')], False) {'books': [{'title': 'A Plain Book', 'author': 'HomeOS Tests', 'read': '40%', 'open': '${O}books/read/$A'}]}"
+ok "it sees the podcasts, with the episode he is in the middle of first" "$(tool 't["shows"], t["episodes"][0], [(e["title"], e["date"], e["played"]) for e in t["episodes"][1:]]' podcasts '{"words":"test garden"}')" "([{'title': 'The Test Garden', 'open': '${O}podcasts/shows/$G'}], {'title': 'Episode 5', 'show': 'The Test Garden', 'date': '2026-09-26', 'length': '0:01:00', 'played': 'stopped at 0:00:30', 'open': '${O}podcasts/play/$G/$E5'}, [('Episode 7', '2026-09-28', 'not started'), ('Episode 6', '2026-09-27', 'not started')])"
+ok "and all of them, in little room, saying what was left out" "$(tool 'len(t["shows"]) == '"$(look 'len(s["shows"])')"', len(t["episodes"]) + t.get("episodes_left_out", 0) == '"$(look 'sum(len(x["episodes"]) for x in s["shows"])')"', t["episodes"][0]["title"], len(x.encode()) < 8000' podcasts '{}')" "(True, True, 'Episode 5', True)"
+ok "a long list is cut, and says so" "$(python3 -c 'import ast,json;exec(next(ast.unparse(f) for f in ast.parse(open("server.py").read()).body if getattr(f,"name","")=="short"));t=short("books",[{"title":"é"*200}]*100,7500);print(len(t["books"]),t["books_left_out"])')" "18 82"
+ok "nothing is there: an empty list" "$(tool t find '{"words":"zzz"}') $(tool t books '{"words":"zzz"}') $(tool t podcasts '{"words":"zzz"}')" "[] {'books': []} {'shows': [], 'episodes': []}"
+ok "wrong questions are refused in words" "$(tool t find '{}') $(tool t books '{"title":"x"}') $(tool t podcasts '{"words":5}') $(tool t find "{\"words\":\"$(printf '%101s')\"}")" "Missing: words. There is no 'title' here. words must be of type string. words is too long, or has characters that can't be used."
+ok "so are a tool that isn't there, another site, and too much" "$(mcp tools/call '{"name":"delete","arguments":{}}' | tail -1) $(mcp tools/list '{}' 'X-Other: 1' | tail -1) $(head -c 70000 /dev/zero | curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H 'X-HomeOS: 1' --data-binary @- $U/mcp)" "400 403 413"
+ok "a note needs no answer" "$(curl -s -w '%{http_code}' -X POST -H 'X-HomeOS: 1' -d '{"jsonrpc":"2.0","method":"notifications/x"}' $U/mcp)" 202
+ok "and none of it changed anything" "$([ "$before" = "$(look '{**s, "adding": 0}')" ] && echo same)" same
+
 for a in http://127.0.0.1/ http://[::1]/ http://2130706433/ http://169.254.169.254/latest http://shelf-engine/ http://shelf:3700/ http://10.0.0.1/ file:///etc/passwd gopher://feeds/; do x="$x$(do_ follow "{\"feed\":\"$a\"}") "; done
 ok "feeds at private addresses are refused" "$x" "400 400 400 400 400 400 400 400 400 "
 do_ follow '{"feed":"http://feeds:8000/sneaky.xml"}' >/dev/null

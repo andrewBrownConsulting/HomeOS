@@ -15,7 +15,9 @@ import time
 import unicodedata
 import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
+
+import mcp
 
 DATA = os.environ.get("DATA", "/data")
 BASE = os.environ.get("BASE_PATH", "")   # such as "/notes", when it shares its site with other apps
@@ -30,6 +32,7 @@ SMALL, PIECE, BODY, BIGGEST = 2**20, 20 * 2**20, 50 * 2**20, 10 * 2**30   # Clou
 SPARE = int(os.environ.get("SPARE", 2**30))
 KEEP_PIECES = 7 * 86400
 SEARCHED = 32 * 2**20   # the most memory for the notes' texts, as the app may use 200 MB
+READ = 8000   # characters of a note that the assistant gets at once
 SQLITE, HIDDEN = b"SQLite format 3\0", b"sQLite format 3\0"
 
 
@@ -154,6 +157,10 @@ def around(text, words):
     return ("…" if text[:start].strip() and piece else "") + piece + ("…" if text[start + 160:].strip() else "")
 
 
+def is_note(path):
+    return path.startswith("Notes/") and path.endswith(".md")
+
+
 def find(q):
     global TEXTS
     words = fold(q.strip()[:100]).split()
@@ -168,7 +175,7 @@ def find(q):
             found.append((rank, -thing[1]["at"], *thing))
     with STORE.lock:
         live = [(p, h[-1]) for p, h in STORE.history.items() if h[-1]["sum"]]
-    notes = [n for n in live if n[0].startswith("Notes/") and n[0].endswith(".md") and n[1]["size"] <= SMALL]
+    notes = [n for n in live if is_note(n[0]) and n[1]["size"] <= SMALL]
     with SEARCHING:
         texts, used = {}, 0
         for path, e in sorted(notes, key=lambda n: -n[1]["at"]):
@@ -184,15 +191,16 @@ def find(q):
     for path, e in live:
         if path.startswith("Files/"):
             hit(fold(path[6:]), lambda text: text.rsplit("/", 1)[-1], path, e)
-    things = []
-    for _, _, path, e in heapq.nsmallest(8, found, key=lambda f: f[:3]):
-        if path.startswith("Files/"):
-            title, about, kind = path.rsplit("/", 1)[1], " / ".join(path.split("/")[1:-1]), "File"
-        else:
-            title, rest = heading(written(e["sum"], e["size"]))
-            about, kind = around(rest, [w for w in words if w not in fold(title)]), "Note"
-        things.append({"title": title, "from": about, "kind": kind, "at": e["at"], "picture": None, "open": "#" + quote(path)})
-    return things
+    return [thing(path, e, words) for _, _, path, e in heapq.nsmallest(8, found, key=lambda f: f[:3])]
+
+
+def thing(path, e, words=()):
+    if path.startswith("Files/"):
+        title, about, kind = path.rsplit("/", 1)[1], " / ".join(path.split("/")[1:-1]), "File"
+    else:
+        title, rest = heading(written(e["sum"], e["size"]))
+        about, kind = around(rest, [w for w in words if w not in fold(title)]), "Note"
+    return {"title": title, "from": about, "kind": kind, "at": e["at"], "picture": None, "open": "#" + quote(path)}
 
 
 def drive():
@@ -309,6 +317,31 @@ def add_piece(sum_, size, offset, piece):
         return 200, {"offset": size, "done": True}
 
 
+def whole(size, blocks):
+    """Stores a content that comes in one go. Returns its sum and size."""
+    digest = hashlib.sha256()
+    if size > BODY:
+        raise Refused(413, "Too big")
+    where = home(size)
+    room(where, size)
+    file = f"{where}/pieces/{secrets.token_hex(16)}"
+    try:
+        with open(file, "xb") as f:
+            for block in blocks:
+                digest.update(block)
+                f.write(swapped(block) if size <= SMALL and not f.tell() else block)
+            f.flush()
+            os.fsync(f.fileno())
+        sum_ = digest.hexdigest()
+        with lock(sum_):
+            if not stored(sum_, size):
+                settle(file, where, sum_, size)
+    finally:
+        if os.path.exists(file):
+            os.remove(file)
+    return sum_, size
+
+
 def clear_pieces():
     """Forgets uploads that nobody has carried on with for a week."""
     while True:
@@ -357,6 +390,87 @@ def clean(path):
     if not path or len(path.encode()) > 500 or re.search(r"[\x00-\x1f\\]", path) or any(p in ("", ".", "..") for p in path.split("/")):
         raise ValueError("bad path")
     return path
+
+
+def with_ids(things):
+    """For the assistant: notes get the id that the other tools take."""
+    return [{**l, **({"id": unquote(t["open"][1:])} if t["kind"] == "Note" else {})} for t, l in zip(things, mcp.linked(BASE, things))]
+
+
+def recent():
+    with STORE.lock:
+        live = [(p, h[-1]) for p, h in STORE.history.items() if h[-1]["sum"]]
+    last = lambda some: with_ids([thing(*n) for n in heapq.nlargest(8, some, key=lambda n: n[1]["at"])])
+    return {"notes": last(n for n in live if is_note(n[0]) and n[1]["size"] <= SMALL), "files": last(n for n in live if n[0].startswith("Files/"))}
+
+
+def one_note(id):
+    """Its versions, newest first, and its content."""
+    past = STORE.versions(id) if is_note(id) else []
+    if not past or not past[0]["sum"]:
+        raise mcp.Wrong("There is no such note. Take the id from find or recent.")
+    if past[0]["size"] > SMALL:
+        raise mcp.Wrong("That note is over 1 MB, too long for this.")
+    file = stored(past[0]["sum"], past[0]["size"])
+    if not file:
+        raise mcp.Wrong("The text of that note is missing here.")
+    with open(file, "rb") as f:
+        return past, swapped(f.read())
+
+
+def read_note(id, start=0):
+    past, data = one_note(id)
+    text = data.decode("utf-8-sig", "replace")
+    left = len(text) - start - READ
+    return {"title": heading(text)[0], "when": time.strftime("%Y-%m-%d", time.localtime(past[0]["at"])), "text": text[start:start + READ],
+            **({"more": f"{left} more characters were left out. Go on with start {start + READ}."} if left > 0 else {}), "open": f"{BASE}/#{quote(id)}"}
+
+
+def save_note(path, base, data):
+    sum_, size = whole(len(data), [data])
+    try:
+        STORE.change(path, base, sum_, size, round(time.time(), 3), "web")   # as the page does
+    except Clash:
+        raise mcp.Wrong("The note was changed just now, so nothing was saved. Read it again first.") from None
+    return {"saved": heading(data.decode("utf-8-sig", "replace"))[0], "id": path, "open": f"{BASE}/#{quote(path)}"}
+
+
+def add_note(title, text):
+    title, text = " ".join(title.split()).lstrip("# "), text.strip("\n")
+    if not title or not text.strip():
+        raise mcp.Wrong("A note needs a title and a text.")
+    twin = any(t["kind"] == "Note" and t["title"] == title for t in find(title))
+
+    def do():
+        path = name = time.strftime("Notes/%Y%m%d-%H%M%S")   # named by the time, as on the page
+        n = 1
+        while path + ".md" in STORE.history:   # nor the name of a deleted one
+            n += 1
+            path = f"{name} {n}"
+        return save_note(path + ".md", None, f"{title}\n\n{text}".encode())
+    return mcp.Change(f"Make a new note called “{title}”?{' There is already a note with that name, and it stays as it is.' if twin else ''} This is its text:\n\n{text}", do)
+
+
+def add_to_note(id, text):
+    """The number of the version is in the question, so a yes counts only for the note as it was then: after a change it is asked again."""
+    past, data = one_note(id)
+    text = text.strip("\n")
+    if not text.strip():
+        raise mcp.Wrong("There is no text to add.")
+    new = data + (b"\n" if data and not data.endswith(b"\n") else b"") + text.encode()
+    if len(new) > SMALL:
+        raise mcp.Wrong("The note would be over 1 MB, too long for this.")
+    folder, version = " / ".join(id.split("/")[1:-1]), sum(v["sum"] is not None for v in past)
+    return mcp.Change(f"Add text at the end of the note “{heading(data.decode('utf-8-sig', 'replace'))[0]}”{f' in the folder “{folder}”' if folder else ''}, last changed on {time.strftime('%-d %B %Y', time.localtime(past[0]['at']))}? "
+                      f"The note as it is now (version {version}) is kept under Old versions. This is added:\n\n{text}", lambda: save_note(id, past[0]["sum"], new))
+
+
+ID, TEXT = mcp.text("The note's id, from find or recent", maxLength=500), mcp.text("Plain text", maxLength=20000)
+TOOLS = [mcp.tool("find", "Look in notes and files", "Finds the person's notes (by title and text) and files (by name and folder only). All the words must match. Gives the 8 best at most.", lambda words: with_ids(find(words)), {"words": mcp.text("A few words", maxLength=100)}),
+         mcp.tool("read_note", "Read a note", f"The text of one note, up to {READ} characters at a time.", read_note, {"id": ID}, {"start": mcp.number("Go on from this character", minimum=0)}),
+         mcp.tool("recent", "Latest notes and files", "The 8 notes and the 8 files changed last, newest first.", recent),
+         mcp.tool("add_note", "Make a note", "Makes a new note. The title becomes its first line, so leave it out of the text.", add_note, {"title": mcp.text("One line", maxLength=200), "text": TEXT}, changes=True),
+         mcp.tool("add_to_note", "Add to a note", "Puts text on a new line at the end of a note.", add_to_note, {"id": ID, "text": TEXT}, changes=True)]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -487,6 +601,11 @@ class Handler(BaseHTTPRequestHandler):
         self.left = max(int(self.headers.get("Content-Length") or 0), 0)
         if path == "/api/piece":
             return self.piece(q)
+        if path == "/mcp":
+            if self.left > 2**16:
+                raise Refused(413, "Too big")
+            code, body = mcp.answer("notes", TOOLS, self.headers, b"".join(self.blocks()), (Refused,))
+            return self.reply(code, b"" if body is None else body)
         if path not in ("/api/put", "/api/delete"):
             return self.answer(404, {"error": "Not found"})
         name, base, at, by = clean(q["path"]), q["base"] or None, round(float(q.get("at") or time.time()), 3), q.get("by", "")[:40]
@@ -497,7 +616,7 @@ class Handler(BaseHTTPRequestHandler):
             if not stored(sum_, size):
                 return self.reply(404, {"error": "Not stored yet"})
         else:
-            sum_, size = self.whole()
+            sum_, size = whole(self.left, self.blocks())
         self.reply(200, STORE.change(name, base, sum_, size, at, by))
 
     def piece(self, q):
@@ -521,30 +640,9 @@ class Handler(BaseHTTPRequestHandler):
             raise Cut
         self.reply(*answer)
 
-    def whole(self):
-        """Stores the request's body. Returns its sum and size."""
-        size, digest = self.left, hashlib.sha256()
-        if size > BODY:
-            raise Refused(413, "Too big")
-        where = home(size)
-        room(where, size)
-        file = f"{where}/pieces/{secrets.token_hex(16)}"
-        try:
-            with open(file, "xb") as f:
-                while self.left:
-                    block = self.take()
-                    digest.update(block)
-                    f.write(swapped(block) if size <= SMALL and not f.tell() else block)
-                f.flush()
-                os.fsync(f.fileno())
-            sum_ = digest.hexdigest()
-            with lock(sum_):
-                if not stored(sum_, size):
-                    settle(file, where, sum_, size)
-        finally:
-            if os.path.exists(file):
-                os.remove(file)
-        return sum_, size
+    def blocks(self):
+        while self.left:
+            yield self.take()
 
     def log_message(self, *args):
         pass

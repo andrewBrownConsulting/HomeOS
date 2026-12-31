@@ -731,6 +731,136 @@ END:VCARD
         self.start(PUBLIC_HOST="me.example")
         self.assertEqual([call("GET", "/api/find?q=a", headers={"Host": h})[0] for h in ("me.example", "localhost")], [200, 403])
 
+    # The assistant's tools
+
+    def rpc(self, method, params, headers=None, able=None):
+        params = {**params, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {"elicitation": {}} if able is None else able}}
+        own = {"X-HomeOS": "1", "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method, **({"Mcp-Name": params["name"]} if "name" in params else {})}
+        return call("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}), own if headers is None else headers)
+
+    def use(self, name, given, **more):
+        """What a tool gives, or its sentence if it can't."""
+        r = self.rpc("tools/call", {"name": name, "arguments": given, **more})[1]["result"]
+        if r["resultType"] == "input_required":
+            return r
+        said = r["content"][0]["text"]
+        return said if r["isError"] else json.loads(said)
+
+    def asked(self, name, /, **given):
+        """The sentence for the person, and what says yes to it."""
+        r = self.use(name, given)
+        self.assertIsInstance(r, dict, r)
+        return r["inputRequests"]["yes"]["params"]["message"], lambda action="accept", given=given: self.use(name, given, requestState=r["requestState"], inputResponses={"yes": {"action": action}})
+
+    def everything(self):
+        return call("GET", "/export?of=calendar")[1], call("GET", "/export?of=contacts")[1], call("GET", "/api/history")[1]
+
+    def test_tools(self):
+        tools = self.rpc("tools/list", {})[1]["result"]["tools"]
+        self.assertEqual([(t["name"], t["annotations"]["readOnlyHint"]) for t in tools], [("find", True), ("events", True), ("contact", True), ("add_event", False), ("add_contact", False)])
+        for headers in ({}, {"X-HomeOS": "1", "Host": "evil.example"}):
+            self.assertEqual(self.rpc("tools/list", {}, headers)[0], 403)
+        r, data = call("POST", "/mcp", '{"jsonrpc": "2.0", "method": "notifications/x"}', {"X-HomeOS": "1"}, raw=True)
+        self.assertEqual((r.status, data, call("POST", "/mcp", "x" * 2**17, {"X-HomeOS": "1"})[0], call("GET", "/api/health")[0]), (202, b"", 413, 200))
+
+    def test_tools_that_look(self):
+        zoe = post("person", book="contacts", changes={"first": "Zoë", "last": "Poe", "company": "Acme", "notes": "secret", "birthday": [None, 7, 2], "phones": [{"label": "Mobile", "value": "07700 900123"}], "emails": [{"label": "", "value": "z@example.com"}],
+                                                       "addresses": [{"label": "Home", "value": {"street": "1 High St\nFlat 2", "town": "Ely"}}]})[1]["name"]
+        tea, trip = add("Tea with Zoë", "2031-07-01T00:30", "2031-07-01T01:30", {"every": "day", "count": 2}, place="Park"), add("Trip", "2031-07-03", "2031-07-04")
+        before, where = self.everything(), lambda e, *which: BASE + "/#" + "/".join(["calendar/calendar", e["name"], *which])
+        found = {f["kind"]: f for f in self.use("find", {"words": "zoe"})}
+        self.assertEqual(found["Contact"], {"title": "Zoë Poe", "kind": "Contact", "from": "Acme", "open": f"{BASE}/#contacts/contacts/{zoe}", "id": f"contacts/{zoe}"})
+        self.assertEqual(found["Event"], {"title": "Tea with Zoë", "kind": "Event", "from": "Tuesday 1 July 2031, Park", "open": where(tea, "20310630T233000Z")})
+        self.assertEqual(self.use("find", {"words": "nobody"}), [])
+        self.assertEqual(self.use("contact", {"id": found["Contact"]["id"]}), {"name": "Zoë Poe", "company": "Acme", "phones": [{"kind": "Mobile", "number": "07700 900123"}], "emails": [{"email": "z@example.com"}],
+                                                                               "addresses": [{"kind": "Home", "address": "1 High St Flat 2, Ely"}], "birthday": "07-02", "open": f"{BASE}/#contacts/contacts/{zoe}"})
+        got = self.use("events", {"from": "2031-07-01", "to": "2031-07-03", "zone": "Europe/London"})
+        self.assertEqual(got, {"events": [
+            {"title": "Tea with Zoë", "calendar": "Calendar", "all_day": False, "start": "2031-07-01T00:30", "end": "2031-07-01T01:30", "place": "Park", "open": where(tea, "20310630T233000Z")},
+            {"title": "Zoë Poe’s birthday", "calendar": "Birthdays", "all_day": True, "start": "2031-07-02", "end": "2031-07-02", "open": f"{BASE}/#contacts/contacts/{zoe}"},
+            {"title": "Tea with Zoë", "calendar": "Calendar", "all_day": False, "start": "2031-07-02T00:30", "end": "2031-07-02T01:30", "place": "Park", "open": where(tea, "20310701T233000Z")},
+            {"title": "Trip", "calendar": "Calendar", "all_day": True, "start": "2031-07-03", "end": "2031-07-04", "open": where(trip)}]})
+        self.assertEqual(self.use("events", {"from": "2031-07-01", "to": "2031-07-01", "zone": "America/New_York"})["events"][0]["start"], "2031-07-01T19:30")
+        for name, given in (("events", {"from": "2031-07-01", "to": "2031-09-01", "zone": "UTC"}), ("events", {"from": "2031-07-02", "to": "2031-07-01", "zone": "UTC"}), ("events", {"from": "2031-02-30", "to": "2031-03-01", "zone": "UTC"}),
+                            ("events", {"from": "20310701", "to": "2031-07-02", "zone": "UTC"}), ("events", {"from": "0001-01-01", "to": "0001-01-02", "zone": "UTC"}), ("events", {"from": "2031-07-01", "to": "2031-07-02", "zone": "../etc/passwd"}),
+                            ("events", {"from": "2031-07-01"}), ("find", {}), ("find", {"words": "x", "more": "y"}), ("contact", {"id": "contacts/none.vcf"}), ("contact", {"id": "calendar/" + tea["name"]}), ("contact", {"id": "contacts/../calendar/x"}), ("contact", {"id": ""})):
+            said = self.use(name, given)
+            self.assertTrue(type(said) is str and said.endswith("."), (name, given, said))
+        self.assertEqual(len(self.use("events", {"from": "2031-07-01", "to": "2031-08-31", "zone": "UTC"})["events"]), 4)
+        self.assertEqual(self.everything(), before)
+
+    def test_many_events_stay_small(self):
+        for n in range(3):
+            add(f"Class {n} " + "é" * 400, "2031-07-01T10:00", "2031-07-01T11:00", {"every": "day"}, place="Somewhere far away")
+        got = self.use("events", {"from": "2031-07-01", "to": "2031-08-31", "zone": "UTC"})
+        n = len(got["events"])
+        self.assertTrue(5 < n < 186 and len(json.dumps(got, ensure_ascii=False).encode()) < 8000 and all("place" not in e and e["open"] for e in got["events"]))
+        self.assertEqual(got["left_out"], f"The places are left out, to save room. {186 - n} more events are left out, the first of them on {date(2031, 7, 1) + timedelta(n // 3)}. Ask for fewer days.")
+
+    def test_a_tool_that_adds_an_event(self):
+        before = self.everything()
+        given = {"title": " Dentist\n\u202e check ", "day": "2031-07-01", "start": "10:00", "end": "11:30", "zone": "America/New_York", "place": "1 High St; Ely", "notes": "Bring:\n- card\n\n\n\n- 5 pounds", "calendar": "CALENDAR"}
+        says, yes = self.asked("add_event", **given)
+        self.assertEqual(says, "Add to the calendar “Calendar”, Tuesday 1 July 2031, 10:00 to 11:30 (America/New York time): “Dentist check”. Place: “1 High St; Ely”. Notes: “Bring:\n- card\n\n- 5 pounds”")
+        self.assertIn("requestState", yes("decline"))
+        self.assertIn("requestState", yes(given={**given, "title": "Other"}))   # a yes is only to what was asked
+        self.assertEqual(self.rpc("tools/call", {"name": "add_event", "arguments": given}, able={})[0], 400)   # nobody can be asked
+        self.assertEqual(self.everything(), before)
+        done = yes()
+        self.assertIn("requestState", yes())   # not twice
+        e, = events("2031-07-01", "2031-07-02")
+        self.assertEqual(done, {"added": "Dentist check", "when": "Tuesday 1 July 2031, 10:00 to 11:30 (America/New York time)", "calendar": "Calendar", "open": f"{BASE}/#calendar/calendar/{e['name']}"})
+        r = read(e)
+        self.assertEqual((e["start"], r["title"], r["place"], r["notes"], r["time"], r["repeat"], r["remind"]), ("2031-07-01T15:00", "Dentist check", "1 High St; Ely", "Bring:\n- card\n\n- 5 pounds", when("2031-07-01T10:00", "2031-07-01T11:30", "America/New_York"), None, None))
+
+    def test_the_words_for_when(self):
+        for given, says, start, end in (({}, "Tuesday 1 July 2031, all day", "2031-07-01", "2031-07-02"), ({"last_day": "2031-07-03"}, "all day from Tuesday 1 July 2031 to Thursday 3 July 2031", "2031-07-01", "2031-07-04"),
+                                        ({"last_day": "2031-07-02", "start": "22:00", "end": "01:00", "zone": "Europe/London"}, "from Tuesday 1 July 2031, 22:00, to Wednesday 2 July 2031, 01:00 (Europe/London time)", "2031-07-01T22:00", "2031-07-02T01:00")):
+            said, yes = self.asked("add_event", title="X", day="2031-07-01", **given)
+            self.assertEqual(said, f"Add to the calendar “Calendar”, {says}: “X”.")
+            name = yes()["open"].split("/")[-1]
+            self.assertEqual([(e["start"], e["end"]) for e in events("2031-07-01", "2031-07-05") if e["name"] == name], [(start, end)])
+
+    def test_what_a_tool_can_not_add(self):
+        post("calendar", title="Work", colour="#000000"), post("calendar", title="work", colour="#000000")
+        before = self.everything()
+        for more in ({"title": " \u200b"}, {"day": "2031-02-29"}, {"day": "tomorrow"}, {"start": "10:00"}, {"end": "10:00", "zone": "UTC"}, {"start": "10:00", "end": "11:00"}, {"start": "10:00", "end": "11:00", "zone": "Mars"}, {"start": "25:00", "end": "26:00", "zone": "UTC"},
+                     {"start": "10:00", "end": "09:00", "zone": "UTC"}, {"last_day": "2031-06-30"}, {"calendar": "Nothing"}, {"calendar": "Work"}, {"title": "x" * 201}, {"notes": "x" * 2001}, {"repeat": "week"}):
+            said = self.use("add_event", {"title": "X", "day": "2031-07-01", **more})
+            self.assertIs(type(said), str, more)
+        self.assertIn("There is: Calendar, Work, work", self.use("add_event", {"title": "X", "day": "2031-07-01", "calendar": "Nothing"}))
+        for more in ({"name": " "}, {"phone": "call me"}, {"email": "zoe"}, {"birthday": "02-30"}, {"birthday": "1970-13-01"}, {"birthday": "May"}):
+            self.assertIs(type(self.use("add_contact", {"name": "X", **more})), str, more)
+        self.assertEqual(self.everything(), before)
+
+    def test_a_calendar_that_went_or_got_another_name(self):
+        id_ = post("calendar", title="Club", colour="#000000")[1]["id"]
+        _, yes = self.asked("add_event", title="X", day="2031-07-01", calendar="Club")
+        _, first = self.asked("add_event", title="X", day="2031-07-01")
+        post("calendar", id="calendar", title="Home", colour="#000000")
+        self.assertIn("“Home”", first()["inputRequests"]["yes"]["params"]["message"])   # asked again, with the new name
+        post("calendar/delete", id=id_)
+        self.assertIn("no calendar with that name", yes())
+        self.assertEqual(events("2031-07-01", "2031-07-02"), [])
+
+    def test_a_tool_that_adds_a_contact(self):
+        before = self.everything()
+        says, yes = self.asked("add_contact", name="Zoë van Poe", phone="+44 7700 900123", email="z@example.com", company="Acme, Ltd", birthday="1970-05-06", notes="Met in Ely")
+        self.assertEqual(says, "Add a new contact to “Contacts”: first name “Zoë van”, last name “Poe”, company “Acme, Ltd”, phone “+44 7700 900123”, email “z@example.com”, birthday 6 May 1970. Notes: “Met in Ely”")
+        self.assertIn("requestState", yes("decline"))
+        self.assertEqual(self.everything(), before)
+        done = yes()
+        self.assertIn("requestState", yes())
+        p, = call("GET", "/api/people")[1]["people"]
+        self.assertEqual(done, {"added": "Zoë van Poe", "id": "contacts/" + p["name"], "open": f"{BASE}/#contacts/contacts/{p['name']}"})
+        p = call("GET", "/api/person?" + urlencode({"book": "contacts", "name": p["name"]}))[1]
+        self.assertEqual((p["title"], p["first"], p["last"], p["company"], p["phones"][0]["value"], p["emails"][0]["value"], p["birthday"], p["notes"]), ("Zoë van Poe", "Zoë van", "Poe", "Acme, Ltd", "+44 7700 900123", "z@example.com", [1970, 5, 6], "Met in Ely"))
+        self.assertEqual(self.use("contact", {"id": done["id"]})["birthday"], "1970-05-06")
+        self.assertEqual(self.asked("add_contact", name="zoe van poe", birthday="02-29")[0], "Add a new contact to “Contacts”, where there is already one called “zoe van poe”: first name “zoe van”, last name “poe”, birthday 29 February.")
+        says, yes = self.asked("add_contact", name="Bolt Ltd", company="Bolt Ltd")
+        yes()
+        self.assertEqual((says, self.use("find", {"words": "bolt"})[0]["title"]), ("Add a new contact to “Contacts”: company “Bolt Ltd”.", "Bolt Ltd"))
+
     def test_one_bad_file_hides_nothing_else(self):
         dav("PUT", "/me/calendar/s.ics", vevent("s", "DTSTART:20260106T100000Z", "SUMMARY:Often", "RRULE:FREQ=MINUTELY"))
         add("Tea", "2026-01-07", "2026-01-07")

@@ -24,7 +24,7 @@ def call(method, path, body=None, headers=None):
     r = c.getresponse()
     data = r.read()
     c.close()
-    return r.status, json.loads(data) if r.headers["Content-Type"] == "application/json" else data
+    return r.status, json.loads(data) if data and r.headers["Content-Type"] == "application/json" else data
 
 
 def put(path, body, base="", **q):
@@ -50,6 +50,24 @@ def files(under=""):
 
 def find(q, **more):
     return call("GET", "/api/find?" + urlencode({"q": q}), **more)
+
+
+def rpc(method, headers=None, able={"elicitation": {}}, **params):
+    params["_meta"] = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": able}
+    return call("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, ensure_ascii=False).encode(), {"X-HomeOS": "1", "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method, **({"Mcp-Name": params["name"]} if "name" in params else {})} if headers is None else headers)
+
+
+def use(tool, **given):
+    """What a tool gives, or the sentence that says what is wrong."""
+    r = rpc("tools/call", name=tool, arguments=given)[1]["result"]
+    text = r["content"][0]["text"]
+    return text if r["isError"] else json.loads(text)
+
+
+def asks(tool, **given):
+    """The question, and a way to answer it."""
+    r = rpc("tools/call", name=tool, arguments=given)[1]["result"]
+    return r["inputRequests"]["yes"]["params"]["message"], lambda action="accept", **other: rpc("tools/call", name=tool, arguments={**given, **other}, requestState=r["requestState"], inputResponses={"yes": {"action": action}})[1]["result"]
 
 
 def titles(q):
@@ -456,6 +474,114 @@ assert server.Store().history == s.history and s.lines == 4
             most = int(next(l for l in open(f"/proc/{self.p.pid}/status") if l.startswith("VmHWM")).split()[1])
             self.assertLess(most, 120000)
 
+    def test_tools_that_look(self):
+        put("Notes/a.md", "Café plans\n\nBring a torch".encode(), at=1000), put("Notes/Trips & more/50% #1?.md", b"Second\none", at=2000)
+        put("Files/Docs/é 1.pdf", b"x", at=3000), put("Notes/other.txt", b"torch"), put("Phone/places.json", b"torch")
+        before = files()
+        self.assertEqual([t["name"] for t in rpc("tools/list")[1]["result"]["tools"]], ["find", "read_note", "recent", "add_note", "add_to_note"])
+        cafe = {"title": "Café plans", "kind": "Note", "from": "Bring a torch", "when": "1970-01-01", "open": BASE + "/#Notes/a.md", "id": "Notes/a.md"}
+        self.assertEqual((use("find", words="cafe torch"), use("find", words="nowhere")), ([cafe], []))
+        pdf = {"title": "é 1.pdf", "kind": "File", "from": "Docs", "when": "1970-01-01", "open": BASE + "/#" + quote("Files/Docs/é 1.pdf")}
+        self.assertEqual(use("find", words="pdf"), [pdf])
+        r = use("recent")
+        self.assertEqual(([n["id"] for n in r["notes"]], r["notes"][1], r["files"]), (["Notes/Trips & more/50% #1?.md", "Notes/a.md"], cafe, [pdf]))
+        self.assertEqual(use("read_note", id="Notes/Trips & more/50% #1?.md"), {"title": "Second", "when": "1970-01-01", "text": "Second\none", "open": BASE + "/#" + quote("Notes/Trips & more/50% #1?.md")})
+        for id_ in ("Notes/none.md", "Notes/other.txt", "Phone/places.json", "Files/Docs/é 1.pdf", "../log.jsonl", ""):
+            self.assertIn("no such note", use("read_note", id=id_), id_)
+        self.assertEqual((use("find"), use("find", words="a", more="b"), use("read_note", id=5)), ("Missing: words.", "There is no 'more' here.", "id must be of type string."))
+        self.assertEqual(files(), before)
+
+    def test_tools_with_long_and_many_notes(self):
+        long = "Long\n" + "é123456789" * 1000
+        put("Notes/long.md", long.encode()), put("Notes/huge.md", b"x" * (2**20 + 1))
+        for i in range(12):
+            put(f"Notes/{i}.md", b"Note %d" % i, at=i)
+            put(f"Files/{i}", b"", at=i)
+        one = use("read_note", id="Notes/long.md")
+        two = use("read_note", id="Notes/long.md", start=8000)
+        self.assertEqual((one["text"] + two["text"], one["more"], "more" in two), (long, "2005 more characters were left out. Go on with start 8000.", False))
+        self.assertIn("over 1 MB", use("read_note", id="Notes/huge.md"))
+        self.assertIn("over 1 MB", use("add_to_note", id="Notes/huge.md", text="a"))
+        r = use("recent")
+        self.assertEqual(([n["title"] for n in r["notes"]], [f["title"] for f in r["files"]]), (["Long"] + [f"Note {i}" for i in range(11, 4, -1)], [str(i) for i in range(11, 3, -1)]))
+
+    def test_the_assistant_makes_a_note(self):
+        put("Notes/old.md", b"Shopping\n\nEggs")
+        before, text = files(), "Milk\n" + "é" * 19994 + "\n"
+        says, answer = asks("add_note", title=" # Shopping\n list ", text=text)
+        self.assertEqual(says, "Make a new note called “Shopping list”? This is its text:\n\n" + text.strip())
+        self.assertEqual([answer(a).get("isError") for a in ("decline", "cancel")] + [answer(text="Something else").get("isError")], [None] * 3)
+        self.assertEqual(files(), before)
+        done = json.loads(answer()["content"][0]["text"])
+        self.assertEqual((done["saved"], done["open"]), ("Shopping list", f"{BASE}/#{quote(done['id'])}"))
+        self.assertRegex(done["id"], r"^Notes/\d{8}-\d{6}\.md$")
+        self.assertEqual(call("GET", "/blob/" + files()["files"][done["id"]]["sum"])[1].decode(), "Shopping list\n\n" + text.strip())
+        after = files()
+        self.assertEqual((answer()["resultType"], files(), len(after["files"])), ("input_required", after, 2))   # a yes counts once
+        says, answer = asks("add_note", title="Shopping", text="Bread")
+        self.assertEqual(says, "Make a new note called “Shopping”? There is already a note with that name, and it stays as it is. This is its text:\n\nBread")
+        more = [asks("add_note", title="Shopping", text=f"Bread {i}")[1] for i in range(4)]
+        ids = [json.loads(a()["content"][0]["text"])["id"] for a in [answer, *more]]   # in the same second
+        now = files()["files"]
+        self.assertEqual((len(set(ids)), len(now), now["Notes/old.md"]["sum"]), (5, 7, sha(b"Shopping\n\nEggs")))
+        for wrong in ({"title": " # ", "text": "a"}, {"title": "a", "text": " \n"}, {"title": "a" * 201, "text": "a"}, {"title": "a", "text": "a" * 20001}, {"title": "a"}, {"title": "a", "text": "\x00"}):
+            self.assertIs(type(use("add_note", **wrong)), str)
+        self.assertEqual(files()["files"], now)
+
+    def test_the_assistant_adds_to_a_note(self):
+        note = "Notes/Home/x.md"
+        a = put(note, "\ufeffShopping\r\nEggs".encode(), at=1000)[1]["sum"]
+        text = lambda: call("GET", "/blob/" + files()["files"][note]["sum"])[1].decode()
+        says, answer = asks("add_to_note", id=note, text="Milk\nBread\n")
+        self.assertEqual(says, "Add text at the end of the note “Shopping” in the folder “Home”, last changed on 1 January 1970? The note as it is now (version 1) is kept under Old versions. This is added:\n\nMilk\nBread")
+        self.assertEqual((answer("decline")["resultType"], files()["files"][note]["sum"]), ("input_required", a))
+        self.assertEqual(json.loads(answer()["content"][0]["text"]), {"saved": "Shopping", "id": note, "open": BASE + "/#" + quote(note)})
+        self.assertEqual((answer()["resultType"], text()), ("input_required", "\ufeffShopping\r\nEggs\nMilk\nBread"))
+        versions = call("GET", "/api/versions?" + urlencode({"path": note}))[1]["versions"]
+        self.assertEqual(([v["sum"] for v in versions][1:], versions[0]["by"]), ([a], "web"))
+        _, answer = asks("add_to_note", id=note, text="Tea")   # it changes before the yes, but looks the same in the question
+        b = put(note, b"Shopping\nHam\n", versions[0]["sum"], at=versions[0]["at"])[1]["sum"]
+        again = answer()
+        self.assertEqual((again["resultType"], files()["files"][note]["sum"]), ("input_required", b))
+        self.assertIn("(version 3)", again["inputRequests"]["yes"]["params"]["message"])
+        self.assertFalse(asks("add_to_note", id=note, text="Tea")[1]()["isError"])
+        self.assertEqual(text(), "Shopping\nHam\nTea")
+        _, answer = asks("add_to_note", id=note, text="Jam")
+        call("POST", "/api/delete?" + urlencode({"path": note, "base": files()["files"][note]["sum"]}))
+        self.assertTrue(answer()["isError"])
+        self.assertIn("no such note", use("add_to_note", id=note, text="Jam"))
+        put("Notes/full.md", b"x" * (2**20 - 5))
+        self.assertIn("over 1 MB", use("add_to_note", id="Notes/full.md", text="12345"))
+        self.assertIn("no text", use("add_to_note", id="Notes/full.md", text="\n "))
+        self.assertEqual(list(files()["files"]), ["Notes/full.md"])
+
+    def test_a_change_at_the_very_last_moment(self):
+        """After the yes was checked, but before it is written."""
+        self.stop()
+        subprocess.run([sys.executable, "-c", """
+import mcp, server
+put = lambda text, base: server.STORE.change("Notes/a.md", base, *server.whole(len(text), [text]), 1, "phone")["sum"]
+a = put(b"One", None)
+change = server.add_to_note("Notes/a.md", "more")
+b = put(b"Two", a)
+try:
+    change.do()
+except mcp.Wrong as e:
+    assert "nothing was saved" in str(e)
+else:
+    raise SystemExit("it was overwritten")
+assert server.STORE.now("Notes/a.md") == b
+"""], cwd=HERE, env={**os.environ, "DATA": self.dir.name, "FILES": self.box.name, "SPARE": "0", "PYTHONDONTWRITEBYTECODE": "1"}, check=True, timeout=20)
+
+    def test_who_may_use_the_tools(self):
+        self.assertEqual(rpc("tools/list", {})[0], 403)
+        self.assertEqual(rpc("tools/list", {"X-HomeOS": "1", "Host": "evil.example"})[0], 403)
+        self.assertEqual(rpc("tools/call", able={}, name="add_note", arguments={"title": "a", "text": "b"})[0], 400)
+        self.assertEqual(rpc("tools/call", name="delete", arguments={})[0], 400)
+        self.assertEqual((call("POST", "/mcp", b" " * (2**16 + 1))[0], call("POST", "/mcp", b"{")[0]), (413, 400))
+        self.assertEqual(call("POST", "/mcp", b'{"jsonrpc": "2.0", "method": "notifications/initialized"}'), (202, b""))
+        self.assertEqual(files()["files"], {})
+
     def test_found_things_open(self):
         put("Notes/20260101-100000.md", "Café plans\n\nBring a torch".encode()), put("Notes/Trips & more/50% #1?.md", b"Second\none")
         put("Files/Docs/taxes 2026/é 100% #1?.pdf", b"x"), put("Files/top", b"x")
@@ -465,6 +591,8 @@ assert server.Store().history == s.history and s.lines == 4
             path = unquote(t["open"][1:])
             text = call("GET", "/blob/" + files()["files"][path]["sum"])[1].decode()
             things.append({**t, "name": path.split("/")[-1], "text": text})
+        made = json.loads(asks("add_note", title="Made by the assistant", text="Hello")[1]()["content"][0]["text"])   # a whole address, which starts with BASE
+        things.append({"kind": "Note", "open": made["open"].removeprefix(BASE + "/"), "name": "", "text": "Made by the assistant\n\nHello"})
         if subprocess.run(["node", "-e", 'require(process.env.PLAYWRIGHT || "playwright")'], capture_output=True, cwd=HERE).returncode if shutil.which("node") else True:
             self.skipTest("the page was NOT checked: node or Playwright is missing")
         p = subprocess.run(["node", "test-page.js", f"http://localhost:{PORT}{BASE}/", json.dumps(things)], capture_output=True, text=True, cwd=HERE, timeout=180)

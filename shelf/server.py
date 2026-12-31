@@ -19,12 +19,15 @@ import unicodedata
 import urllib.error
 import urllib.request
 import zipfile
+from datetime import timedelta
 from email.utils import mktime_tz, parsedate_tz
 from html.parser import HTMLParser
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 from xml.etree import ElementTree
+
+import mcp
 
 ENGINE, STATE = os.environ.get("ENGINE", "shelf-engine:80"), "/state/shelf.json"
 BASE = os.environ.get("BASE_PATH", "")   # such as "/shelf", when it shares its site with other apps
@@ -284,6 +287,49 @@ def find(q):
                 rank = (title != q) + (not title.startswith(q)) + (not all(w in title for w in words))
                 found.append(((rank, ("Book", "Podcast", "Episode").index(thing["kind"]), -(thing["at"] or 0)), thing))
     return [thing for _, thing in sorted(found, key=lambda f: f[0])[:8]]
+
+
+def short(name, things, most):
+    """For the assistant: as many of these as fit in that many bytes, and how many didn't."""
+    kept = []
+    for t in things:
+        most -= len(json.dumps(t, ensure_ascii=False).encode()) + 2
+        if most < 0:
+            break
+        kept.append(t)
+    return {name: kept, **({name + "_left_out": len(things) - len(kept)} if len(things) > len(kept) else {})}
+
+
+def matching(things, words):
+    words = folded(words).split()
+    return [t for t in things if all(w in folded(t["title"] + " " + t["author"]) for w in words)]
+
+
+def tool_find(words):
+    return [{**t, "title": t["title"][:200], "from": t["from"][:200]} for t in mcp.linked(BASE, find(words))]   # a feed can call things what it likes, at any length
+
+
+def tool_books(words=""):
+    far = lambda done: "finished" if done >= 0.995 else f"{max(1, round(done * 100))}%" if done > 0 else "not started"   # as the page says it
+    return short("books", [{"title": b["title"][:200], "author": b["author"][:200], "read": far(b["done"]), "open": f"{BASE}/#books/read/{b['id']}"} for b in matching(shelf()["books"], words)], 7500)
+
+
+def tool_podcasts(words=""):
+    shows, clock = matching(shelf()["shows"], words), lambda s: str(timedelta(seconds=int(s)))
+    playing = lambda e: bool(e["at"]) and not e["done"]
+    episodes = sorted(((s, e) for s in shows for e in s["episodes"]), key=lambda x: (playing(x[1]), x[1]["used"] if playing(x[1]) else x[1]["when"] or 0), reverse=True)
+    return {**short("shows", [{"title": s["title"][:200], "open": f"{BASE}/#podcasts/shows/{s['id']}"} for s in shows], 3500),
+            **short("episodes", [{"title": e["title"][:200], "show": s["title"][:200], **({"date": time.strftime("%Y-%m-%d", time.localtime(e["when"] / 1000))} if e["when"] else {}),
+                                  **({"length": clock(e["long"])} if e["long"] else {}), "played": "finished" if e["done"] else f"stopped at {clock(e['at'])}" if e["at"] else "not started",
+                                  "open": f"{BASE}/#podcasts/play/{s['id']}/{e['id']}"} for s, e in episodes], 4000)}
+
+
+TOOLS = [mcp.tool("find", "Look for a book or podcast", "Finds the person's own books, and the podcasts they follow with their downloaded episodes: the best 8 with all the words in the title, or a book's author. when is the day a book was added or an episode came out.",
+                  tool_find, {"words": mcp.text("A few words", maxLength=100)}),
+         mcp.tool("books", "See the books", "The person's e-books, last read or added first, and how far they are in each. books_left_out: how many more there are.",
+                  tool_books, takes={"words": mcp.text("Only books with these words in the title or author", maxLength=100)}),
+         mcp.tool("podcasts", "See the podcasts", "The podcasts the person follows, and their downloaded episodes: first those they are in the middle of, then the newest. Times are h:mm:ss. shows_left_out, episodes_left_out: how many more there are.",
+                  tool_podcasts, takes={"words": mcp.text("Only podcasts with these words in the name or maker", maxLength=100)})]
 
 
 def public(ip):
@@ -864,7 +910,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def act(self, path, q):
         m = re.fullmatch(rf"/api/(place|delete|restore)/({UUID})(?:/({UUID}))?", path)
-        if path == "/api/part":
+        if path == "/mcp":
+            code, body = mcp.answer("books", TOOLS, self.headers, self.small(), (Sorry,))
+            return self.reply(code, b"" if body is None else body)
+        elif path == "/api/part":
             self.receive(piece(q), int(q["from"][0]))
         elif path == "/api/upload":
             return self.upload(q)

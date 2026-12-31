@@ -50,6 +50,7 @@ Everything the page does is plain HTTP, so an app can do the same, behind the sa
 | --- | --- |
 | `GET /api/shelf` | Everything: `books`, `shows` with their `episodes`, and `deleted`. While `adding`, `waiting` or a show's `coming` is set, more is on its way: ask again in a few seconds. |
 | `GET /api/find?q=TEXT` | The best 8 books, podcasts and episodes with all those words in their title (or a book's author), for the search on every page. `open` is the address on this page that opens one. |
+| `POST /mcp` | For the assistant, over MCP: `find`, `books` and `podcasts`, which only look. They are `TOOLS` in `server.py`; `mcp.py` is shared by every app. |
 | `GET /book/BOOK` | The EPUB file |
 | `GET /audio/SHOW/EPISODE` | The sound. Ask for a `Range` to seek or carry on a download. |
 | `GET /api/chapters/SHOW/EPISODE` | An episode's chapters in order: `[{"at": 62.5, "name": "The guest arrives"}]`, or `[]` if it has none |

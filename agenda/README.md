@@ -10,6 +10,7 @@ CardDAV, with our own page in front.
   both changes. A phone number changed on both sides is then there twice
 - An import adds what isn't there yet, by its UID, and leaves the rest as it is. What it can't read it leaves out, and says which
 - `GET api/find?q=TEXT` is for the site's one search: at most 8 events (of a series its next date) and contacts, each with the address that opens it, such as `#calendar/CALENDAR/FILE/WHICH`
+- `POST mcp` is for the site's assistant (`mcp.py`): it can look for events and contacts, and add one, which is asked in one full sentence first. It can't change or delete anything
 - When a repeating event gets another start, dates that were deleted or changed by themselves stay so, on the same days if those are still in it
 - `homeos.json` describes the app to the shared server; it needs `PUBLIC_HOST` there, and the login in front
 
