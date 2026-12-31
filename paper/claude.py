@@ -1,5 +1,5 @@
 """Asks Claude to sift the day's news for one reader, to write their paper from what was picked, to write up a day from their calendar, or to go on with a conversation. A short program of its own, so that
-the library only takes memory while it asks. The question comes in on stdin, the answer goes out on stdout. The key is in ANTHROPIC_API_KEY."""
+the library only takes memory while it asks. The question comes in on stdin, the answer goes out on stdout. The library finds HomeOS's Claude service, and our pass for it, in its environment."""
 import json
 import sys
 
@@ -101,18 +101,15 @@ JOBS = {"ahead": (AHEAD, "low", shape(text=TEXT)),
         "write": (WRITE, "medium", shape(stories=list_of(shape(section=TEXT, headline=TEXT, text=TEXT, opinion={"type": "boolean"}, sources=list_of(NUMBER))), briefs=list_of(shape(text=TEXT, sources=list_of(NUMBER)))))}
 
 
-def check():
-    """Whether the key works. Asking which models there are costs nothing."""
-    try:
-        anthropic.Anthropic(timeout=20, max_retries=1).models.list(limit=1)
-        return {}
-    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
-        return {"error": "key"}
-    except anthropic.APIError:
-        return {"error": "away"}
+def ours(e):
+    """The Claude service's own no, such as "money" or "nokey", which costs nothing."""
+    said = e.body.get("error") if isinstance(getattr(e, "body", None), dict) else None
+    return {"error": said["message"] if said["message"] in ("money", "nokey", "away") else "refused", "free": True, "code": said["message"]} if isinstance(said, dict) and said.get("type") == "homeos" else None
 
 
 def went_wrong(e):
+    if no := ours(e):
+        return no
     if isinstance(e, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
         return {"error": "key", "free": True}
     if isinstance(e, anthropic.APIStatusError):
@@ -126,7 +123,7 @@ def went_wrong(e):
 def chat(ask):
     """The next turn of a conversation. The page keeps all of it, and sends it back as it was: Claude only accepts its own thoughts in the conversation they came from."""
     try:
-        r = anthropic.Anthropic(timeout=ask["seconds"], max_retries=0).messages.create(model=ask["model"], max_tokens=ask["most"], system=CHAT, tools=ask["tools"], messages=ask["messages"],
+        r = anthropic.Anthropic(timeout=ask["seconds"], max_retries=0, default_headers={"X-Leave": str(ask["leave"])}).messages.create(model=ask["model"], max_tokens=ask["most"], system=CHAT, tools=ask["tools"], messages=ask["messages"],
                                                                                        output_config={"effort": "low"}, cache_control={"type": "ephemeral"})
     except (anthropic.APIStatusError, anthropic.APIConnectionError) as e:
         return went_wrong(e)
@@ -143,8 +140,6 @@ def main():
     ask = json.load(sys.stdin)
     if ask["job"] == "chat":
         return chat(ask)
-    if ask["job"] == "check":
-        return check()
     rules, effort, form = JOBS[ask["job"]]
     client = anthropic.Anthropic(timeout=ask["seconds"], max_retries=0)   # a second try could cost twice, so server.py decides
     try:

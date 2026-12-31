@@ -25,6 +25,8 @@ HERE, PORT, BASE = Path(__file__).parent, int(os.environ.get("TEST_PORT", 38410)
 OWN = tempfile.TemporaryDirectory()
 os.environ["DATA"], os.environ["TEST_PAPERS"], os.environ["PACE"] = OWN.name, f"127.0.0.1:{PORT + 1}", "0"
 import server   # noqa: E402  for its parts, which need no running server
+sys.path.insert(0, str(HERE.parent / "claude"))
+from for_tests import Service   # noqa: E402
 
 JPEG, SAY, ASKED = b"\xff\xd8\xff" + b"x" * 1000, {}, []   # SAY: what the stand-in says instead, by the start of an address. ASKED: everything it was asked, with its headers
 ART = '<html><script type="application/ld+json">{"isAccessibleForFree":true}</script><article data-is-premium="false"><p class="x">Log in</p><div id="main"><p>%s</p><aside><p>Advert words</p></aside><div><p>Boxed</p></div><p>The <a href="/x">second</a> part &amp; end.</p></div><p>After</p></article>'
@@ -164,17 +166,18 @@ def until(true, seconds=20):
 
 
 class Running(unittest.TestCase):
-    KEY = {}
+    MONEY = 0   # dollars a month, on a server that has a key
 
     def setUp(self):
         SAY.clear(), ASKED.clear(), papers()
         Claude.asked, Claude.say = [], good
         self.dir = tempfile.TemporaryDirectory()
+        self.claude = Service(PORT + 4, f"http://127.0.0.1:{PORT + 2}", "paper", self.MONEY) if self.MONEY else None
         self.start()
 
     def start(self, **env):
         self.p = subprocess.Popen([sys.executable, HERE / "server.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                  env={**os.environ, "DATA": self.dir.name, "PORT": str(PORT), "PACE": "0.01", "WAITS": "0.1 0.1", "ANTHROPIC_API_KEY": "", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{PORT + 2}", **self.KEY, **env})
+                                  env={**os.environ, "DATA": self.dir.name, "PORT": str(PORT), "PACE": "0.01", "WAITS": "0.1 0.1", "ANTHROPIC_API_KEY": "", "ANTHROPIC_BASE_URL": "", **(self.claude.env if self.claude else {}), **env})
         def up():
             try:
                 return call("GET", "/api/health", headers={"Host": env.get("PUBLIC_HOST", "localhost")})[0] == 200
@@ -187,6 +190,8 @@ class Running(unittest.TestCase):
 
     def tearDown(self):
         self.stop(), self.dir.cleanup()
+        if self.claude:
+            self.claude.close()
 
     def db(self, sql, *args):
         with contextlib.closing(sqlite3.connect(self.dir.name + "/paper.db", timeout=10, isolation_level=None)) as c:
@@ -235,26 +240,6 @@ class Plain(Running):
         before = len(ASKED)
         call("GET", "/picture/" + pictures[0]["id"])
         self.assertEqual(len(ASKED), before)   # from the disk
-
-    def test_a_key_from_the_page(self):
-        Claude.asked, Claude.say = [], None
-        good, had = "sk-ant-api03-" + "a" * 40, call("GET", "/api/key")[1]
-        self.assertEqual((had["set"], had["own"], had["spent"]), (False, False, 0))
-        self.assertEqual([post("/api/key", key=k)[0] for k in ("", "nonsense", "sk-ant-short", good + " x", good + "\n\nx")], [200, 422, 422, 422, 422])
-        self.assertEqual((post("/api/key")[0], call("POST", "/api/key", {"key": good}, {})[0], Claude.asked), (400, 403, []))
-        Claude.models = refusal(401, "authentication_error")
-        self.assertEqual((post("/api/key", key=good)[0], call("GET", "/api/key")[1]), (422, had))
-        Claude.models = refusal(500, "api_error")
-        self.assertEqual((post("/api/key", key=good)[0], call("GET", "/api/key")[1]), (503, had))
-        Claude.models = 200, {"data": [], "has_more": False, "first_id": None, "last_id": None}
-        code, got = post("/api/key", key=f"  {good} ")
-        self.assertEqual((code, got["set"], got["own"], good in json.dumps([got, call("GET", "/api/key")[1], state()])), (200, True, True, False))
-        kept = Path(self.dir.name) / "claude.key"
-        self.assertEqual((kept.read_text(), kept.stat().st_mode & 0o777), (good, 0o600))
-        self.assertIsNotNone(state()["claude"])
-        self.stop(), self.start()
-        self.assertTrue(call("GET", "/api/key")[1]["set"])   # also after a restart
-        self.assertEqual((post("/api/key", key="")[1]["set"], kept.exists(), state()["claude"]), (False, False, None))
 
     def test_front_page(self):
         self.assertEqual(call("GET", "/api/new")[0], 200)   # also before there is a paper
@@ -339,7 +324,7 @@ class Plain(Running):
 @unittest.skipUnless(importlib.util.find_spec("anthropic"), "needs the anthropic library, see Dockerfile")
 class Written(Running):
     """On a server that has a key. The stand-in answers, so it costs nothing."""
-    KEY = {"ANTHROPIC_API_KEY": "test-key"}
+    MONEY = 5
 
     def test_two_steps(self):
         def change(a):
@@ -358,7 +343,7 @@ class Written(Running):
         self.assertEqual((path.split("?")[0], one["model"], one["output_config"]["effort"], two["model"], two["output_config"]["effort"], one["stream"], two["stream"]), ("/v1/messages", "claude-haiku-5-5", "low", "claude-opus-5-6", "medium", True, True))
         for q in one, two:
             self.assertEqual((q["output_config"]["format"]["type"], set(q) & {"temperature", "thinking", "tools", "tool_choice"}), ("json_schema", set()))
-        self.assertIn("test-key", " ".join(headers.values()))
+        self.assertIn("sk-ant-test", " ".join(headers.values()))
         self.assertEqual((e["kind"], [s["headline"] for s in e["stories"]][:2], len(e["stories"]), len(e["briefs"])), ("claude", ["Your bridge is here", "Your vaccine is here"], 7, 2))   # 3 of 10 dropped
         self.assertEqual({x["paper"] for x in e["stories"][0]["sources"]}, {"BBC News", "The Independent"})
         self.assertIn("You can use the <b>parliament</b>", " ".join(s["text"] for s in e["stories"]))   # only ever text
@@ -393,7 +378,7 @@ class Written(Running):
             Claude.asked.clear()
             self.assertEqual(([ahead(new)[1]["text"] for _ in "ab"], len(Claude.asked)), ([None, None], 1), text[:20])
         Claude.say = lambda q: refusal(401, "authentication_error")
-        self.assertEqual((ahead(event("Other", "10:00", "10:30"))[1], call("GET", "/api/key")[1]["trouble"]), ({"text": None}, ""))
+        self.assertEqual((ahead(event("Other", "10:00", "10:30"))[1], state()["failed"]), ({"text": None}, ""))
         good_, bad = event("A", "10:00", "11:00"), [{"day": "x", "events": day}, {"day": str(TOMORROW), "events": []}, {"day": str(TOMORROW), "events": day * 9}, {"day": "2031-01-01", "events": day}, {"day": str(TOMORROW), "events": [{"title": "A"}]}, {}]
         self.assertEqual(([post("/api/ahead", **b)[0] for b in bad], ahead({**good_, "allday": "yes"})[0], ahead({**good_, "start": "10"})[0], call("POST", "/api/ahead", {"day": str(TOMORROW), "events": day}, {})[0]), ([400] * 6, 400, 400, 403))
         Claude.say = lambda q: said({"text": "A quiet day."})
@@ -409,11 +394,11 @@ class Written(Running):
         usage = lambda n: {"input_tokens": n, "output_tokens": 1000, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 100000}
         message = lambda content, stop, n=1000: (200, {"id": "m", "type": "message", "role": "assistant", "model": "x", "content": content, "stop_reason": stop, "stop_sequence": None, "usage": usage(n)})
         ask = lambda messages, tools=tools: post("/api/ask", tools=tools, messages=messages)
-        before = self.db("SELECT json_extract(value, '$.sum') FROM settings WHERE name = 'spent'")[0]
+        before = self.claude.about()["spent"]
         Claude.say = lambda q: message(blocks, "tool_use")
         code, got = ask([first])
         self.assertEqual((code, got), (200, {"content": blocks, "more": True}))
-        self.assertAlmostEqual(self.db("SELECT json_extract(value, '$.sum') FROM settings WHERE name = 'spent'")[0] - before, (1000 + 1250 + 5000) * 4e-6 + 1000 * 20e-6, 5)
+        self.assertAlmostEqual(self.claude.about()["spent"] - before, (1000 + 1250 + 5000) * 4e-6 + 1000 * 20e-6, 3)
         both = [first, {"role": "assistant", "content": got["content"]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "None"}]}]}]
         Claude.say = lambda q: message([{"type": "text", "text": "No."}], "end_turn")
         self.assertEqual(ask(both)[1], {"content": [{"type": "text", "text": "No."}], "more": False})
@@ -427,7 +412,7 @@ class Written(Running):
             self.assertEqual(ask([first])[1], {"error": "unfinished"})
         for say, why in ((refusal(401, "authentication_error"), "key"), (refusal(529, "overloaded_error"), "busy"), (refusal(400, "invalid_request_error", "Your credit balance is too low"), "credit"), ((0, 0), "away")):
             Claude.say = lambda q: say
-            self.assertEqual((ask([first])[1], call("GET", "/api/key")[1]["trouble"]), ({"error": why}, ""))
+            self.assertEqual((ask([first])[1], state()["failed"]), ({"error": why}, ""))
         Claude.asked.clear()
         far = {"type": "document", "source": {"type": "url", "url": "https://x.example/long.pdf"}}
         for block in ({**both[2]["content"][0], "content": [far]}, {**both[2]["content"][0], "content": "None"}, {**both[2]["content"][0], "cache_control": {}}, {"type": "text", "text": "a", "x": 1}, {"type": "text", "text": [far]}):
@@ -435,7 +420,7 @@ class Written(Running):
         self.assertEqual(post("/api/ask", tools=tools, messages=[first], deep=eval("[" * 60 + "]" * 60))[0], 400)
         self.assertEqual([ask(m, t)[0] for m, t in (([], tools), (both[:2], tools), ([both[1]], tools), ([first, first, first], tools), ([{**first, "content": "x"}], tools), ([{"role": "system", "content": first["content"]}], tools), ([{**first, "content": [{"type": "image"}]}], tools), ([first], []), ([first], tools * 2), ([first], [{**tools[0], "type": "bash"}]), ([first], [{**tools[0], "name": "a b"}]))], [400] * 11)
         self.assertEqual((call("POST", "/api/ask", {"tools": tools, "messages": [first]}, {})[0], ask([{"role": "user", "content": [{"type": "text", "text": "x" * 2**19}]}])[0], Claude.asked), (403, 413, []))
-        self.db("UPDATE settings SET value = json_set(value, '$.sum', 2.95) WHERE name = 'spent'")   # of 5, and 2 are the paper's
+        self.claude.had(2.95)   # of 5, and 2 are the paper's
         self.assertEqual((ask([first])[1], Claude.asked), ({"error": "money"}, []))
 
     def test_nonsense_from_the_sift(self):
@@ -469,7 +454,7 @@ class Written(Running):
         half = cut[:cut.index(b"event: message_delta")] + b'event: error\ndata: {"type": "error", "error": {"type": "overloaded_error", "message": "x"}}\n\n'
         for say, why, times, free in ((refusal(401, "authentication_error"), "key", 1, True), (refusal(400, "invalid_request_error", "Your credit balance is too low"), "credit", 1, True), (refusal(529, "overloaded_error"), "busy", 3, True), ((200, half), "away", 1, False),
                                       (refusal(400, "invalid_request_error"), "refused", 1, True), (said({}, stop="refusal"), "unfinished", 1, False), (said({}, stop="schema_enforcement_failed"), "unfinished", 1, False), (said({"stories": [], "briefs": []}), "nonsense", 1, False), ((0, 0), "away", 1, False)):
-            self.stop(), self.db("DELETE FROM editions"), self.db("DELETE FROM settings"), Claude.asked.clear()
+            self.stop(), self.db("DELETE FROM editions"), self.db("DELETE FROM settings"), self.claude.had(0), Claude.asked.clear()
             Claude.say = lambda q: good(q) if "haiku" in q["model"] else say
             self.start()
             e, s = self.paper(), state()
@@ -477,13 +462,23 @@ class Written(Running):
 
     def test_out_of_reach(self):
         self.stop(), self.db("DELETE FROM editions"), self.db("DELETE FROM settings")
-        self.start(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{PORT + 3}")   # nobody is there
+        self.claude.had(0), self.claude.stop(), self.claude.start(f"http://127.0.0.1:{PORT + 3}")   # nobody is there
+        self.start()
         e = self.paper()
         self.assertEqual((e["kind"], e["why"], state()["claude"]["spent"]), ("plain", "away", 0))
 
+    def test_the_service_is_away(self):
+        self.stop(), self.db("DELETE FROM editions"), self.db("DELETE FROM settings"), self.claude.stop(), Claude.asked.clear()
+        self.start()
+        e = self.paper()
+        self.assertEqual((e["kind"], e["why"], Claude.asked), ("plain", "away", []))
+        self.claude.start(f"http://127.0.0.1:{PORT + 2}")
+        post("/api/write")
+        until(lambda: state()["editions"][0]["kind"] == "claude")
+
     def test_never_past_the_money(self):
-        self.paper(), self.stop(), self.db("DELETE FROM editions"), self.db("DELETE FROM settings"), Claude.asked.clear()
-        self.start(CLAUDE_MONTHLY="0.2")
+        self.paper(), self.stop(), self.db("DELETE FROM editions"), self.db("DELETE FROM settings"), self.claude.had(4.8), Claude.asked.clear()
+        self.start()
         e = self.paper()
         self.assertEqual((e["kind"], e["why"], [q["model"] for *_, q in Claude.asked]), ("plain", "money", ["claude-haiku-5-5"]))
 

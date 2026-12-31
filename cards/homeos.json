@@ -1,1 +1,1 @@
-{"name": "cards", "service": "cards", "port": 3700, "health": "/api/health", "database": null, "volumes": ["data"], "files": null}
+{"name": "cards", "service": "cards", "port": 3700, "health": "/api/health", "database": null, "volumes": ["data"], "files": null, "claude": true}

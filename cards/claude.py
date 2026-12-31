@@ -1,5 +1,5 @@
 """Asks Claude to make a deck about something, after looking it up. A short program of its own, so that the app only takes memory while it asks.
-The question comes in on stdin. What it is doing goes out on stdout, a line of JSON at a time, and the last line is the answer. The key is in ANTHROPIC_API_KEY."""
+The question comes in on stdin. What it is doing goes out on stdout, a line of JSON at a time, and the last line is the answer. The library finds HomeOS's Claude service, and our pass for it, in its environment."""
 import json
 import sys
 
@@ -30,19 +30,16 @@ def tell(**what):
     print(json.dumps(what), flush=True)
 
 
-def check():
-    """Whether the key works. Asking which models there are costs nothing."""
-    try:
-        anthropic.Anthropic(timeout=20, max_retries=1).models.list(limit=1)
-        return {}
-    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
-        return {"error": "key"}
-    except anthropic.APIError:
-        return {"error": "away"}
+def ours(e):
+    """The Claude service's own no, such as "money" or "nokey", which costs nothing."""
+    said = e.body.get("error") if isinstance(getattr(e, "body", None), dict) else None
+    return {"error": said["message"] if said["message"] in ("money", "nokey", "away") else "refused", "free": True, "code": said["message"]} if isinstance(said, dict) and said.get("type") == "homeos" else None
 
 
 def went_wrong(e):
     """What to say, and whether it was refused before any work, so that it cost nothing."""
+    if no := ours(e):
+        return no
     if isinstance(e, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
         return {"error": "key", "free": True}
     if isinstance(e, anthropic.APIStatusError):
@@ -91,5 +88,4 @@ def make(ask):
 
 
 if __name__ == "__main__":
-    question = json.load(sys.stdin)
-    tell(**(check() if question["job"] == "check" else make(question)))
+    tell(**make(json.load(sys.stdin)))

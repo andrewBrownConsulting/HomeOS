@@ -1,5 +1,5 @@
 """Asks Claude to pick videos for one person, or to say what some videos are. A short program of its own, so that the library only takes
-memory while it asks. The question comes in on stdin, the answer goes out on stdout. The key is in ANTHROPIC_API_KEY."""
+memory while it asks. The question comes in on stdin, the answer goes out on stdout. The library finds HomeOS's Claude service, and our pass for it, in its environment."""
 import json
 import sys
 
@@ -22,30 +22,21 @@ JOBS = {"pick": (PICK, list_of({"type": "integer"})),
         "tell": (TELL, list_of({"type": "object", "additionalProperties": False, "required": ["number", "text"], "properties": {"number": {"type": "integer"}, "text": {"type": "string"}}}))}
 
 
-def check():
-    """Whether the key works. Asking which models there are costs nothing."""
-    try:
-        anthropic.Anthropic(timeout=20, max_retries=1).models.list(limit=1)
-        return {}
-    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
-        return {"error": "key"}
-    except anthropic.APIError:
-        return {"error": "away"}
+def ours(e):
+    """The Claude service's own no, such as "money" or "nokey", which costs nothing."""
+    said = e.body.get("error") if isinstance(getattr(e, "body", None), dict) else None
+    return {"error": said["message"] if said["message"] in ("money", "nokey", "away") else "refused", "free": True, "code": said["message"]} if isinstance(said, dict) and said.get("type") == "homeos" else None
 
 
 def main():
     ask = json.load(sys.stdin)
-    if ask["job"] == "check":
-        return check()
     rules, shape = JOBS[ask["job"]]
     client = anthropic.Anthropic(timeout=ask["seconds"], max_retries=0)   # server.py tries again later, and counts each try
     try:
         r = client.messages.create(model=ask["model"], max_tokens=ask["most"], system=rules, messages=[{"role": "user", "content": ask["text"]}],
                                    output_config={"effort": "low", "format": {"type": "json_schema", "schema": shape}})
-    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
-        return {"error": "key", "free": True}
     except anthropic.APIStatusError as e:   # refused before any work, so it costs nothing
-        return {"error": "credit" if e.status_code == 402 else "busy" if e.status_code == 429 or e.status_code >= 500 else "refused", "free": True, "code": e.status_code}
+        return ours(e) or {"error": "key" if e.status_code in (401, 403) else "credit" if e.status_code == 402 or "credit balance" in str(e) else "busy" if e.status_code == 429 or e.status_code >= 500 else "refused", "free": True, "code": e.status_code}
     except anthropic.APIConnectionError:   # also when it took too long, and then the work may still be charged
         return {"error": "away", "free": False}
     used = {"in": r.usage.input_tokens, "out": r.usage.output_tokens}

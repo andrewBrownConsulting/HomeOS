@@ -46,12 +46,12 @@
   <h1 id="head">HomeOS</h1>
   <p id="note" role="alert" hidden></p>
   <section id="new" aria-labelledby="newhead" hidden><div class="line"><h1 id="newhead">What's new</h1><div id="kinds" role="group" aria-label="Show"></div></div><ul id="feed"></ul><p class="soft" id="quiet" role="status" hidden></p><button id="more" hidden>Show more</button></section>
-  <section id="settings" aria-labelledby="sethead" hidden><h1 id="sethead">Settings</h1><h2>Claude</h2>
-    <p id="does">With your own key, Claude picks your videos, says what each one is, writes your newspaper, writes up tomorrow from your calendar, answers in the assistant, and makes flash cards about anything you ask for.</p><ul id="uses"></ul>
+  <section id="settings" aria-labelledby="sethead" hidden><h1 id="sethead">Settings</h1><section id="keyed" aria-labelledby="keyhead" hidden><h2 id="keyhead">Claude</h2>
+    <p id="does">With your own key, saved once for every app, Claude picks your videos, says what each one is, writes your newspaper, writes up tomorrow from your calendar, answers in the assistant, and makes flash cards about anything you ask for.</p><ul id="uses"></ul>
     <form id="give"><label for="key">Claude API key</label><input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…" aria-describedby="about">
-      <p class="soft" id="about">Make one on <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Claude's site</a>, in an account with some credit. It's checked, then kept on your server, and never shown again. <span id="limits"></span></p>
+      <p class="soft" id="about">Make one on <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Claude's site</a>, in an account with some credit. It's checked, then kept on your server, and never shown again.</p>
       <div class="do"><button class="main" id="keep">Save and use Claude</button><button type="button" id="drop" hidden>Remove the key</button></div></form>
-    <p id="told" role="status"></p>
+    <p id="told" role="status"></p></section>
     <section id="mailed" aria-labelledby="mailhead" hidden><h2 id="mailhead">Mail</h2><p id="mailis"></p>
       <form id="account" autocomplete="off"><div><label for="address">Email address</label><input id="address" type="text" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
         <div><label for="pass">App password</label><input id="pass" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" aria-describedby="aboutmail">
@@ -80,6 +80,7 @@ const APPS = {   // an app that isn't here still gets a tile, with its own name
   movies: ["Movies", "Your own movies, uploaded and ready to watch", '<rect x="5" y="7" width="30" height="26" rx="5"/><path d="M12 7v26M28 7v26M5 16h7M5 24h7M28 16h7M28 24h7"/>'],
   cards: ["Flash Cards", "Learn anything, a few minutes a day", '<rect x="5" y="13" width="24" height="20" rx="4"/><path d="M12 13v-2a4 4 0 0 1 4-4h15a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-2M11 21h12M11 26h7"/>'],
   paper: ["News", "A daily paper about what matters to you", '<path d="M5 8h24v22a3 3 0 0 0 3 3H8a3 3 0 0 1-3-3z"/><path d="M29 14h6v16a3 3 0 0 1-6 0M11 14h12M11 20h12M11 26h7"/>'],
+  claude: ["Claude", "One key for every app, and what each one spends", '<path d="M20 5v30M5 20h30M9.500 9.500l21 21M30.500 9.500l-21 21"/>'],
   music: ["Music", "Your music library", '<path d="M15 29V8l18-4v21"/><circle cx="10.500" cy="29" r="4.500"/><circle cx="28.500" cy="25" r="4.500"/>'],
 }
 const OTHER = '<rect x="6" y="6" width="28" height="28" rx="7"/>'
@@ -134,14 +135,14 @@ async function ahead(apps) {
   about(text || "", note); if (!text) aheadOf = ""   // so it asks again the next time he looks
 }
 setTimeout(function midnight() { if (!document.hidden) show(); setTimeout(midnight, new Date().setHours(24, 0, 5, 0) - Date.now()) }, new Date().setHours(24, 0, 5, 0) - Date.now())
-// Settings. Each app that uses Claude keeps the key itself, and never gives it back, so all there is to show is whether it has one
-const KEYED = {watch: "Videos", paper: "News", cards: "Flash Cards"}, WRONG = {money: "This month's money is used up, so it goes on without Claude until next month.", credit: "The Claude account has no credit left.", key: "Claude refused the key. Save a new one."}
-let users = [], busy = false
-const dollars = n => "$" + n.toFixed(2), names = list => new Intl.ListFormat("en").format(list.map(a => KEYED[a.name]))
-async function ask(app, key) {
-  let r; try { r = await fetch(app.at + "api/key", {signal: AbortSignal.timeout(70000), ...key !== undefined && {method: "POST", headers: {"X-HomeOS": "1", "Content-Type": "application/json"}, body: JSON.stringify({key})}}) } catch { throw Error("It can't be reached right now.") }
+// Settings. The Claude service has the one key, for every app, and never gives it back. All there is to show is whether it has one, and how each app gets on
+const KEYED = {watch: "Videos", paper: "News, the assistant and Tomorrow", cards: "Flash Cards"}, WRONG = {money: "This month's money is used up, so it goes on without Claude until next month.", credit: "The Claude account has no credit left.", key: "Claude refused the key. Save a new one.", refused: "Claude couldn't take the last question."}
+let claude = null, has = null, busy = false
+const dollars = n => "$" + n.toFixed(2), called = name => Object.hasOwn(KEYED, name) ? KEYED[name] : name[0].toUpperCase() + name.slice(1)
+async function ask(key) {
+  let r; try { r = await fetch(claude.at + "api/key", {signal: AbortSignal.timeout(70000), ...key !== undefined && {method: "POST", headers: {"X-HomeOS": "1", "Content-Type": "application/json"}, body: JSON.stringify({key})}}) } catch { throw Error("The Claude service can't be reached right now.") }
   if (r.redirected) throw Error("You need to log in again. Reload the page.")
-  const got = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(Error(got.error || "It can't be reached right now."), {refused: r.status === 422}); return got
+  const got = await r.json().catch(() => null); if (!r.ok || !got) throw Error(got?.error || "The Claude service can't be reached right now."); return got
 }
 // Mail keeps its own account the same way
 let post = null, posting = false
@@ -170,22 +171,22 @@ $("account").onsubmit = e => {
   join({user: $("address").value.trim(), password: $("pass").value, imap: $("imap").value.trim(), smtp: $("smtp").value.trim()})
 }
 $("leave").onclick = () => { if (confirm("Remove this account from this server? Your mailbox itself stays as it is.")) join({user: ""}) }
-async function settings(apps) {
-  const got = await Promise.all(apps.filter(a => KEYED[a.name] && a.at[0] === "/").map(async a => ({...a, has: await ask(a).catch(() => null)}))); if (!busy) { users = got; drawKey() }
+async function settings() {
+  const got = await ask().catch(() => null); if (!busy) { has = got; drawKey() }
 }
 function drawKey() {
-  $("uses").replaceChildren(...users.map(({name, has}) => el("li", {}, el("b", {textContent: KEYED[name], style: "font-size: 16px"}), el("span", {className: "soft", textContent: !has ? "Can't be reached right now" : has.set ? `On · ${dollars(has.spent)} of ${dollars(has.monthly)} used this month` : "Off"}), ...has?.trouble ? [el("span", {className: "soft bad", textContent: WRONG[has.trouble] || "Claude didn't answer last time. It tries again by itself."})] : [])))
-  $("limits").textContent = users.some(u => u.has) ? `The most it can spend in a month: ${new Intl.ListFormat("en").format(users.filter(u => u.has).map(u => `${dollars(u.has.monthly)} for ${KEYED[u.name]}`))}.` : ""
-  $("drop").hidden = !users.some(u => u.has?.own); $("keep").disabled = busy
+  const row = (name, text, wrong) => el("li", {}, el("b", {textContent: name, style: "font-size: 16px"}), el("span", {className: "soft", textContent: text}), ...wrong ? [el("span", {className: "soft bad", textContent: wrong})] : [])
+  const sum = k => has.apps.reduce((n, a) => n + a[k], 0)
+  $("uses").replaceChildren(...!has ? [row("Claude service", "Can't be reached right now", "Until it's back, the apps go on without Claude.")] : [
+    ...has.apps.map(a => row(called(a.name), !has.set ? "Off" : (a.working ? "Working now" : a.at ? `Last used ${ago(a.at)}` : "Ready") + ` · ${dollars(a.spent)} of ${dollars(a.monthly)} used this month`, has.set && a.trouble && (WRONG[a.trouble] || "Claude didn't answer last time."))),
+    ...has.set ? [row("All together", `${dollars(sum("spent"))} of ${dollars(sum("monthly"))} used this month`)] : []])
+  $("drop").hidden = !has?.set; $("keep").disabled = busy
 }
 async function give(key) {
-  if (!users.length) return $("told").textContent = "The apps can't be reached right now. Try again in a minute."
-  const done = [], failed = []; busy = true
-  $("keep").disabled = $("drop").disabled = true; $("told").textContent = key ? "Checking the key with Claude…" : "Removing it…"
-  for (const u of users) try { u.has = await ask(u, key); done.push(u) } catch (e) { failed.push([u, e.message, e.refused]); if (e.refused) break }   // a refused key isn't sent to the next
+  busy = $("keep").disabled = $("drop").disabled = true; $("told").textContent = key ? "Checking the key with Claude…" : "Removing it…"
+  try { has = await ask(key); $("key").value = ""; $("told").textContent = key ? "Saved. Every app that uses Claude has it from now on. The next paper is written by Claude. To have today's written again, go to News, then About me." : "Removed. The apps go on without Claude." }
+  catch (e) { $("told").textContent = e.message }
   busy = $("drop").disabled = false; drawKey()
-  if (key && done.length && !failed.length) $("key").value = ""
-  $("told").textContent = [done.length && (key ? `Saved. ${names(done)} ${done.length > 1 ? "use" : "uses"} Claude now.` + (done.some(u => u.name === "paper") ? " The next paper is written by Claude. To have today's written again, go to News, then About me." : "") : `Removed from ${names(done)}.` + (done.some(u => u.has.set) ? " They still have the key the server was started with." : "")), failed.length && (failed[0][2] ? "" : `${names(failed.map(f => f[0]))}: `) + failed[0][1]].filter(Boolean).join(" ")
 }
 $("give").onsubmit = e => { e.preventDefault(); const key = $("key").value.trim(); if (key) give(key); else $("key").focus() }
 $("drop").onclick = () => { if (confirm("Remove the saved key from this server?")) give("") }
@@ -198,7 +199,7 @@ function saved(at) {
 function tile(app) {
   const [title, about, icon] = Object.hasOwn(APPS, app.name) ? APPS[app.name] : [app.name[0].toUpperCase() + app.name.slice(1), "", OTHER]
   const li = document.createElement("li"), a = document.createElement("a"), add = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; e.className = cls; a.append(e) }
-  a.href = app.at
+  a.href = app.name === "claude" ? "#settings" : app.at
   a.innerHTML = `<svg viewBox="0 0 40 40" aria-hidden="true">${icon}</svg>`
   add("b", title, ""); add("span", about, "soft")
   const [text, late] = saved(app.backup); add("span", text, "soft saved" + (late ? " late" : ""))
@@ -210,10 +211,10 @@ async function show() {
     if (r.redirected || !r.ok) throw 0
     const s = await r.json()
     if (onNew()) gather(s.apps)   // the apps are only asked when he looks
-    if (onSet() && !busy) settings(s.apps)
+    claude = s.apps.find(a => a.name === "claude" && a.at[0] === "/"); $("keyed").hidden = !claude; if (onSet() && claude && !busy) settings()
     if (onSet()) mailing(s.apps)
     if (!onNew() && !onSet()) ahead(s.apps)
-    $("toset").hidden = !s.apps.some(a => (KEYED[a.name] || a.name === "mail") && a.at[0] === "/")
+    $("toset").hidden = !s.apps.some(a => ["claude", "mail"].includes(a.name) && a.at[0] === "/")
     const at = [...$("apps").querySelectorAll("a")].indexOf(document.activeElement)
     $("apps").replaceChildren(...s.apps.map(tile)); if (at >= 0) $("apps").querySelectorAll("a")[at]?.focus()
     for (const [id, text, v] of [["m", "memory", s.memory], ["d", "disk", s.disk]]) { $(id).value = v.used / v.total; $(text).textContent = `${size(v.used)} of ${size(v.total)} used` }

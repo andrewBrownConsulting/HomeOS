@@ -21,6 +21,8 @@ HERE, PORT, BASE = Path(__file__).parent, int(os.environ.get("TEST_PORT", 37200)
 OWN = tempfile.TemporaryDirectory()
 os.environ["DATA"] = OWN.name
 import server   # noqa: E402  for the ranking, which needs no server
+sys.path.insert(0, str(HERE.parent / "claude"))
+from for_tests import Service   # noqa: E402
 
 NOW, DAY = time.time(), 86400
 JPEG = b"\xff\xd8\xff" + b"x" * 1000
@@ -138,6 +140,8 @@ def refusal(code, kind):
 
 
 class Running(unittest.TestCase):
+    claude = None
+
     def setUp(self):
         SAY.clear(), ASKED.clear()
         self.dir = tempfile.TemporaryDirectory()
@@ -145,7 +149,7 @@ class Running(unittest.TestCase):
 
     def start(self, **env):
         self.p = subprocess.Popen([sys.executable, HERE / "server.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                  env={**os.environ, "DATA": self.dir.name, "PORT": str(PORT), "PACE": "0.01", "TEST_YOUTUBE": f"127.0.0.1:{PORT + 1}", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{PORT + 2}", **env})
+                                  env={**os.environ, "DATA": self.dir.name, "PORT": str(PORT), "PACE": "0.01", "TEST_YOUTUBE": f"127.0.0.1:{PORT + 1}", "ANTHROPIC_BASE_URL": "", "ANTHROPIC_API_KEY": "", **env})
         def up():
             try:
                 return call("GET", "/api/health", headers={"Host": env.get("PUBLIC_HOST", "localhost")})[0] == 200
@@ -158,6 +162,8 @@ class Running(unittest.TestCase):
 
     def tearDown(self):
         self.stop(), self.dir.cleanup()
+        if self.claude:
+            self.claude.close()
 
     def db(self, sql):
         with contextlib.closing(sqlite3.connect(self.dir.name + "/watch.db", timeout=10, isolation_level=None)) as c:
@@ -181,26 +187,6 @@ class Running(unittest.TestCase):
             self.assertEqual((r.status, r.headers["Location"]), (308, BASE + "/"))
         self.stop(), self.start(PUBLIC_HOST="watch.example")
         self.assertEqual([call("GET", "/", headers={"Host": h})[0] for h in ("watch.example", "localhost", "other.example")], [200, 403, 403])
-
-    def test_a_key_from_the_page(self):
-        Claude.asked, Claude.say = [], None
-        good, had = "sk-ant-api03-" + "a" * 40, call("GET", "/api/key")[1]
-        self.assertEqual((had["set"], had["own"], had["spent"]), (False, False, 0))
-        self.assertEqual([post("/api/key", key=k)[0] for k in ("", "nonsense", "sk-ant-short", good + " x", good + "\n\nx")], [200, 422, 422, 422, 422])
-        self.assertEqual((post("/api/key")[0], call("POST", "/api/key", {"key": good}, {})[0], Claude.asked), (400, 403, []))
-        Claude.models = refusal(401, "authentication_error")
-        self.assertEqual((post("/api/key", key=good)[0], call("GET", "/api/key")[1]), (422, had))
-        Claude.models = refusal(500, "api_error")
-        self.assertEqual((post("/api/key", key=good)[0], call("GET", "/api/key")[1]), (503, had))
-        Claude.models = 200, {"data": [], "has_more": False, "first_id": None, "last_id": None}
-        code, got = post("/api/key", key=f"  {good} ")
-        self.assertEqual((code, got["set"], got["own"], good in json.dumps([got, call("GET", "/api/key")[1], state()])), (200, True, True, False))
-        kept = Path(self.dir.name) / "claude.key"
-        self.assertEqual((kept.read_text(), kept.stat().st_mode & 0o777), (good, 0o600))
-        self.assertIsNotNone(state()["claude"])
-        self.stop(), self.start()
-        self.assertTrue(call("GET", "/api/key")[1]["set"])   # also after a restart
-        self.assertEqual((post("/api/key", key="")[1]["set"], kept.exists(), state()["claude"]), (False, False, None))
 
     def test_adding_channels(self):
         a, b, c = chan("a"), chan("b"), chan("c")
@@ -699,10 +685,11 @@ class Picking(Running):
     """Only the tests here, on a server that has a key. The stand-in answers, so it costs nothing."""
     def setUp(self):
         Claude.asked, Claude.say = [], lambda q: said({"number": 0, "text": "About <b>nought</b>"}, {"number": 1, "text": ""}, {"number": 999, "text": "Not there"}) if "or else its description:" in q["messages"][0]["content"] else said(3, 1, 3, 999, -1)
+        self.claude = Service(PORT + 4, f"http://127.0.0.1:{PORT + 2}", "watch")
         super().setUp()
 
     def start(self, **env):
-        super().start(**{"ANTHROPIC_API_KEY": "test-key", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{PORT + 2}", "CLAUDE_QUIET": "0.3", **env})
+        super().start(**{**self.claude.env, "CLAUDE_QUIET": "0.3", **env})
 
     def ready(self):
         until(lambda: not state()["loading"])
@@ -721,7 +708,7 @@ class Picking(Running):
         self.assertEqual((path.split("?")[0], q["output_config"]["effort"], q["max_tokens"]), ("/v1/messages", "low", 8000))
         until(lambda: asked("or else its description:"))
         self.assertEqual({("Pick up to" in q["messages"][0]["content"], q["model"]) for _, _, q in Claude.asked}, {(True, "claude-opus-5-6"), (False, "claude-haiku-5-5")})
-        self.assertIn("test-key", " ".join(headers.values()))
+        self.assertIn("sk-ant-test", " ".join(headers.values()))
         listed = [l for l in asked("Pick up to")[-1].split("\n") if l.split(".")[0].isdigit()]
         self.assertTrue(200 < len(listed) <= 300, len(listed))
         now = state()
@@ -746,13 +733,10 @@ class Picking(Running):
         self.assertEqual(len(asked("Pick up to")), 5)   # a day's most
         self.assertLessEqual(len(asked("or else its description:")), 12)
         times = len(asked("Pick up to"))
-        self.stop(), self.start(ANTHROPIC_API_KEY="")   # without the key it is as before
+        self.claude.key(False), self.stop(), self.start()   # without the key it is as before
         self.assertEqual((state()["claude"], [v["what"] for v in state()["best"] if v["what"]], len(asked("Pick up to"))), (None, [], times))
 
-    def test_prices(self):
-        self.assertAlmostEqual(server.price("pick", 200_000, 1000), .82)
-        self.assertAlmostEqual(server.price("tell", 100_000, 1000), .0105)
-        self.assertAlmostEqual(server.price("tell", 100_001, 1000), .0525, 5)
+    def test_long_words(self):
         long, server.transcript = server.transcript, lambda id_: [[0, 0, "日本語の字幕です" * 5]] * 2000
         db, server.db = server.db, lambda *a: [1]
         try:
@@ -761,15 +745,15 @@ class Picking(Running):
             server.transcript, server.db = long, db
 
     def test_never_past_the_money(self):
-        self.stop(), self.start(CLAUDE_MONTHLY="0.01")
+        self.stop(), self.claude.had(4.999), self.start()
         self.ready()
         follow(chan("a"))
         post("/api/me", bio="I build bridges", was="")
         until(lambda: state()["claude"]["trouble"] == "money")
         time.sleep(1)
-        self.assertEqual((Claude.asked, state()["claude"]["spent"], bool(state()["best"])), ([], 0, True))
+        self.assertEqual((Claude.asked, state()["claude"]["spent"], bool(state()["best"])), ([], 5, True))
         self.assertEqual({v["what"] for v in state()["best"]}, {None})
-        self.stop(), self.start(CLAUDE_MONTHLY="0.1")   # too little for picking, enough for saying what they are
+        self.stop(), self.claude.had(4.9), self.start()   # too little for picking, enough for saying what they are
         until(lambda: state() and Claude.asked)
         time.sleep(1), state()
         self.assertEqual({q["model"] for _, _, q in Claude.asked}, {"claude-haiku-5-5"})
@@ -779,13 +763,16 @@ class Picking(Running):
         follow(chan("a"))
         for say, trouble, free in ((lambda q: refusal(401, "authentication_error"), "key", True), (lambda q: refusal(402, "billing_error"), "credit", True), (lambda q: refusal(529, "overloaded_error"), "busy", True),
                                    (lambda q: refusal(400, "invalid_request_error"), "refused", True), (lambda q: said(stop="schema_enforcement_failed"), "unfinished", False), (lambda q: (0, 0), "away", False)):
-            self.stop(), self.db("DELETE FROM settings WHERE name = 'spent'")
+            self.stop(), self.db("DELETE FROM settings WHERE name = 'spent'"), self.claude.had(0)
             Claude.asked, Claude.say = [], say
             self.start()
             until(lambda: state()["claude"]["trouble"])
             time.sleep(0.8)   # and it isn't asked again right away
             now = state()
-            self.assertEqual((now["claude"]["trouble"], len(Claude.asked), json.loads(self.db("SELECT value FROM settings WHERE name = 'spent'")[0])["sum"] == 0, bool(now["best"])), (trouble, 1, free, True))
+            self.assertEqual((now["claude"]["trouble"], len(Claude.asked), self.claude.about()["spent"] == 0, bool(now["best"])), (trouble, 1, free, True))
+        Claude.say = lambda q: said(0)
+        self.claude.key()   # a new key is used at once
+        until(lambda: not state()["claude"]["trouble"] and len(Claude.asked) > 1)
 
 
 for name in [n for n in dir(Running) if n.startswith("test_")]:

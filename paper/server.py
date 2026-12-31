@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import unicodedata
 import xml.etree.ElementTree as ET
 import zlib
@@ -42,10 +43,10 @@ CHAT_LEAVES = 2   # dollars of the month's money that the assistant leaves for t
 ASKING = threading.Semaphore(2)   # each question to Claude takes about 70 MB while it lasts
 ASKS, AHEADS = 3, 20   # times a day "Write today's now" works, and times it writes up tomorrow, once for every change in the calendar
 
-GIVEN, KEY_FILE = os.environ.get("ANTHROPIC_API_KEY", ""), DATA + "/claude.key"
-CLAUDE, MONTHLY = bool(GIVEN), float(os.environ.get("CLAUDE_MONTHLY") or 5)   # use_key() has the last word on the first
-# model, dollars for one token in and one out, tokens in an answer at most, seconds it may take
-JOBS = {"chat": ("claude-opus-5-6", 4e-6, 20e-6, 4000, 120), "ahead": ("claude-opus-5-6", 4e-6, 20e-6, 3000, 60), "sift": ("claude-haiku-5-5", .1e-6, .5e-6, 8000, 240), "write": ("claude-opus-5-6", 4e-6, 20e-6, 16000, 540)}
+SERVICE = os.environ.get("ANTHROPIC_BASE_URL") or ""   # the Claude service, see claude/README.md. It has the key and counts the money, and ANTHROPIC_API_KEY is only our pass there
+KNOWN, KNOWN_AT = {"set": bool(SERVICE), "since": 0, "spent": 0, "monthly": 5, "trouble": ""}, -9
+# model, tokens in an answer at most, seconds it may take
+JOBS = {"chat": ("claude-opus-5-6", 4000, 120), "ahead": ("claude-opus-5-6", 3000, 60), "sift": ("claude-haiku-5-5", 8000, 240), "write": ("claude-opus-5-6", 16000, 540)}
 SIFT_BYTES = 180_000   # stays below 100,000 tokens, where Haiku's price is five times as much
 WAITS = [float(w) for w in os.environ.get("WAITS", "300 900").split()]   # before asking again, only when it cost nothing
 
@@ -559,43 +560,37 @@ def rank(items, me, most):
 TROUBLE, AGAIN = "", False   # what went wrong with Claude last time, and whether asking again is safe: only when it cost nothing
 
 
-def spent():
-    """This month's dollars. A new month starts at 0."""
-    s, month = setting("spent", {}), f"{datetime.now(timezone.utc):%Y-%m}"
-    return {"month": month, "sum": s["sum"] if s.get("month") == month else 0}
+def service(fresh=False):
+    """What the Claude service says about us: whether it has a key and since when, dollars spent this month, how many there are, and what went wrong last. When it can't be reached, what it said before."""
+    global KNOWN, KNOWN_AT
+    if SERVICE and (fresh or time.monotonic() - KNOWN_AT > 2):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(SERVICE + "/about", headers={"x-api-key": os.environ.get("ANTHROPIC_API_KEY", "")}), timeout=3) as r:
+                KNOWN = json.load(r)
+        except (OSError, ValueError):
+            KNOWN = {**KNOWN, "trouble": "away"}
+        KNOWN_AT = time.monotonic()
+    return KNOWN
 
 
-def add_cost(dollars):
-    with LOCK:
-        s = spent()
-        set_("spent", {**s, "sum": max(0, s["sum"] + dollars)})
-
-
-def paid(job, size, kept=0, **ask):
-    """What claude.py brings back. Never past the month's money, of which it leaves what is to be kept."""
-    model, in_, out, most_out, seconds = JOBS[job]
-    most = (size + 12000) / 2 * 1.25 * in_ + most_out * out   # more than it can cost: no text has a token for every 2 bytes. The 12,000 are the rules in claude.py
-    with LOCK:
-        if spent()["sum"] + most > MONTHLY - kept:
-            return {"error": "money"}
-        add_cost(most)   # first, so that a crash can't spend more than it counts
+def paid(job, **ask):
+    """What claude.py brings back. The Claude service keeps to the month's money."""
+    model, most, seconds = JOBS[job]
     try:
         with ASKING:
-            p = subprocess.run([sys.executable, HERE + "/claude.py"], input=json.dumps({"job": job, "model": model, "most": most_out, "seconds": seconds, **ask}), capture_output=True, text=True, timeout=seconds + 30)
+            p = subprocess.run([sys.executable, HERE + "/claude.py"], input=json.dumps({"job": job, "model": model, "most": most, "seconds": seconds, **ask}), capture_output=True, text=True, timeout=seconds + 30)
         got = json.loads(p.stdout)
     except (subprocess.TimeoutExpired, ValueError):
         got = {"error": "broken", "free": False}
-    cost = 0 if got.get("free") else most
-    if "used" in got:
-        cost = (got["used"]["in"] * in_ + got["used"]["out"] * out) * (5 if job == "sift" and got["used"]["in"] > 100_000 else 1)
-    add_cost(cost - most)
-    print(f"claude: {job} ${cost:.3f}", got.get("used", ""), got.get("error", ""), got.get("code", ""), flush=True)
+    if "error" in got:
+        print(f"claude: {job}", got["error"], got.get("code", ""), flush=True)
+    service(True)   # so that the page shows what it cost at once
     return got
 
 
 def chat(q):
     """The next turn of the assistant on every page. The page keeps the conversation and uses the tools: the apps can't reach each other."""
-    if not CLAUDE:
+    if not service()["set"]:
         return {"error": "nokey"}
     names = [t["name"] for t in q["tools"]]
     if not 0 < len(names) <= 80 or len(set(names)) < len(names) or not all(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", n) for n in names) or any(set(t) != {"name", "description", "input_schema"} for t in q["tools"]):
@@ -610,70 +605,25 @@ def chat(q):
                 raise ValueError("no such conversation")
     if len(q["messages"]) % 2 == 0:
         raise ValueError("nothing to answer")
-    ask = {"tools": q["tools"], "messages": q["messages"]}
-    got = paid("chat", len(json.dumps(ask).encode()), min(CHAT_LEAVES, MONTHLY / 2), **ask)
+    got = paid("chat", leave=CHAT_LEAVES, tools=q["tools"], messages=q["messages"])
     return got["answer"] if "answer" in got else {"error": got["error"]}
 
 
 def ask_claude(job, text):
     """What Claude answers, or None."""
     global TROUBLE, AGAIN
-    ours, with_ = job != "ahead", os.environ["ANTHROPIC_API_KEY"]   # an agenda that fails says nothing about the paper, which may be on its way at the same time
+    ours = job != "ahead"   # an agenda that fails says nothing about the paper, which may be on its way at the same time
     if ours:
         AGAIN = False
-    if not with_:   # it was taken away meanwhile
+    if not service()["set"]:   # it was taken away meanwhile
         TROUBLE = "nokey" if ours else TROUBLE
         return None
-    got = paid(job, len(text.encode()), text=text)
+    got = paid(job, text=text)
     if not ours:
         return got.get("answer")
     TROUBLE = got.get("error", "")
-    if TROUBLE == "key" and with_ != os.environ["ANTHROPIC_API_KEY"]:   # the old one, which says nothing about the new one
-        TROUBLE = "broken"
     AGAIN = TROUBLE in ("busy", "away") and bool(got.get("free"))
     return got.get("answer")
-
-
-def use_key():
-    """The key he saved on the front page's Settings, or else the one this was started with. claude.py finds it in its environment."""
-    global CLAUDE
-    try:
-        with open(KEY_FILE) as f:
-            os.environ["ANTHROPIC_API_KEY"] = f.read()
-    except FileNotFoundError:
-        os.environ["ANTHROPIC_API_KEY"] = GIVEN
-    CLAUDE = bool(os.environ["ANTHROPIC_API_KEY"])
-
-
-def key():
-    """All that ever leaves here about it. Never the key, nor a part of it."""
-    return {"set": CLAUDE, "own": os.path.exists(KEY_FILE), "spent": round(spent()["sum"], 2), "monthly": MONTHLY, "trouble": TROUBLE if CLAUDE else ""}
-
-
-def set_key(new):
-    """Keeps a key once Claude has accepted it, which costs nothing. An empty one takes the saved one away."""
-    global TROUBLE
-    if new and not re.fullmatch(r"sk-ant-[A-Za-z0-9_-]{20,300}", new):
-        raise Refused(422, "That isn't a whole Claude key. It starts with sk-ant- and has no spaces.")
-    if new:
-        try:
-            p = subprocess.run([sys.executable, HERE + "/claude.py"], input='{"job": "check"}', capture_output=True, text=True, timeout=60, env={**os.environ, "ANTHROPIC_API_KEY": new})
-            wrong = json.loads(p.stdout).get("error")
-        except (subprocess.TimeoutExpired, ValueError):
-            wrong = "broken"
-        if wrong == "key":
-            raise Refused(422, "Claude refused that key. Check that you copied all of it, and that it wasn't deleted.")
-        if wrong:
-            raise Refused(503, "Claude can't check the key right now, so it wasn't saved. Try again in a minute.")
-    with LOCK:
-        if new:
-            with open(os.open(KEY_FILE + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                f.write(new)
-            os.replace(KEY_FILE + ".part", KEY_FILE)
-        elif os.path.exists(KEY_FILE):
-            os.remove(KEY_FILE)
-        use_key()
-        TROUBLE = ""
 
 
 AHEAD, AHEAD_FAILED = threading.Lock(), {}
@@ -708,7 +658,7 @@ def ahead(q):
         texts, times_ = was.get("texts", {}), was.get("times", 0) if was.get("on") == today else 0
         if same in texts:
             return {"text": texts[same]}
-        if not CLAUDE or times_ >= AHEADS or AHEAD_FAILED.get(same, 0) > time.time():
+        if not service()["set"] or times_ >= AHEADS or AHEAD_FAILED.get(same, 0) > time.time():
             return {"text": None}
         got = ask_claude("ahead", text)
         said = str(got["text"]).strip() if isinstance(got, dict) and "text" in got else ""
@@ -970,10 +920,10 @@ def make():
     note_usual(day, items)
     had = db("SELECT kind FROM editions WHERE day = ?", day)
     if not (had and had[0]["kind"] == "claude"):
-        save(day, "plain", "cut" if CLAUDE else "nokey", plain_paper(items, me))   # "cut" stays only if it is stopped halfway
+        save(day, "plain", "cut" if service()["set"] else "nokey", plain_paper(items, me))   # "cut" stays only if it is stopped halfway
         had = None
-    if CLAUDE:
-        before, paper = spent()["sum"], None
+    if service()["set"]:
+        before, paper = service(True)["spent"], None
         try:
             MAKING = "Choosing the stories"
             groups = sift(items, me)
@@ -987,7 +937,7 @@ def make():
             paper, TROUBLE = None, "broken"
             print("failed:", repr(e), flush=True)
         if paper:
-            set_("cost", spent()["sum"] - before)
+            set_("cost", max(0, service(True)["spent"] - before))
         elif had:
             FAILED = TROUBLE or "broken"
         else:
@@ -1042,7 +992,7 @@ def state():
     feeds = {f["key"]: f for f in db("SELECT * FROM feeds")}
     return {"me": setting("me", NOBODY), "time": setting("time", "05:30"), "today": day, "making": MAKING or ("Starting" if NOW.is_set() else ""), "failed": FAILED,
             "left": ASKS - (asked["times"] if asked.get("day") == day else 0),
-            "claude": {"spent": round(spent()["sum"], 2), "monthly": MONTHLY, "cost": round(setting("cost", .15), 2)} if CLAUDE else None,
+            "claude": {"spent": round(service()["spent"], 2), "monthly": service()["monthly"], "cost": round(setting("cost", .15), 2)} if service()["set"] else None,
             "editions": [{**e, "lead": e["lead"]} for e in db("SELECT day, at, kind, json_extract(paper, '$.stories[0].headline') AS lead FROM editions ORDER BY day DESC")],
             "papers": [{"id": p, "name": name, "on": p not in off, "sections": [{"id": f"{p}/{s}", "name": label, "on": f"{p}/{s}" not in off, "trouble": feeds.get(f"{p}/{s}", {}).get("fails", 0) > 2} for s, (label, _) in sections.items()]} for p, (name, _, sections) in PAPERS.items()]}
 
@@ -1157,8 +1107,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True})
         if path == "/api/state":
             return self.reply(200, state())
-        if path == "/api/key":
-            return self.reply(200, key())
         if path == "/api/new":
             return self.reply(200, new())
         if path == "/api/find":
@@ -1184,9 +1132,6 @@ class Handler(BaseHTTPRequestHandler):
         q = mcp.parsed(raw or b"{}")
         if path == "/api/ask":
             return self.reply(200, chat(q))
-        if path == "/api/key":
-            set_key(str(q["key"]).strip())
-            return self.reply(200, key())
         if path == "/api/ahead":
             return self.reply(200, ahead(q))
         if path == "/api/me":
@@ -1212,7 +1157,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    use_key()
     threading.Thread(target=keep_up, daemon=True).start()
     while not db("SELECT count(*) AS n FROM feeds")[0]["n"] >= len(FEEDS):
         time.sleep(.05)

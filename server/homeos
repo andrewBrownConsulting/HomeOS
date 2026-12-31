@@ -20,6 +20,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -108,7 +109,8 @@ def read_app(name, private):
     app = load(folder + "/homeos.json")
     need(isinstance(app, dict), f"{name}: homeos.json must be an object")
     keys = {"name", "service", "port", "health", "database", "volumes", "files"}
-    need(keys <= set(app) <= keys | {"exclude"}, f"{name}: homeos.json needs exactly {', '.join(sorted(keys))} (and may have exclude)")
+    need(keys <= set(app) <= keys | {"exclude", "claude"}, f"{name}: homeos.json needs exactly {', '.join(sorted(keys))} (and may have exclude and claude)")
+    need(type(app.setdefault("claude", False)) is bool, f"{name}: claude must be true or false")
     need(app["name"] == name, f"{name}: homeos.json calls itself {app['name']}")
     need(matches(FOLDER, app["service"]), f"{name}: service must name a compose service")
     need(type(app["port"]) is int and 0 < app["port"] < 65536, f"{name}: port must be a number")
@@ -222,6 +224,18 @@ def guard(app, c):
                  f"{name}: {key} in compose.yaml must be an ordinary one of its own, not one from elsewhere")
 
 
+def claude_passes(s):
+    """A pass for each app that uses Claude, or nothing when the app called claude isn't here. It has the key and joins the network of each; the others stay apart."""
+    if "claude" not in [a["name"] for a in s["apps"]]:
+        return {}
+    path = MADE + "/claude-passes.json"
+    had = load(path) if os.path.exists(path) else {}
+    passes = {a["name"]: had.get(a["name"]) or secrets.token_hex(32) for a in s["apps"] if a["claude"]}
+    if passes != had:
+        write(path, json.dumps(passes))
+    return passes
+
+
 def build(app):
     """The app's own compose file as it runs here: no ports, its hostname, its files, its memory limit, and the tunnel's network."""
     name = app["name"]
@@ -245,6 +259,14 @@ def build(app):
     web["volumes"].append({"type": "bind", "source": f"{STATE}/status" + ("" if name == "hub" else "/" + name), "target": "/status", "read_only": True})
     web["networks"] = {**(web.get("networks") or {"default": None}), "homeos-web": {"aliases": [app["alias"]]}}
     c.setdefault("networks", {})["homeos-web"] = {"name": app["project"] + "-web", "external": True}
+    passes = claude_passes(settings())
+    if name in passes:   # what the Claude library looks for
+        web["environment"].update(ANTHROPIC_BASE_URL="http://claude:4100", ANTHROPIC_API_KEY=passes[name])
+    if name == "claude":
+        web["environment"]["CLAUDE_APPS"] = json.dumps(passes)
+        for user in passes:
+            web["networks"][user + "-web"] = {"aliases": ["claude"]}
+            c["networks"][user + "-web"] = {"name": f"homeos-{user}-web", "external": True}
 
     named = {key: v["name"] for key, v in c.get("volumes", {}).items()}
     for v in app["volumes"]:

@@ -6,8 +6,8 @@ services:
     image: homeos-watch
     restart: unless-stopped
     ports: ["127.0.0.1:${PORT:-3700}:3700"]
-    # CLAUDE_KEY is a key from the Claude Console. Without one the picking is done here. CLAUDE_MONTHLY is the most it may spend in a month, in dollars
-    environment: { BASE_PATH: "${BASE_PATH:-}", ANTHROPIC_API_KEY: "${CLAUDE_KEY:-}", CLAUDE_MONTHLY: "${CLAUDE_MONTHLY:-5}" }
+    # CLAUDE_URL is where HomeOS's Claude service is (see claude/), and CLAUDE_PASS our pass there. server/homeos fills them in. Without them the picking is done here
+    environment: { BASE_PATH: "${BASE_PATH:-}", ANTHROPIC_BASE_URL: "${CLAUDE_URL:-}", ANTHROPIC_API_KEY: "${CLAUDE_PASS:-}" }
     volumes: ["data:/data"]
     mem_limit: 256m
 

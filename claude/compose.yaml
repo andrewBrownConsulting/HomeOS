@@ -1,0 +1,16 @@
+# HomeOS Claude: the one place with the Claude key. Start: docker compose up -d   Save a key: see README.md
+name: homeos-claude
+services:
+  claude:
+    build: .
+    image: homeos-claude
+    restart: unless-stopped
+    ports: ["127.0.0.1:${PORT:-4000}:4000", "127.0.0.1:${APPS_PORT:-4100}:4100"]
+    # CLAUDE_LIMITS is the most each app may spend in a month, in dollars, such as "paper=10 cards=5". Others get 5. CLAUDE_APPS holds each app's pass, and server/homeos fills it in
+    environment: { PUBLIC_HOST: "${PUBLIC_HOST:-}", BASE_PATH: "${BASE_PATH:-}", CLAUDE_LIMITS: "${CLAUDE_LIMITS:-}", CLAUDE_APPS: "${CLAUDE_APPS:-}" }
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    volumes: ["data:/data"]   # the key, and what was spent on what
+    mem_limit: 96m
+
+volumes: { data: }

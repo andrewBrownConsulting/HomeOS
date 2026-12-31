@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import unicodedata
 import xml.etree.ElementTree as ET
 from base64 import b64encode
@@ -38,11 +39,9 @@ KEPT, MARKS, FOLLOWS, CARDS, PILE = 40, 3000, 300, 20, 50   # videos kept of eac
 CHOICE = 4000   # videos to choose from at most, over all channels, so that choosing stays quick
 BY_ID = "YouTube wouldn't show this server a channel there. If it is one, paste its ID instead: on YouTube open the channel, tap its description, then Share channel, then Copy channel ID. It starts with UC."
 AWAY = "YouTube can't be reached right now. Try again later."
-GIVEN, KEY_FILE = os.environ.get("ANTHROPIC_API_KEY", ""), DATA + "/claude.key"
-CLAUDE = bool(GIVEN)   # without a key, rank() does all the picking. use_key() has the last word
-MONTHLY = float(os.environ.get("CLAUDE_MONTHLY") or 5)   # dollars it may spend in a calendar month
-OPUS, HAIKU = ("claude-opus-5-6", 4e-6, 20e-6), ("claude-haiku-5-5", .1e-6, .5e-6)   # dollars for one token in and one out. Haiku's are for up to 100,000 tokens in: beyond that both are five times as much
-MODELS = {"pick": OPUS, "tell": HAIKU}   # judging taste takes the better one, saying what a video is doesn't
+SERVICE = os.environ.get("ANTHROPIC_BASE_URL") or ""   # the Claude service, see claude/README.md. It has the key and counts the money, and ANTHROPIC_API_KEY is only our pass there
+KNOWN, KNOWN_AT = {"set": bool(SERVICE), "since": 0, "spent": 0, "monthly": 5, "trouble": ""}, -9
+MODELS = {"pick": "claude-opus-5-6", "tell": "claude-haiku-5-5"}   # judging taste takes the better one, saying what a video is doesn't
 QUIET = float(os.environ.get("CLAUDE_QUIET", 120))   # seconds without a change before it picks again
 NO_WORDS = 0   # when to ask for transcripts again
 SHOWN, PICKS, TOLD, MOST, SECONDS = 300, 40, 25, 8000, 240   # videos it chooses from, picks, videos described at once, tokens in an answer, how long it may take
@@ -409,13 +408,28 @@ def candidates():
 
 # ---- Claude's picks, on top of rank()'s, which carry on by themselves whenever Claude can't be asked
 
-OPENED, CHANGED, SEEN_TASTE, RETRY, TOLD_AT, TROUBLE = 0, 0, None, 0, 0, ""   # when the page was last open, when the taste last changed, what it was, when to try again, when it last described videos, what went wrong
+SINCE = 0   # when the key was saved that Claude is asked with
+OPENED, CHANGED, SEEN_TASTE, TOLD_AT = 0, 0, None, 0   # when the page was last open, when the taste last changed, what it was, when it last described videos
+RETRY, TROUBLE = {}, {}   # for each job, when to try again and what went wrong
 
 
-def spent():
-    """This month's dollars, and how often it did each job today. A new month or day starts at 0."""
-    s, now = setting("spent", {}), datetime.now(timezone.utc)
-    return {"month": f"{now:%Y-%m}", "sum": s["sum"] if s.get("month") == f"{now:%Y-%m}" else 0, "day": f"{now:%F}", "times": s["times"] if s.get("day") == f"{now:%F}" else dict.fromkeys(DAILY, 0)}
+def service(fresh=False):
+    """What the Claude service says about us: whether it has a key and since when, dollars spent this month, how many there are, and what went wrong last. When it can't be reached, what it said before."""
+    global KNOWN, KNOWN_AT
+    if SERVICE and (fresh or time.monotonic() - KNOWN_AT > 2):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(SERVICE + "/about", headers={"x-api-key": os.environ.get("ANTHROPIC_API_KEY", "")}), timeout=3) as r:
+                KNOWN = json.load(r)
+        except (OSError, ValueError):
+            KNOWN = {**KNOWN, "trouble": "away"}
+        KNOWN_AT = time.monotonic()
+    return KNOWN
+
+
+def times():
+    """How often it did each job today."""
+    s, today = setting("spent", {}), f"{datetime.now(timezone.utc):%F}"
+    return s["times"] if s.get("day") == today else dict.fromkeys(DAILY, 0)
 
 
 def question(me, marks, followed):
@@ -449,80 +463,29 @@ The videos, as number. title | channel | age | start of its description:
 Pick up to {PICKS}."""
 
 
-def price(job, tokens, answer):
-    """In dollars."""
-    model, in_, out = MODELS[job]
-    return (tokens * in_ + answer * out) * (5 if model == HAIKU[0] and tokens > 100_000 else 1)
-
-
 def ask_claude(job, text):
-    """The list claude.py brings back, or None. Never past the month's money or the day's times."""
-    global RETRY, TROUBLE
-    with_ = os.environ["ANTHROPIC_API_KEY"]
-    if not with_:   # it was taken away meanwhile
+    """The list claude.py brings back, or None. Never past the day's times, and the Claude service keeps to the month's money."""
+    if not service()["set"] or (had := times())[job] >= DAILY[job]:
         return None
-    s, most = spent(), price(job, len(text.encode()) / 2, MOST) + .01   # more than it can cost
-    if s["sum"] + most > MONTHLY:
-        TROUBLE = "money"
-    if s["sum"] + most > MONTHLY or s["times"][job] >= DAILY[job]:
-        return None
-    set_("spent", {**s, "sum": s["sum"] + most, "times": {**s["times"], job: s["times"][job] + 1}})   # first, so that a crash can't spend more than it counts
+    set_("spent", {"day": f"{datetime.now(timezone.utc):%F}", "times": {**had, job: had[job] + 1}})
+    begun = time.time()
     try:
-        p = subprocess.run([sys.executable, HERE + "/claude.py"], input=json.dumps({"job": job, "text": text, "model": MODELS[job][0], "most": MOST, "seconds": SECONDS}), capture_output=True, text=True, timeout=SECONDS + 60)
+        p = subprocess.run([sys.executable, HERE + "/claude.py"], input=json.dumps({"job": job, "text": text, "model": MODELS[job], "most": MOST, "seconds": SECONDS}), capture_output=True, text=True, timeout=SECONDS + 60)
         got = json.loads(p.stdout)
     except (subprocess.TimeoutExpired, ValueError):
         got = {"error": "broken", "free": False}
-    cost = price(job, got["used"]["in"], got["used"]["out"]) if "used" in got else 0 if got.get("free") else most
-    set_("spent", {**(s := spent()), "sum": max(0, s["sum"] - most + cost)})
-    print(f"claude: {job} ${cost:.3f}", got.get("error", ""), got.get("code", ""), flush=True)
-    if with_ != os.environ["ANTHROPIC_API_KEY"]:   # what went wrong with the old key says nothing about the new one
+    if got.get("error") in ("money", "nokey"):   # it was never asked, so it doesn't count
+        set_("spent", {"day": f"{datetime.now(timezone.utc):%F}", "times": had})
+    if "error" in got:
+        print(f"claude: {job}", got["error"], got.get("code", ""), flush=True)
+    if service(True)["since"] > begun:   # what went wrong with the old key says nothing about the new one
         return got.get("list")
-    TROUBLE = got.get("error", "")
-    if TROUBLE:
-        RETRY = time.time() + HOUR
+    TROUBLE.pop(job, None)
+    if "error" in got:
+        TROUBLE[job] = got["error"]
+        for j in [job] if got["error"] == "money" else DAILY:   # too little for picking may still be enough for saying what they are
+            RETRY[j] = time.time() + HOUR
     return got.get("list")
-
-
-def use_key():
-    """The key he saved on the front page's Settings, or else the one this was started with. claude.py finds it in its environment."""
-    global CLAUDE
-    try:
-        with open(KEY_FILE) as f:
-            os.environ["ANTHROPIC_API_KEY"] = f.read()
-    except FileNotFoundError:
-        os.environ["ANTHROPIC_API_KEY"] = GIVEN
-    CLAUDE = bool(os.environ["ANTHROPIC_API_KEY"])
-
-
-def key():
-    """All that ever leaves here about it. Never the key, nor a part of it."""
-    return {"set": CLAUDE, "own": os.path.exists(KEY_FILE), "spent": round(spent()["sum"], 2), "monthly": MONTHLY, "trouble": TROUBLE if CLAUDE else ""}
-
-
-def set_key(new):
-    """Keeps a key once Claude has accepted it, which costs nothing. An empty one takes the saved one away."""
-    global RETRY, TROUBLE
-    if new and not re.fullmatch(r"sk-ant-[A-Za-z0-9_-]{20,300}", new):
-        raise Refused(422, "That isn't a whole Claude key. It starts with sk-ant- and has no spaces.")
-    if new:
-        try:
-            p = subprocess.run([sys.executable, HERE + "/claude.py"], input='{"job": "check"}', capture_output=True, text=True, timeout=60, env={**os.environ, "ANTHROPIC_API_KEY": new})
-            wrong = json.loads(p.stdout).get("error")
-        except (subprocess.TimeoutExpired, ValueError):
-            wrong = "broken"
-        if wrong == "key":
-            raise Refused(422, "Claude refused that key. Check that you copied all of it, and that it wasn't deleted.")
-        if wrong:
-            raise Refused(503, "Claude can't check the key right now, so it wasn't saved. Try again in a minute.")
-    with LOCK:
-        if new:
-            with open(os.open(KEY_FILE + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                f.write(new)
-            os.replace(KEY_FILE + ".part", KEY_FILE)
-        elif os.path.exists(KEY_FILE):
-            os.remove(KEY_FILE)
-        use_key()
-        RETRY, TROUBLE = 0, ""
 
 
 def pick():
@@ -579,14 +542,19 @@ def tell():
 def think():
     """Only while the page is in use, and once the first videos are here."""
     for job in (pick, tell):
-        if time.time() - OPENED < HOUR and time.time() > RETRY and not (MISSED < 3 and db("SELECT id FROM channels WHERE starter AND NOT good AND NOT fails")):
+        if time.time() - OPENED < HOUR and time.time() > RETRY.get(job.__name__, 0) and not (MISSED < 3 and db("SELECT id FROM channels WHERE starter AND NOT good AND NOT fails")):
             job()
 
 
 def keep_thinking():
+    global SINCE
     while True:
         try:
-            if CLAUDE:
+            now = service()
+            if now["since"] != SINCE:   # a new key, so it needn't wait
+                SINCE = now["since"]
+                RETRY.clear(), TROUBLE.clear()
+            if now["set"]:
                 think()
         except Exception as e:   # as in keep_up
             print("failed:", repr(e), flush=True)
@@ -597,7 +565,7 @@ def keep_thinking():
 def picked(videos, marks, followed):
     """Claude's picks that still stand. What was watched or refused since is out at once."""
     done, by_id = {m["video"] for m in marks if m["watched"] or m["liked"] < 0}, {v["id"]: v for v in videos}
-    return [{**by_id[i], "new": by_id[i]["channel"] not in followed} for i in setting("picks", {"list": []})["list"] if i in by_id and i not in done] if CLAUDE else []
+    return [{**by_id[i], "new": by_id[i]["channel"] not in followed} for i in setting("picks", {"list": []})["list"] if i in by_id and i not in done] if service()["set"] else []
 
 
 # ---- The taste test
@@ -692,13 +660,13 @@ def state(count):
     channels = db("SELECT id, name, picture IS NOT NULL AS picture, good, fails FROM channels WHERE followed ORDER BY name COLLATE NOCASE")
     followed, marks, me, cards = {c["id"] for c in channels}, db("SELECT * FROM marks"), setting("me", NOBODY), setting("taste", [])
     marked = {m["video"]: m for m in marks}
-    what = {s["video"]: s["what"] for s in db("SELECT video, what FROM stories WHERE what != ''")} if CLAUDE else {}
+    what = {s["video"]: s["what"] for s in db("SELECT video, what FROM stories WHERE what != ''")} if service()["set"] else {}
     show = lambda v: {**{k: v.get(k) for k in ("id", "title", "channel", "name", "at", "short", "reason", "new")}, "what": what.get(v["id"]), "liked": marked.get(v["id"], {}).get("liked", 0), "watched": marked.get(v["id"], {}).get("watched", 0)}
     going = begun()
     videos, gone = not_begun(candidates()), sorted((m for m in marks if m["watched"] or m["liked"] < 0), key=lambda m: -m["at"])[:30]
     first = picked(videos, marks, followed)
     best = (first + [v for v in rank(videos, me, marks, followed, time.time(), count + 1 + len(first)) if v["id"] not in {f["id"] for f in first}])[:count + 1]
-    claude = {"at": setting("picks", {"at": 0})["at"], "spent": round(spent()["sum"], 2), "monthly": MONTHLY, "trouble": TROUBLE} if CLAUDE else None
+    claude = {"at": setting("picks", {"at": 0})["at"], "spent": round(service()["spent"], 2), "monthly": service()["monthly"], "trouble": next(iter(TROUBLE.values()), "")} if service()["set"] else None
     newest = db("SELECT v.*, c.name FROM videos v JOIN channels c ON c.id = v.channel WHERE c.followed ORDER BY v.at DESC LIMIT ?", count + 1)
     loading = db("SELECT count(*) AS n FROM channels WHERE starter AND NOT good AND NOT fails")[0]["n"]
     unmatched = [] if loading else [i for i, roots in wishes(me)[0] if not any(suits(i, roots, tells(v), v["channel"])[2] for v in videos)]
@@ -728,7 +696,7 @@ def known(video):
 def one(video):
     v = known(video)
     marks = db("SELECT liked, watched FROM marks WHERE video = ?", video) or [{"liked": 0, "watched": 0}]
-    what = db("SELECT what FROM stories WHERE video = ?", video) if CLAUDE else []
+    what = db("SELECT what FROM stories WHERE video = ?", video) if service()["set"] else []
     return {**v, **marks[0], "what": what[0]["what"] if what else None}
 
 
@@ -739,7 +707,7 @@ def channel(id_):
         raise Refused(404, "That channel isn't here any more")
     videos = db("""SELECT v.id, v.title, v.channel, v.at, v.short, coalesce(m.liked, 0) AS liked, coalesce(m.watched, 0) AS watched, s.what FROM videos v
                    LEFT JOIN marks m ON m.video = v.id LEFT JOIN stories s ON s.video = v.id WHERE v.channel = ? ORDER BY v.at DESC""", id_)
-    return {**found[0], "videos": [{**v, "name": found[0]["name"], "what": v["what"] if CLAUDE else None} for v in videos]}
+    return {**found[0], "videos": [{**v, "name": found[0]["name"], "what": v["what"] if service()["set"] else None} for v in videos]}
 
 
 ALIKE = str.maketrans("øłđı‘’“”", "oldi''\"\"")   # what taking accents off leaves as it was, and the quotes a phone types
@@ -1141,8 +1109,6 @@ class Handler(BaseHTTPRequestHandler):
             global OPENED
             OPENED = time.time()
             return self.reply(200, state(max(1, min(int(parse_qs(url.query).get("count", ["48"])[0]), 500))))
-        if url.path == "/api/key":
-            return self.reply(200, key())
         if url.path == "/api/new":
             return self.reply(200, new())
         if url.path == "/api/find":
@@ -1181,9 +1147,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, comments(video, more, time.time() // 900))
         if path == "/api/unfollow":
             db("UPDATE channels SET followed = 0, since = ? WHERE id = ?", time.time(), str(q["id"]))
-        elif path == "/api/key":
-            set_key(str(q["key"]).strip())
-            return self.reply(200, key())
         elif path == "/api/me":
             return self.reply(200, about_me(q))
         elif path == "/api/pace":
@@ -1209,7 +1172,6 @@ if __name__ == "__main__":
     add_starters()
     db("UPDATE channels SET due = 0 WHERE NOT good AND NOT fails")   # one that was being read when it stopped
     threading.Thread(target=keep_up, daemon=True).start()
-    use_key()
     threading.Thread(target=keep_thinking, daemon=True).start()
     print("HomeOS Watch:", f"https://{PUBLIC}" if PUBLIC else "http://localhost:3700", flush=True)
     ThreadingHTTPServer.request_queue_size = 64   # a page of pictures asks for many at once

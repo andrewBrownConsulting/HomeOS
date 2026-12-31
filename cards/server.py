@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -34,10 +35,9 @@ AHEAD = 20 * 60   # a card you are still learning may come this much early, when
 NEW, LEARNING, REVIEW, AGAIN = 0, 1, 2, 3   # 1 to 3 as in FSRS
 FILE = r"[0-9a-f]{64}\.[a-z0-9]{3,4}"
 
-GIVEN, KEY_FILE = os.environ.get("ANTHROPIC_API_KEY", ""), DATA + "/claude.key"
-MONTHLY = float(os.environ.get("CLAUDE_MONTHLY") or 5)   # dollars it may spend on making decks in a calendar month. The other apps have their own
-MODEL, IN, OUT, SEARCH = "claude-opus-5-6", 4e-6, 20e-6, .01   # dollars for one token in, one out, and one search
-SEARCHES, MOST, SECONDS, RESERVE = 4, 24000, 600, 1.5   # RESERVE: dollars set aside while a deck is made, more than one should ever cost
+SERVICE = os.environ.get("ANTHROPIC_BASE_URL") or ""   # the Claude service, see claude/README.md. It has the key and counts the money, and ANTHROPIC_API_KEY is only our pass there
+KNOWN, KNOWN_AT = {"set": bool(SERVICE), "since": 0, "spent": 0, "monthly": 5, "trouble": ""}, -9
+MODEL, SEARCHES, MOST, SECONDS, RESERVE = "claude-opus-5-6", 4, 24000, 600, 1.5   # RESERVE: dollars that must be left to begin a deck, as the Claude service puts nearly that aside
 HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude.py")
 
 SCHEDULER = Scheduler()   # aims at remembering 9 of 10
@@ -54,7 +54,7 @@ for folder in (MEDIA, PARTS):
 DB = sqlite3.connect(f"{DATA}/cards.db", check_same_thread=False, isolation_level=None)
 DB.row_factory = sqlite3.Row
 LOCK, WAKE, BUSY, NOW = threading.RLock(), threading.Event(), set(), {}   # NOW: how far each import is
-MAKE, DOING, TROUBLE = threading.Event(), "", ""   # DOING: what Claude is doing for the deck being made. TROUBLE: what is wrong with the key or the money
+MAKE, DOING = threading.Event(), ""   # DOING: what Claude is doing for the deck being made
 DB.executescript("""
 PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS deck (id INTEGER PRIMARY KEY, name TEXT NOT NULL, most INTEGER NOT NULL, gone REAL);
@@ -433,69 +433,26 @@ def bring(i):
 
 # --- Decks made by Claude, one after the other, in a thread of their own so that a long one doesn't hold up an import --------
 
-def spent():
-    """This month's dollars."""
-    found, month = rows("SELECT value FROM setting WHERE name = 'spent'"), f"{datetime.now(timezone.utc):%Y-%m}"
-    then, dollars = json.loads(found[0]["value"]) if found else (month, 0)
-    return dollars if then == month else 0
-
-
-def spend(dollars):
-    with LOCK:
-        DB.execute("INSERT OR REPLACE INTO setting VALUES ('spent', ?)", (json.dumps([f"{datetime.now(timezone.utc):%Y-%m}", max(spent() + dollars, 0)]),))
-
-
-def use_key():
-    """The key saved on the front page's Settings, or else the one this was started with. claude.py finds it in its environment."""
-    try:
-        with open(KEY_FILE) as f:
-            os.environ["ANTHROPIC_API_KEY"] = f.read()
-    except FileNotFoundError:
-        os.environ["ANTHROPIC_API_KEY"] = GIVEN
-
-
-def has_key():
-    return bool(os.environ["ANTHROPIC_API_KEY"])
-
-
-def key():
-    """All that ever leaves here about it. Never the key, nor a part of it."""
-    return {"set": has_key(), "own": os.path.exists(KEY_FILE), "spent": round(spent(), 2), "monthly": MONTHLY, "trouble": TROUBLE if has_key() else ""}
-
-
-def set_key(new):
-    """Keeps a key once Claude has accepted it, which costs nothing. An empty one takes the saved one away."""
-    global TROUBLE
-    if new and not re.fullmatch(r"sk-ant-[A-Za-z0-9_-]{20,300}", new):
-        raise Sorry(422, "That isn't a whole Claude key. It starts with sk-ant- and has no spaces.")
-    if new:
+def service(fresh=False):
+    """What the Claude service says about us: whether it has a key and since when, dollars spent this month, how many there are, and what went wrong last. When it can't be reached, what it said before."""
+    global KNOWN, KNOWN_AT
+    if SERVICE and (fresh or time.monotonic() - KNOWN_AT > 2):
         try:
-            p = subprocess.run([sys.executable, HELPER], input='{"job": "check"}', capture_output=True, text=True, timeout=60, env={**os.environ, "ANTHROPIC_API_KEY": new})
-            wrong = json.loads(p.stdout).get("error")
-        except (subprocess.TimeoutExpired, ValueError):
-            wrong = "broken"
-        if wrong == "key":
-            raise Sorry(422, "Claude refused that key. Check that you copied all of it, and that it wasn't deleted.")
-        if wrong:
-            raise Sorry(503, "Claude can't check the key right now, so it wasn't saved. Try again in a minute.")
-    with LOCK:
-        if new:
-            with open(os.open(KEY_FILE + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                f.write(new)
-            os.replace(KEY_FILE + ".part", KEY_FILE)
-        elif os.path.exists(KEY_FILE):
-            os.remove(KEY_FILE)
-        use_key()
-        TROUBLE = ""
-    return key()
+            with urllib.request.urlopen(urllib.request.Request(SERVICE + "/about", headers={"x-api-key": os.environ.get("ANTHROPIC_API_KEY", "")}), timeout=3) as r:
+                KNOWN = json.load(r)
+        except (OSError, ValueError):
+            KNOWN = {**KNOWN, "trouble": "away"}
+        KNOWN_AT = time.monotonic()
+    return KNOWN
 
 
 def enough():
-    """Never past the month's money: a deck begins only if the most it could cost is still there."""
-    if not has_key():
+    """A deck begins only if the most it could cost is still there."""
+    now = service(True)
+    if not now["set"]:
         raise Sorry(409, "Claude needs a key first. Add one in HomeOS Settings")
-    if spent() + RESERVE > MONTHLY:
-        raise Sorry(409, f"This month's money for making decks is used up (${spent():.2f} of ${MONTHLY:.2f}, and a new deck needs ${RESERVE:.2f} left). It starts again next month")
+    if now["spent"] + RESERVE > now["monthly"]:
+        raise Sorry(409, f"This month's money for making decks is used up (${now['spent']:.2f} of ${now['monthly']:.2f}, and a new deck needs ${RESERVE:.2f} left). It starts again next month")
 
 
 def wish(b):
@@ -532,16 +489,15 @@ def dismiss(id):
         DB.execute("DELETE FROM making WHERE id = ?", (id,))
 
 
-WRONG = {"key": "Claude refused the key. Save a new one in HomeOS Settings", "credit": "The Claude account has no credit left", "busy": "Claude is too busy right now. Try again in a few minutes",
+WRONG = {"nokey": "Claude needs a key first. Add one in HomeOS Settings", "money": "This month's money for making decks is used up. It starts again next month", "key": "Claude refused the key. Save a new one in HomeOS Settings", "credit": "The Claude account has no credit left", "busy": "Claude is too busy right now. Try again in a few minutes",
          "away": "The connection to Claude was lost. Try again", "declined": "Claude won't make a deck about this", "unfinished": "Claude didn't finish the deck. Try again, or ask for fewer cards",
          "refused": "Claude couldn't take this. Try again later"}
 
 
 def ask_claude(text):
-    """The last line claude.py says. What it cost is counted, whatever comes of it."""
-    global DOING, TROUBLE
-    with_, got = os.environ["ANTHROPIC_API_KEY"], {}
-    spend(RESERVE)   # first, so that a crash can't spend more than it counts
+    """The last line claude.py says, and what it cost."""
+    global DOING
+    before, got = service(True)["spent"], {}
     p = subprocess.Popen([sys.executable, HELPER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     late = threading.Timer(SECONDS, p.kill)
     late.start()
@@ -558,13 +514,9 @@ def ask_claude(text):
         late.cancel()
     if "deck" not in got and "error" not in got:   # it was stopped
         got = {"error": "unfinished", "free": False}
-    u = got.get("used")
-    cost = u["in"] * IN + u["out"] * OUT + u["searches"] * SEARCH if u else 0 if got.get("free") else RESERVE
-    spend(cost - RESERVE)
-    print(f"claude: ${cost:.3f}", u or "", got.get("error", ""), got.get("code", ""), flush=True)
-    if with_ == os.environ["ANTHROPIC_API_KEY"]:   # what went wrong with the old key says nothing about the new one
-        TROUBLE = got.get("error", "") if got.get("error") in ("key", "credit") else ""
-    return got, cost
+    if "error" in got:
+        print("claude:", got["error"], got.get("code", ""), flush=True)
+    return got, max(0, service(True)["spent"] - before)
 
 
 def made(m):
@@ -620,7 +572,6 @@ def make():
             change("making", m["id"], state="failed", said="The deck couldn't be saved. Try again", at=time.time())
 
 
-use_key()
 
 
 def tidy():
@@ -698,15 +649,16 @@ def state(decks, imports, making, done, again):
     else:
         say("Imports", "ok", "Nothing on its way")
     broken, going = [m for m in making if m["state"] == "failed"], [m for m in making if m["state"] in ("waiting", "working")]
-    money = f"${spent():.2f} of ${MONTHLY:.2f} used this month"
+    now = service()
+    money = f"${now['spent']:.2f} of ${now['monthly']:.2f} used this month"
     if broken:
         say("Claude", "bad", f"{broken[0]['topic']}: {broken[0]['said']}")
     elif going:
         say("Claude", "busy", f"Making a deck about {going[0]['topic']}. {going[0]['doing'] or 'Starting'}")
-    elif TROUBLE and has_key():
-        say("Claude", "bad", WRONG[TROUBLE])
+    elif now["set"] and now["trouble"] in ("key", "credit"):
+        say("Claude", "bad", WRONG[now["trouble"]])
     else:
-        say("Claude", "ok", f"Ready to make decks. {money}" if has_key() else "Makes decks for you once it has a key, in HomeOS Settings")
+        say("Claude", "ok", f"Ready to make decks. {money}" if now["set"] else "Makes decks for you once it has a key, in HomeOS Settings")
     space = max(free() - SPARE, 0)
     say("Space", "bad" if space < 2**29 else "ok", f"{space / 1e9:.1f} GB free for cards, pictures and sounds" + (". Nearly full" if space < 2**29 else ""))
     if PUBLIC:
@@ -727,7 +679,7 @@ def overview(b):
     done = rows("SELECT count(*) n FROM log WHERE at >= ?", start)[0]["n"]
     again = rows(f"SELECT min(due) due FROM card WHERE {HERE} AND state != 0 AND due >= ?", end)[0]["due"]
     return {"decks": decks, "gone": rows("SELECT id, name, gone, (SELECT count(*) FROM card WHERE deck = deck.id AND card.gone IS NULL) total FROM deck WHERE gone IS NOT NULL ORDER BY gone DESC"),
-            "imports": imports, "making": making, "claude": key(), "parts": state(decks, imports, making, done, again), "days": BIN_DAYS}
+            "imports": imports, "making": making, "claude": {k: service()[k] for k in ("set", "spent", "monthly", "trouble")}, "parts": state(decks, imports, making, done, again), "days": BIN_DAYS}
 
 
 # --- The web side ---------------------------------------------------------------------------------------------------------
@@ -833,8 +785,6 @@ class Handler(BaseHTTPRequestHandler):
             return save(b)
         if path == "/api/make":
             return wish(b)
-        if path == "/api/key":
-            return set_key(side(b, "key").strip())
         m = re.fullmatch(r"/api/make/(\d{1,15})/(again|forget)", path)
         if m:
             (again if m[2] == "again" else dismiss)(int(m[1]))
@@ -926,8 +876,6 @@ class Handler(BaseHTTPRequestHandler):
             self.handled(lambda: self.reply(200, turn(int(q["deck"]), q)))
         elif url.path == "/api/cards":
             self.handled(lambda: self.reply(200, cards(int(q["deck"]), q.get("q", ""), max(int(q.get("skip", 0)), 0))))
-        elif url.path == "/api/key":
-            self.reply(200, key())
         elif url.path == "/api/find":
             self.handled(lambda: self.reply(200, find(q.get("q", ""))))
         elif card:
