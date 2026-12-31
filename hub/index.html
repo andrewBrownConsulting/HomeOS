@@ -113,14 +113,17 @@ async function ahead(apps) {
   if (mine !== aheadTry) return
   const events = got.events.filter(e => !e.off).sort((a, b) => b.allday - a.allday || (a.start < b.start ? -1 : a.start > b.start ? 1 : 0)), bad = got.broken.length, note = bad ? `${bad === 1 ? "One event" : bad + " events"} around then can't be read, so look in the calendar too.` : ""
   const now = JSON.stringify([on, events, bad]); if (now === aheadOf) return; aheadOf = now
-  const at = (t, other) => t.slice(0, 10) === on ? t.slice(11) : other, time = e => { const a = at(e.start), b = at(e.end); return e.allday || !a && !b ? "All day" : !a ? "Until " + b : b && b !== a ? `${a} – ${b}` : a }
+  const at = (t, other) => t.slice(0, 10) === on ? t.slice(11) : other, time = e => { const late = e.end === iso(day(2)) + "T00:00", a = at(e.start) === "00:00" && late ? "" : at(e.start), b = late && a ? "00:00" : at(e.end); return e.allday || !a && !b ? "All day" : !a ? "Until " + b : b && b !== a ? `${a} – ${b}` : a }
   $("aheadlist").replaceChildren(...events.flatMap(e => [el("dt", {textContent: time(e)}), el("dd", {textContent: [e.title || "No title", e.place].filter(Boolean).join(", ")})]))
   if (!events.length) return got.calendars.some(c => c.count) || bad ? about("Nothing in the calendar.", note) : about("Your calendar is still empty.", note, "Add something, or bring in your calendar")
   if (!paper || events.length > 40) return about("", note)
   about("Writing it up…", note)
+  const p = $("aheadtext"), letters = Math.min(620, 150 + 75 * events.length); p.style.minHeight = Math.ceil(letters / (Math.min(p.clientWidth, 620) / 8.5)) * 1.55 + "em"   // room for it, so that the apps below don't move under his finger
   let text = null; try { const r = await fetch(paper.at + "api/ahead", {method: "POST", headers: {"X-HomeOS": "1", "Content-Type": "application/json"}, body: JSON.stringify({day: on, events: events.map(({title, place, allday, start, end}) => ({title, place, allday, start, end}))}), signal: AbortSignal.timeout(100000)}); if (r.ok && !r.redirected) text = (await r.json()).text } catch {}
-  if (mine === aheadTry || aheadOf === now) about(text || "", note)
+  if (mine !== aheadTry && aheadOf !== now) return
+  about(text || "", note); if (!text) aheadOf = ""   // so it asks again the next time he looks
 }
+setTimeout(function midnight() { if (!document.hidden) show(); setTimeout(midnight, new Date().setHours(24, 0, 5, 0) - Date.now()) }, new Date().setHours(24, 0, 5, 0) - Date.now())
 // Settings. Each app that uses Claude keeps the key itself, and never gives it back, so all there is to show is whether it has one
 const KEYED = {watch: "Videos", paper: "News"}, WRONG = {money: "This month's money is used up, so it goes on without Claude until next month.", credit: "The Claude account has no credit left.", key: "Claude refused the key. Save a new one."}
 let users = [], busy = false
