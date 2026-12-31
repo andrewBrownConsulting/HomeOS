@@ -12,5 +12,5 @@ ADD --checksum=sha256:8bc797aab033668a20228951b8106f01cdc5f4ceb44f48df9f3a303c5a
 ADD --checksum=sha256:5f6cb2d464004ba990daae725e7557f6a81c0efdc7108171ca580541c57133f1 https://files.pythonhosted.org/packages/29/4d/0ebd9bcb32e02df8d7c377c4cb406ecf4dd0627dede7b11f85714c5ea8e9/recurring_ical_events-3.10.3-py3-none-any.whl /wheels/
 ADD --checksum=sha256:f3a81e02747520d2a02268be32db9757d8ee1c23433dc1b56e58f57aa1257e50 https://files.pythonhosted.org/packages/6d/52/bfda934c4f12ae82acb9863268e9536fe7033f89ff9541c50c870606c52f/x_wr_timezone-3.0.0-py3-none-any.whl /wheels/
 RUN pip install --no-cache-dir --no-index --no-deps /wheels/*.whl && rm -r /wheels
-COPY server.py events.py people.py lines.py index.html /app/
+COPY server.py mcp.py events.py people.py lines.py index.html /app/
 CMD ["python", "-u", "/app/server.py"]

@@ -26,11 +26,11 @@
     #finder a { display: flex; align-items: center; gap: 12px; min-height: 56px; box-sizing: border-box; padding: 6px 8px; border-radius: 12px; color: #fff; text-decoration: none; font: inherit; } #finder a:hover, #finder a:focus { background: #2a2a36; } #finder :focus-visible { outline: 3px solid #93c5fd; outline-offset: -2px; }
     #finder i { flex: none; display: grid; place-items: center; width: 64px; height: 44px; border-radius: 8px; background: #2a2a36; color: #b4b4c0; font: 12px/1 system-ui, sans-serif; overflow: hidden; } #finder a:hover i, #finder a:focus i { background: #343442; } #finder i > * { grid-area: 1 / 1; } #finder img { width: 64px; height: 44px; object-fit: cover; }
     #finder a > span { min-width: 0; } #finder b, #finder small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #finder b { font-size: 16px; font-weight: 600; } #finder small { color: #b4b4c0; font-size: 14px; }
-    #finder header button { flex: none; } #finder header button:disabled { opacity: .5; } #finder .do { background: #2563eb; }
+    #finder header button { flex: none; } #finder header button:disabled { opacity: .5; } #finder .blue { background: #2563eb; }
     #talk { min-height: 0; overflow-y: auto; padding: 0 16px 16px; overflow-wrap: anywhere; } #talk > * { margin: 0 0 12px; } #talk > :last-child { margin: 0; } #talk .you { width: fit-content; max-width: 85%; margin-left: auto; padding: 9px 14px; box-sizing: border-box; border-radius: 16px; background: #1e3a8a; white-space: pre-line; } #talk .soft { color: #b4b4c0; font-size: 14px; }
     #talk .says p, #talk .says ul { margin: 0 0 8px; padding: 0; color: #fff; font-size: 16px; line-height: 1.5; } #talk .says ul { padding-left: 20px; list-style: disc; } #talk .says ul + ul { border: 0; } #talk .says li { margin: 0 0 4px; } #talk .says b { display: inline; overflow: visible; white-space: normal; }
     #talk .says a { display: inline; min-height: 0; padding: 0; border-radius: 3px; color: #93c5fd; text-decoration: underline; } #talk .says a:hover, #talk .says a:focus { background: none; }
-    #talk .check { padding: 14px; border-radius: 14px; background: #2a2a36; } #talk .check p { margin: 0 0 12px; color: #fff; font-size: 16px; white-space: pre-line; } #talk .check div { display: flex; flex-wrap: wrap; gap: 8px; } #talk .check button { background: #3b3b4a; } #talk .check .do { background: #2563eb; }
+    #talk .check { padding: 14px; border-radius: 14px; background: #2a2a36; } #talk .check p { margin: 0 0 12px; color: #fff; font-size: 16px; white-space: pre-line; } #talk .check div { display: flex; flex-wrap: wrap; gap: 8px; } #talk .check button { background: #3b3b4a; } #talk .check .blue { background: #2563eb; }
     #talk .check small { margin: 0 0 4px; }
     #shortcuts button { display: block; min-height: 44px; margin: 0 0 0 auto; padding: 0 18px; border: 0; border-radius: 12px; background: #2a2a36; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }`
   document.head.append(style)
@@ -180,7 +180,7 @@
   const think = text => { const e = make("div", text); e.className = "soft"; e.setAttribute("role", "status"); draw(e) }
   function consent(where, says, signal) {
     return new Promise((yes, no) => {
-      const box = make("div"), doit = make("button", "Yes, do it"), not = make("button", "No"); box.className = "check"; doit.className = "do"; doit.type = not.type = "button"; box.setAttribute("role", "group"); box.ariaLabel = "Shall this be done?"
+      const box = make("div"), doit = make("button", "Yes, do it"), not = make("button", "No"); box.className = "check"; doit.className = "blue"; doit.type = not.type = "button"; box.setAttribute("role", "group"); box.ariaLabel = "Shall this be done?"
       box.append(make("small", where), make("p", says), make("div", "", doit, not)); signal.addEventListener("abort", () => no(signal.reason), {once: true}); doit.onclick = () => yes(true); not.onclick = () => yes(false); draw(box); not.focus({preventScroll: true}); talk.scrollTop = talk.scrollHeight
     })
   }
@@ -243,7 +243,7 @@
     }
     if (finder.open && !talk.contains(document.activeElement)) what.focus()
   }
-  again.type = ask1.type = "button"; ask1.className = "do"; talk.id = "talk"; ask1.onclick = () => busy ? busy.abort() : question()
+  again.type = ask1.type = "button"; ask1.className = "blue"; talk.id = "talk"; ask1.onclick = () => busy ? busy.abort() : question()
   again.onclick = () => { chat = null; talking = false; save(); what.value = ""; draw(); what.focus() }
 
   function seek() { if (finder.open) return what.select(); document.body.append(finder); finder.showModal(); if (!busy) draw(); what.focus(); what.select(); if (what.value) find() }
